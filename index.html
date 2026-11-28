@@ -3148,18 +3148,18 @@
           style="display: none; align-items: center; gap: 0.4rem; flex-wrap: wrap; padding: 0.45rem 0.65rem; border-radius: 6px; background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.3); font-size: 0.73rem;">
         </div>
 
-        <div id="split-subevents-sections-list"
-          style="display: flex; flex-direction: column; gap: 0.65rem;">
-        </div>
-
+        <!-- Subevent Builder Panel (Sticky Top Dock) -->
         <div id="split-subevents-builder-panel"
-          style="display: none; flex-direction: column; gap: 0.6rem; padding: 0.8rem; border-radius: 8px; background: rgba(15, 23, 42, 0.82); border: 1px solid rgba(6, 182, 212, 0.45);">
+          style="display: none; position: sticky; top: 0; z-index: 25; flex-direction: column; gap: 0.65rem; padding: 0.85rem; border-radius: 8px; background: rgba(15, 23, 42, 0.96); backdrop-filter: blur(12px); border: 1.5px solid rgba(6, 182, 212, 0.75); box-shadow: 0 8px 30px rgba(0, 0, 0, 0.7);">
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;">
             <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
               <span class="badge badge-xs badge-cyan font-mono">IDENTIFY SUBEVENT</span>
               <strong style="font-size: 0.84rem; color: #e0f2fe;" id="split-subevents-builder-heading">Name &amp; Tag Selected Subevent</strong>
             </div>
-            <span class="badge badge-xs badge-purple font-mono" id="split-subevents-builder-count-pill">0 selected · 🎯 exp 0</span>
+            <div style="display: flex; align-items: center; gap: 0.45rem;">
+              <span class="badge badge-xs badge-purple font-mono" id="split-subevents-builder-count-pill">0 selected · 🎯 exp 0</span>
+              <button type="button" class="btn btn-xs btn-icon btn-cancel-subevent-builder-x" id="btn-cancel-subevent-builder-x" title="Close Builder & Clear Selection" style="font-size: 0.7rem; padding: 0.1rem 0.35rem;">✕</button>
+            </div>
           </div>
           <div id="split-subevents-parent-loc-hints" style="display: none; align-items: center; gap: 0.35rem; flex-wrap: wrap; font-size: 0.71rem;"></div>
           <div id="split-subevents-tagging-mount"></div>
@@ -3183,6 +3183,10 @@
               <button type="button" class="btn btn-sm btn-cyan" id="btn-submit-create-subevent">🌿 Create Subevent in Moments</button>
             </div>
           </div>
+        </div>
+
+        <div id="split-subevents-sections-list"
+          style="display: flex; flex-direction: column; gap: 0.65rem;">
         </div>
       </div>
       <div class="modal-footer" style="justify-content: space-between; flex-wrap: wrap; gap: 0.5rem;">

@@ -1234,6 +1234,12 @@ export function setupPlannerOverview(onRefreshExecutor?: () => void, onRefreshMe
     const curVal = ((e.target as HTMLInputElement)?.value || '').trim();
     splitSubeventsNameManuallyEdited = curVal !== '' && curVal !== splitSubeventsLastAutoName;
   });
+  document.getElementById('split-subevents-name-input')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      void submitCreateSubevent();
+    }
+  });
   const subSearchInp = document.getElementById('split-subevents-search-input') as HTMLInputElement | null;
   const subClearBtn = document.getElementById('btn-split-subevents-clear-search') as HTMLButtonElement | null;
   subSearchInp?.addEventListener('input', () => {
@@ -1246,11 +1252,13 @@ export function setupPlannerOverview(onRefreshExecutor?: () => void, onRefreshMe
     renderSplitSubeventsModalContent();
     subSearchInp?.focus();
   });
-  document.getElementById('btn-cancel-subevent-builder')?.addEventListener('click', () => {
+  const cancelBuilderHandler = () => {
     splitSubeventsActiveSectionIds.clear();
     splitSubeventsSelectedAssetIds.clear();
     renderSplitSubeventsModalContent();
-  });
+  };
+  document.getElementById('btn-cancel-subevent-builder')?.addEventListener('click', cancelBuilderHandler);
+  document.getElementById('btn-cancel-subevent-builder-x')?.addEventListener('click', cancelBuilderHandler);
   document.getElementById('btn-submit-create-subevent')?.addEventListener('click', () => {
     void submitCreateSubevent();
   });
@@ -10800,19 +10808,27 @@ function initSubeventTagsFromParentAndSections(activeSections: SubeventSuggestio
 function selectSubeventSectionForBuilder(sec: SubeventSuggestionSection, toggleMode: boolean): void {
   if (!splitSubeventsData) return;
   if (!toggleMode) {
-    splitSubeventsActiveSectionIds.clear();
-    splitSubeventsSelectedAssetIds.clear();
-  }
-
-  if (splitSubeventsActiveSectionIds.has(sec.section_id)) {
-    splitSubeventsActiveSectionIds.delete(sec.section_id);
-    sec.assets.forEach(a => splitSubeventsSelectedAssetIds.delete(a.asset_id));
+    const alreadyOnlyThis = splitSubeventsActiveSectionIds.size === 1 && splitSubeventsActiveSectionIds.has(sec.section_id);
+    if (!alreadyOnlyThis) {
+      splitSubeventsActiveSectionIds.clear();
+      splitSubeventsSelectedAssetIds.clear();
+      splitSubeventsActiveSectionIds.add(sec.section_id);
+      const unsplitNonDups = sec.assets.filter(a => !a.already_in_subevent && !a.is_duplicate_copy);
+      const fallbackNonDups = sec.assets.filter(a => !a.is_duplicate_copy);
+      const toPick = unsplitNonDups.length ? unsplitNonDups : (fallbackNonDups.length ? fallbackNonDups : sec.assets);
+      toPick.forEach(a => splitSubeventsSelectedAssetIds.add(a.asset_id));
+    }
   } else {
-    splitSubeventsActiveSectionIds.add(sec.section_id);
-    const unsplitNonDups = sec.assets.filter(a => !a.already_in_subevent && !a.is_duplicate_copy);
-    const fallbackNonDups = sec.assets.filter(a => !a.is_duplicate_copy);
-    const toPick = unsplitNonDups.length ? unsplitNonDups : (fallbackNonDups.length ? fallbackNonDups : sec.assets);
-    toPick.forEach(a => splitSubeventsSelectedAssetIds.add(a.asset_id));
+    if (splitSubeventsActiveSectionIds.has(sec.section_id)) {
+      splitSubeventsActiveSectionIds.delete(sec.section_id);
+      sec.assets.forEach(a => splitSubeventsSelectedAssetIds.delete(a.asset_id));
+    } else {
+      splitSubeventsActiveSectionIds.add(sec.section_id);
+      const unsplitNonDups = sec.assets.filter(a => !a.already_in_subevent && !a.is_duplicate_copy);
+      const fallbackNonDups = sec.assets.filter(a => !a.is_duplicate_copy);
+      const toPick = unsplitNonDups.length ? unsplitNonDups : (fallbackNonDups.length ? fallbackNonDups : sec.assets);
+      toPick.forEach(a => splitSubeventsSelectedAssetIds.add(a.asset_id));
+    }
   }
 
   const activeSecs = splitSubeventsData.sections.filter(s => splitSubeventsActiveSectionIds.has(s.section_id));
@@ -10821,7 +10837,13 @@ function selectSubeventSectionForBuilder(sec: SubeventSuggestionSection, toggleM
   }
   renderSplitSubeventsModalContent();
   if (activeSecs.length > 0) {
-    document.getElementById('split-subevents-builder-panel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    const builderEl = document.getElementById('split-subevents-builder-panel');
+    builderEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    setTimeout(() => {
+      const nameInp = document.getElementById('split-subevents-name-input') as HTMLInputElement | null;
+      nameInp?.focus();
+      nameInp?.select();
+    }, 80);
   }
 }
 
@@ -11097,7 +11119,9 @@ function renderSplitSubeventsModalContent(): void {
   });
 
   listEl.querySelectorAll<HTMLButtonElement>('.btn-identify-subevent-sec').forEach(btn => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
       const sid = btn.dataset.sectionId || '';
       const sec = data.sections.find(s => s.section_id === sid);
       if (sec) selectSubeventSectionForBuilder(sec, false);
