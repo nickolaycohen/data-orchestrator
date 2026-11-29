@@ -14002,6 +14002,49 @@ def _collect_unselected_event_asset_ids(
     return out
 
 
+def _delete_organizer_album_in_photos(parent_folder: str, album_name: str) -> bool:
+    """Best-effort deletion of an album inside Media Organizer.photoslibrary via AppleScript."""
+    p_name = (parent_folder or "").strip()
+    a_name = (album_name or "").strip()
+    if not a_name:
+        return False
+    ascript = r'''
+    on run argv
+        set parentFolderName to item 1 of argv
+        set targetAlbumName to item 2 of argv
+        tell application "Photos"
+            if parentFolderName is not "" then
+                if exists folder parentFolderName then
+                    set f to folder parentFolderName
+                    if exists album targetAlbumName of f then
+                        try
+                            delete album id (id of (album targetAlbumName of f))
+                        end try
+                    end if
+                end if
+            else
+                if exists album targetAlbumName then
+                    try
+                        delete album id (id of (album targetAlbumName))
+                    end try
+                end if
+            end if
+        end tell
+    end run
+    '''
+    try:
+        proc = subprocess.run(
+            ["osascript", "-", p_name, a_name],
+            input=ascript,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        return proc.returncode == 0
+    except Exception:
+        return False
+
+
 def _sync_highrated_unselected_event_assets(
     cur: sqlite3.Cursor,
     selected_ids: list[str],
@@ -14047,6 +14090,7 @@ def _sync_highrated_unselected_event_assets(
         key=lambda a: -scores_by_aid.get(a, 0.0),
     )
     if not highrated_ids:
+        _delete_organizer_album_in_photos(HIGHRATED_ORGANIZER_PARENT, hr_album_name)
         return {
             "highrated_ids": [],
             "album_path": f"{HIGHRATED_ORGANIZER_PARENT}/{hr_album_name}",
@@ -14062,6 +14106,7 @@ def _sync_highrated_unselected_event_assets(
         hr_album_name,
         highrated_ids,
         allow_existing=True,
+        replace_existing=True,
     )
     if not sync_hr.get("ok"):
         return {
@@ -14487,6 +14532,7 @@ def curate_moment_action(req: CurateMomentRequest):
                 target_moment,
                 selected_ids,
                 allow_existing=True,
+                replace_existing=True,
                 delete_organizer_albums=del_org_names,
             )
             if not sync_cur.get("ok"):
