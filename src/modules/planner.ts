@@ -114,6 +114,7 @@ let publishInitialSelectedKey = '';
 let publishTargetBatchSize = 9;
 let publishFilterCuratedOnly = false;
 let disjointFilterCuratedOnly = false;
+let disjointFilterHideDuplicates = true;
 let isApplyingPublishCuration = false;
 let isSubmittingPublishMoment = false;
 let publishMomentCompleted = false;
@@ -1109,6 +1110,12 @@ export function setupPlannerOverview(onRefreshExecutor?: () => void, onRefreshMe
   document.getElementById('btn-disjoint-hide-unselected')?.addEventListener('click', () => {
     disjointFilterCuratedOnly = !disjointFilterCuratedOnly;
     renderResolveDisjointAssets();
+  });
+  document.getElementById('btn-disjoint-toggle-duplicates')?.addEventListener('click', () => {
+    disjointFilterHideDuplicates = !disjointFilterHideDuplicates;
+    syncResolveDisjointWorkflowStepUI();
+    renderResolveDisjointAssets();
+    updateResolveDisjointSelectionSummary();
   });
   document.getElementById('btn-publish-apply-curation')?.addEventListener('click', () => {
     void applyPublishBatchCuration(true);
@@ -5955,17 +5962,25 @@ function setResolveDisjointCompletedState(completed: boolean): void {
   }
 }
 
-function getCombinedPoolTotalCount(): number {
-  let pool = resolveDisjointAssets.length;
+function getCombinedPoolTotalCount(onlyUnique = true): number {
+  const baseAssets = onlyUnique
+    ? resolveDisjointAssets.filter(a => !a.is_duplicate_copy)
+    : resolveDisjointAssets;
+  let pool = baseAssets.length > 0 ? baseAssets.length : resolveDisjointAssets.length;
   combinedExtraMoments.forEach(entry => {
-    pool += Math.max(entry.totalAssets || 0, entry.assetIds.size);
+    if (onlyUnique && entry.allAssets?.length) {
+      const nonDupExtra = entry.allAssets.filter(a => !a.is_duplicate_copy).length;
+      pool += nonDupExtra > 0 ? nonDupExtra : (entry.totalAssets || entry.assetIds.size);
+    } else {
+      pool += Math.max(entry.totalAssets || 0, entry.assetIds.size);
+    }
   });
   return pool;
 }
 
 function selectTopExpectedKeepersInDialog(): void {
   if (!resolveDisjointAssets.length) return;
-  const poolTotal = getCombinedPoolTotalCount();
+  const poolTotal = getCombinedPoolTotalCount(disjointFilterHideDuplicates);
   const { expected } = computeExpectedCuratedStats(poolTotal);
   let extraSelected = 0;
   combinedExtraMoments.forEach(entry => {
@@ -6071,7 +6086,9 @@ function refreshExpectedCuratedUI(): void {
     extraSel += entry.assetIds.size;
   });
   const totalSel = selectedCount + extraSel;
-  const poolTotal = getCombinedPoolTotalCount();
+  const poolTotal = getCombinedPoolTotalCount(disjointFilterHideDuplicates);
+  const rawTotal = getCombinedPoolTotalCount(false);
+  const totalDups = Math.max(0, rawTotal - poolTotal);
   const { expected, lnRaw } = computeExpectedCuratedStats(poolTotal);
   const targetNamePreview =
     ((document.getElementById('resolve-disjoint-target-input') as HTMLInputElement | null)?.value || '').trim() ||
@@ -6082,7 +6099,7 @@ function refreshExpectedCuratedUI(): void {
 
   if (pill) {
     pill.textContent = resolveDisjointIsCurateM200
-      ? `${selectedCount} / 🎯 ${expected} recommended (of ${resolveDisjointAssets.length} assets)`
+      ? `${selectedCount} / 🎯 ${expected} recommended (${poolTotal} unique${totalDups > 0 ? ` · ${totalDups} dups` : ''})`
       : `${selectedCount} / ${resolveDisjointAssets.length} event asset(s) included`;
   }
 
@@ -6106,6 +6123,10 @@ function refreshExpectedCuratedUI(): void {
       resolveDisjointIsCurateM200 && hrPreview.highratedAssets.length > 0
         ? `<span class="badge badge-xs badge-purple font-mono" title="Unselected event assets scoring higher than highest curated keeper (${hrPreview.maxKeeperScore.toFixed(4)}) will be copied to ${escapeHtml(hrTargetLabel)} in Media Organizer">⚡ ${hrPreview.highratedAssets.length} (&gt; ${hrPreview.maxKeeperScore.toFixed(3)}) ➜ ${escapeHtml(hrTargetLabel)}</span>`
         : '';
+    const dupPill =
+      totalDups > 0
+        ? `<span class="badge badge-xs badge-amber font-mono" title="${totalDups} duplicate copy asset(s) auto-excluded from recommendation scale">♻️ ${totalDups} dups excluded</span>`
+        : '';
     expTextEl.innerHTML =
       poolTotal > 0
         ? `<div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; width: 100%;">
@@ -6117,6 +6138,7 @@ function refreshExpectedCuratedUI(): void {
             : `⚠️ ${totalSel} / 🎯 ${expected} Selected (${diff} vs ln target)`
         }</span>
              ${hrNote}
+             ${dupPill}
            </div>
            <div class="text-muted" style="font-size: 0.67rem; width: 100%;">
              📊 <strong>ln(N) Reference Scale:</strong> 1–4 assets ➜ <strong>1</strong> · 5–12 ➜ <strong>2</strong> · 13–33 ➜ <strong>3</strong> · 34–90 ➜ <strong>4</strong> · 91–244 ➜ <strong>5</strong> · 245+ ➜ <strong>6+</strong>
@@ -6187,7 +6209,25 @@ function renderResolveDisjointAssets(): void {
       : '👁️ Curated Only';
   }
 
-  const poolForCards = getCombinedPoolTotalCount();
+  const dupCount = resolveDisjointAssets.filter(a => a.is_duplicate_copy).length;
+  const disjDupBtn = document.getElementById('btn-disjoint-toggle-duplicates') as HTMLButtonElement | null;
+  if (disjDupBtn) {
+    if (dupCount > 0) {
+      disjDupBtn.style.display = 'inline-flex';
+      disjDupBtn.classList.toggle('btn-amber', disjointFilterHideDuplicates);
+      disjDupBtn.classList.toggle('btn-outline', !disjointFilterHideDuplicates);
+      disjDupBtn.textContent = disjointFilterHideDuplicates
+        ? `♻️ Auto-Dedup: ${dupCount} Hidden`
+        : `♻️ Show All (${dupCount} Dups)`;
+      disjDupBtn.title = disjointFilterHideDuplicates
+        ? `${dupCount} duplicate copy assets hidden by auto-deduplication. Click to show all assets.`
+        : 'Click to hide duplicate copy assets from manual curation list.';
+    } else {
+      disjDupBtn.style.display = 'none';
+    }
+  }
+
+  const poolForCards = getCombinedPoolTotalCount(disjointFilterHideDuplicates);
   const { expected: expForCards, lnRaw: lnForCards } = computeExpectedCuratedStats(poolForCards);
   const nonDupCards = resolveDisjointAssets.filter(a => !a.is_duplicate_copy);
   const rankedRecCards = [...(nonDupCards.length ? nonDupCards : resolveDisjointAssets)].sort(
@@ -6205,6 +6245,9 @@ function renderResolveDisjointAssets(): void {
   listEl.innerHTML = resolveDisjointAssets
     .map((a, idx) => {
       const checked = resolveDisjointSelectedIds.has(a.asset_id);
+      if (disjointFilterHideDuplicates && a.is_duplicate_copy && !checked) {
+        return '';
+      }
       if (disjointFilterCuratedOnly && !checked) {
         return '';
       }
@@ -6300,7 +6343,7 @@ function renderResolveDisjointAssets(): void {
     btn.addEventListener('click', () => {
       const aid = btn.dataset.assetId || '';
       if (aid) {
-        const poolNow = getCombinedPoolTotalCount();
+        const poolNow = getCombinedPoolTotalCount(disjointFilterHideDuplicates);
         const { expected: expNow } = computeExpectedCuratedStats(poolNow);
         openCleanupPreviewModal(aid, {
           assetIds: allAssetIds,
@@ -6310,6 +6353,7 @@ function renderResolveDisjointAssets(): void {
           targetSelectionCount: resolveDisjointIsCurateM200 ? expNow : undefined,
           logPoolTotal: resolveDisjointIsCurateM200 ? poolNow : undefined,
           defaultSort: 'score',
+          defaultFilter: disjointFilterHideDuplicates ? 'unique' : 'all',
           onSelectionChange: () => {
             renderResolveDisjointAssets();
             updateResolveDisjointSelectionSummary();
@@ -7469,7 +7513,7 @@ function syncResolveDisjointWorkflowStepUI(): void {
   const targetInp = document.getElementById('resolve-disjoint-target-input') as HTMLInputElement | null;
   const btnLegacy = document.getElementById('btn-resolve-disjoint-legacy-merge');
 
-  const poolN = getCombinedPoolTotalCount();
+  const poolN = getCombinedPoolTotalCount(disjointFilterHideDuplicates);
   const { expected } = computeExpectedCuratedStats(poolN);
 
   if (titleEl) {
@@ -7548,7 +7592,8 @@ function collapseRetagResetBackToCuration(): void {
     parentSel.disabled = true;
   }
   applyTargetMomentName(resolveDisjointMomentName, false);
-  const { expected } = computeExpectedCuratedStats(resolveDisjointAssets.length);
+  const poolCount = getCombinedPoolTotalCount(disjointFilterHideDuplicates);
+  const { expected } = computeExpectedCuratedStats(poolCount);
   const existingOrgCurated = resolveDisjointAssets.filter(a => a.in_organizer_curated);
   resolveDisjointSelectedIds.clear();
   if (existingOrgCurated.length === expected && expected > 0) {
@@ -7749,6 +7794,7 @@ export async function openResolveDisjointModal(
   resolveDisjointAssets = [];
   resolveDisjointSelectedIds.clear();
   disjointFilterCuratedOnly = false;
+  disjointFilterHideDuplicates = true;
   sourceTagState.momentName = momentName;
   sourceTagState.tags = [];
   sourceTagState.removedTagValues.clear();
@@ -7934,8 +7980,12 @@ export async function openResolveDisjointModal(
       }
     }
 
+    const nonDups = assets.filter(a => !a.is_duplicate_copy);
+    const uniquePoolCount = nonDups.length > 0 ? nonDups.length : assets.length;
+    const dupsCount = Math.max(0, assets.length - uniquePoolCount);
+
     if (resolveDisjointIsCurateM200 && assets.length > 0) {
-      const { expected } = computeExpectedCuratedStats(assets.length);
+      const { expected } = computeExpectedCuratedStats(uniquePoolCount);
       const existingOrgCurated = assets.filter(a => a.in_organizer_curated);
       resolveDisjointSelectedIds.clear();
       if (existingOrgCurated.length === expected && expected > 0) {
@@ -7943,7 +7993,6 @@ export async function openResolveDisjointModal(
         existingOrgCurated.forEach(a => resolveDisjointSelectedIds.add(a.asset_id));
       } else {
         // Default keeper selection to the top round(ln(N)) highest-scoring non-duplicate assets
-        const nonDups = assets.filter(a => !a.is_duplicate_copy);
         const ranked = [...(nonDups.length ? nonDups : assets)].sort(
           (a, b) => b.score_normalized - a.score_normalized
         );
@@ -7952,17 +8001,16 @@ export async function openResolveDisjointModal(
     } else {
       // In Moment Tagging mode (Step 1), include ALL non-duplicate event assets in the Moment!
       resolveDisjointSelectedIds.clear();
-      const nonDups = assets.filter(a => !a.is_duplicate_copy);
       (nonDups.length ? nonDups : assets).forEach(a => resolveDisjointSelectedIds.add(a.asset_id));
     }
 
     const qualCount = assets.filter(a => a.qualified).length;
     const belowCount = assets.length - qualCount;
     const histMin = data.historical_min ?? 0.5315;
-    const { expected: initExp, lnRaw: initLn } = computeExpectedCuratedStats(assets.length);
+    const { expected: initExp, lnRaw: initLn } = computeExpectedCuratedStats(uniquePoolCount);
     if (badgeEl) {
       badgeEl.textContent = resolveDisjointIsCurateM200
-        ? `${qualCount} qual · ${assets.length} total · 🎯 exp ${initExp} (ln=${initLn.toFixed(2)})`
+        ? `${qualCount} qual · ${uniquePoolCount} unique${dupsCount > 0 ? ` (${dupsCount} dups)` : ''} · 🎯 exp ${initExp} (ln=${initLn.toFixed(2)})`
         : `${assets.length} event asset(s) · ${qualCount} qual`;
     }
     if (summaryEl) {
@@ -7976,7 +8024,7 @@ export async function openResolveDisjointModal(
       } else if (resolveDisjointIsCurateM200) {
         summaryEl.innerHTML = `
           <span>
-            <strong>Manual Curation:</strong> Select <strong>${initExp}</strong> keeper${initExp === 1 ? '' : 's'} (<code>round(ln(${assets.length})) = ${initExp}</code>) from <strong>${escapeHtml(momentName)}</strong>.
+            <strong>Manual Curation:</strong> Select <strong>${initExp}</strong> keeper${initExp === 1 ? '' : 's'} (<code>round(ln(${uniquePoolCount})) = ${initExp}</code>${dupsCount > 0 ? ` · ${dupsCount} duplicate copies auto-excluded` : ''}) from <strong>${escapeHtml(momentName)}</strong>.
             Tagging is locked by default — expand <em>Retag / Modify Tags</em> below only if you want to retag and reset this Moment back to <code>Moments</code> (<code>M100</code>).
           </span>
         `;

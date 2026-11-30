@@ -34,6 +34,7 @@ export interface PreviewGroupContext {
   targetSelectionCount?: number;
   logPoolTotal?: number;
   defaultSort?: 'timestamp' | 'score';
+  defaultFilter?: 'all' | 'selected' | 'unselected' | 'unique';
   onSelectionChange?: (assetId: string, selected: boolean, selectedIds: Set<string>) => void;
 }
 
@@ -50,7 +51,7 @@ let previewTargetCount: number | null = null;
 let previewLogPoolTotal: number | null = null;
 let previewSelectionChangeCb: ((assetId: string, selected: boolean, selectedIds: Set<string>) => void) | null = null;
 let previewSortMode: 'timestamp' | 'score' = 'timestamp';
-let previewFilterMode: 'all' | 'selected' | 'unselected' = 'all';
+let previewFilterMode: 'all' | 'selected' | 'unselected' | 'unique' = 'all';
 let previewDetailsExpanded = false;
 let isFetchingCleanupDevices = false;
 let isFetchingCleanupCandidates = false;
@@ -305,7 +306,7 @@ export function setupMediaCleanup(): void {
   document.querySelectorAll<HTMLElement>('.cleanup-preview-filter-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       const mode = btn.dataset.previewFilter;
-      setPreviewFilterMode(mode === 'selected' || mode === 'unselected' ? mode : 'all');
+      setPreviewFilterMode(mode === 'selected' || mode === 'unselected' || mode === 'unique' ? mode : 'all');
     });
   });
 
@@ -354,7 +355,15 @@ export function setupMediaCleanup(): void {
       togglePreviewAssetSelection();
     } else if ((e.key === 'f' || e.key === 'F') && previewSelectedIds && previewGroupAssetIds.length > 1) {
       e.preventDefault();
-      const nextMode = previewFilterMode === 'all' ? 'selected' : previewFilterMode === 'selected' ? 'unselected' : 'all';
+      const hasDups = previewGroupAssetIds.some(id => candidateAssetMeta.get(id)?.is_duplicate_copy);
+      const nextMode =
+        previewFilterMode === 'all'
+          ? (hasDups ? 'unique' : 'selected')
+          : previewFilterMode === 'unique'
+            ? 'selected'
+            : previewFilterMode === 'selected'
+              ? 'unselected'
+              : 'all';
       setPreviewFilterMode(nextMode);
     } else if (e.key === 'i' || e.key === 'I') {
       e.preventDefault();
@@ -1249,13 +1258,15 @@ function getVisiblePreviewIndices(): number[] {
   const indices: number[] = [];
   previewGroupAssetIds.forEach((aid, idx) => {
     const isSel = Boolean(isPreviewAssetSelectable(aid) && previewSelectedIds?.has(aid));
+    const isDup = Boolean(candidateAssetMeta.get(aid)?.is_duplicate_copy);
     if (previewFilterMode === 'selected' && isSel) indices.push(idx);
     else if (previewFilterMode === 'unselected' && !isSel) indices.push(idx);
+    else if (previewFilterMode === 'unique' && (!isDup || isSel)) indices.push(idx);
   });
   return indices;
 }
 
-function setPreviewFilterMode(mode: 'all' | 'selected' | 'unselected'): void {
+function setPreviewFilterMode(mode: 'all' | 'selected' | 'unselected' | 'unique'): void {
   previewFilterMode = mode;
   const visible = getVisiblePreviewIndices();
   if (visible.length === 0 && mode !== 'all') {
@@ -1368,20 +1379,25 @@ function isPreviewAssetSelectable(assetId: string | null): boolean {
 function computePreviewLogarithmicStats(selectableIds: string[]): {
   hasLogRule: boolean;
   poolTotal: number;
+  uniquePoolTotal: number;
+  duplicateCount: number;
   lnRaw: number;
   recommendedCount: number;
   recommendedRankMap: Map<string, number>;
 } {
+  const nonDups = selectableIds.filter(id => !candidateAssetMeta.get(id)?.is_duplicate_copy);
+  const duplicateCount = Math.max(0, selectableIds.length - nonDups.length);
+  const uniquePoolTotal = nonDups.length > 0 ? nonDups.length : selectableIds.length;
   const poolTotal =
     previewLogPoolTotal && previewLogPoolTotal > 0
       ? previewLogPoolTotal
-      : previewTargetCount && previewTargetCount > 0
-        ? Math.max(selectableIds.length, previewTargetCount)
-        : 0;
+      : (duplicateCount > 0 ? uniquePoolTotal : Math.max(selectableIds.length, previewTargetCount || 0));
   if (poolTotal <= 0) {
     return {
       hasLogRule: false,
       poolTotal: 0,
+      uniquePoolTotal: 0,
+      duplicateCount: 0,
       lnRaw: 0,
       recommendedCount: 0,
       recommendedRankMap: new Map<string, number>()
@@ -1392,13 +1408,14 @@ function computePreviewLogarithmicStats(selectableIds: string[]): {
     previewTargetCount && previewTargetCount > 0
       ? previewTargetCount
       : Math.min(poolTotal, Math.max(1, Math.round(lnRaw)));
-  const nonDups = selectableIds.filter(id => !candidateAssetMeta.get(id)?.is_duplicate_copy);
   const rankedByScore = [...(nonDups.length ? nonDups : selectableIds)].sort(compareAssetsByScore);
   const recommendedRankMap = new Map<string, number>();
   rankedByScore.slice(0, recommendedCount).forEach((id, idx) => recommendedRankMap.set(id, idx + 1));
   return {
-    hasLogRule: Boolean(previewLogPoolTotal && previewLogPoolTotal > 0),
+    hasLogRule: Boolean((previewLogPoolTotal && previewLogPoolTotal > 0) || (previewTargetCount && previewTargetCount > 0)),
     poolTotal,
+    uniquePoolTotal,
+    duplicateCount,
     lnRaw,
     recommendedCount,
     recommendedRankMap
@@ -1480,10 +1497,15 @@ function syncPreviewSelectionControls(): void {
         highratedPreviewSet.size > 0
           ? `<span class="badge badge-xs badge-purple font-mono" title="Unselected event asset(s) scoring above highest selected keeper (${maxKeeperScore.toFixed(4)}) copy to Highrated assets/[Moment]">⚡ ${highratedPreviewSet.size} (&gt; ${maxKeeperScore.toFixed(3)}) ➜ Highrated assets</span>`
           : '';
+      const dupPill =
+        logStats.duplicateCount > 0
+          ? `<span class="badge badge-xs badge-amber font-mono" title="${logStats.duplicateCount} duplicate copy asset(s) auto-excluded from recommendation scale">♻️ ${logStats.duplicateCount} dups excluded</span>`
+          : '';
       logTextEl.innerHTML = `
         <span>📐 <strong>Logarithmic Rule:</strong> <code>round(ln(${logStats.poolTotal})) = round(${logStats.lnRaw.toFixed(2)}) = ${logStats.recommendedCount}</code></span>
         <span class="badge badge-xs ${statusCls} font-mono">${statusTxt}</span>
         ${hrPill}
+        ${dupPill}
         <span class="text-muted" title="Natural logarithm curation scale: round(ln(N))">📊 Scale: 1–4➜1 · 5–12➜2 · 13–33➜3 · 34–90➜4 · 91–244➜5</span>
       `;
       if (logTopBtn) {
@@ -1570,12 +1592,18 @@ function syncPreviewSelectionControls(): void {
   if (filterGroupEl) {
     if (previewSelectedIds && previewGroupAssetIds.length > 1) {
       filterGroupEl.style.display = 'inline-flex';
+      const grpDups = previewGroupAssetIds.filter(id => candidateAssetMeta.get(id)?.is_duplicate_copy).length;
+      const grpUniq = previewGroupAssetIds.length - grpDups;
       filterGroupEl.querySelectorAll<HTMLButtonElement>('.cleanup-preview-filter-btn').forEach(btn => {
         const m = btn.dataset.previewFilter || 'all';
         btn.classList.toggle('active', m === previewFilterMode);
         if (m === 'all') {
           btn.textContent = `All (${previewGroupAssetIds.length})`;
           btn.disabled = false;
+        } else if (m === 'unique') {
+          btn.style.display = grpDups > 0 ? 'inline-flex' : 'none';
+          btn.textContent = `♻️ Unique (${grpUniq})`;
+          btn.disabled = grpUniq === 0;
         } else if (m === 'selected') {
           btn.textContent = `★ Curated (${selectedCount})`;
           btn.disabled = selectedCount === 0;
@@ -1605,7 +1633,8 @@ function syncPreviewSelectionControls(): void {
       const hideByFilter =
         Boolean(previewSelectedIds) &&
         ((previewFilterMode === 'selected' && !isSelected) ||
-          (previewFilterMode === 'unselected' && isSelected));
+          (previewFilterMode === 'unselected' && isSelected) ||
+          (previewFilterMode === 'unique' && isDup && !isSelected));
       item.classList.toggle('filtered-hidden', hideByFilter);
 
       const idxBadge = item.querySelector<HTMLElement>('.cleanup-preview-thumb-idx');
@@ -1780,9 +1809,11 @@ function updatePreviewGroupControls(): void {
   if (groupBadgeEl) {
     if (hasGroup && previewGroupIndex >= 0) {
       groupBadgeEl.style.display = 'inline-flex';
+      const curPos = visPos >= 0 ? visPos + 1 : previewGroupIndex + 1;
+      const curTotal = visible.length > 0 && previewFilterMode !== 'all' ? visible.length : total;
       groupBadgeEl.textContent = previewSelectedIds
-        ? `Queue ${previewGroupIndex + 1} / ${total}`
-        : `${previewGroupIndex + 1} / ${total}`;
+        ? `Queue ${curPos} / ${curTotal}`
+        : `${curPos} / ${curTotal}`;
     } else {
       groupBadgeEl.style.display = 'none';
     }
@@ -2069,7 +2100,14 @@ export function openCleanupPreviewModal(assetId: string, context?: PreviewGroupC
   previewTargetCount = context?.targetSelectionCount ?? null;
   previewLogPoolTotal = context?.logPoolTotal ?? null;
   previewSelectionChangeCb = context?.onSelectionChange || null;
-  previewFilterMode = 'all';
+  const dupsInGroup = validGroupIds.filter(id => candidateAssetMeta.get(id)?.is_duplicate_copy).length;
+  if (context?.defaultFilter) {
+    previewFilterMode = context.defaultFilter;
+  } else if (context?.selectedIds && dupsInGroup > 0 && !candidateAssetMeta.get(assetId)?.is_duplicate_copy) {
+    previewFilterMode = 'unique';
+  } else {
+    previewFilterMode = 'all';
+  }
   if (context?.defaultSort) {
     previewSortMode = context.defaultSort;
   }

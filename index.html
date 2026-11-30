@@ -2357,6 +2357,8 @@
                   <button type="button" class="cleanup-preview-filter-btn cleanup-preview-sort-btn active"
                     data-preview-filter="all">All</button>
                   <button type="button" class="cleanup-preview-filter-btn cleanup-preview-sort-btn"
+                    data-preview-filter="unique" id="btn-preview-filter-unique" style="display: none;">♻️ Unique</button>
+                  <button type="button" class="cleanup-preview-filter-btn cleanup-preview-sort-btn"
                     data-preview-filter="selected">★ Curated</button>
                   <button type="button" class="cleanup-preview-filter-btn cleanup-preview-sort-btn"
                     data-preview-filter="unselected">⏭️ Unselected</button>
@@ -2772,6 +2774,9 @@
               <div style="display: flex; align-items: center; gap: 0.4rem;">
                 <span class="badge badge-xs badge-purple font-mono" id="resolve-disjoint-selected-pill">0
                   selected</span>
+                <button type="button" class="btn btn-xs btn-outline" id="btn-disjoint-toggle-duplicates"
+                  style="display: none;"
+                  title="Toggle auto-deduplication to hide or show duplicate copy assets">♻️ Hide Duplicates</button>
                 <button type="button" class="btn btn-xs btn-outline" id="btn-disjoint-hide-unselected"
                   style="display: none;"
                   title="Filter list to show only selected keepers">👁️ Curated Only</button>
