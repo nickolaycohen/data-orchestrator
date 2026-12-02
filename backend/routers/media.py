@@ -6619,7 +6619,9 @@ def _get_photos_libraries_status(cur_opt: Optional[sqlite3.Cursor] = None) -> di
                               SELECT ja.{asset_col}
                               FROM Z_30ASSETS ja
                               JOIN ZGENERICALBUM a ON a.Z_PK = ja.{alb_col}
-                              WHERE COALESCE(a.ZTRASHEDSTATE, 0) = 0 AND a.Z_ENT = 30
+                              WHERE COALESCE(a.ZTRASHEDSTATE, 0) = 0
+                                AND a.Z_ENT = 30
+                                AND COALESCE(a.ZTITLE, '') != '🗑️ Prune Queue'
                           )
                         """
                     ).fetchone()
@@ -16778,6 +16780,7 @@ def _query_organizer_unalbumed_non_favorites(org_path: Path) -> dict:
                 WHERE COALESCE(z.ZTRASHEDSTATE, 0) = 0
                   AND COALESCE(a.ZTRASHEDSTATE, 0) = 0
                   AND a.Z_ENT = 30
+                  AND COALESCE(a.ZTITLE, '') != '🗑️ Prune Queue'
                 """
             ).fetchone()[0]
             or 0
@@ -16824,7 +16827,9 @@ def _query_organizer_unalbumed_non_favorites(org_path: Path) -> dict:
                   SELECT ja.{asset_col}
                   FROM Z_30ASSETS ja
                   JOIN ZGENERICALBUM a ON a.Z_PK = ja.{alb_col}
-                  WHERE COALESCE(a.ZTRASHEDSTATE, 0) = 0 AND a.Z_ENT = 30
+                  WHERE COALESCE(a.ZTRASHEDSTATE, 0) = 0
+                    AND a.Z_ENT = 30
+                    AND COALESCE(a.ZTITLE, '') != '🗑️ Prune Queue'
               )
             ORDER BY COALESCE(aaa.ZORIGINALFILESIZE, 0) DESC, z.ZDATECREATED DESC
             """
@@ -17035,13 +17040,37 @@ def execute_prune_unalbumed_organizer(req: PruneUnalbumedExecuteRequest):
                     "error": "None of the selected assets are eligible (all belong to an album or are marked Favorite).",
                 }
 
-            deleted_uuids: list[str] = []
+            prune_album_name = "🗑️ Prune Queue"
+            # Recreate fresh top-level "🗑️ Prune Queue" album in Media Organizer.photoslibrary
+            reset_script = f'''
+tell application "Photos"
+    try
+        delete album "{prune_album_name}"
+    end try
+    make new album named "{prune_album_name}"
+end tell
+'''
+            reset_proc = subprocess.run(
+                ["osascript", "-e", reset_script],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            if reset_proc.returncode != 0:
+                return {
+                    "ok": False,
+                    "error": f"Failed to create '{prune_album_name}' album in Photos: {(reset_proc.stderr or reset_proc.stdout).strip()}",
+                }
+
+            staged_uuids: list[str] = []
             errors: list[str] = []
             for chunk in _iter_id_chunks(to_delete, 40):
                 id_list_as = ", ".join(f'"{u}"' for u in chunk)
-                script = f"""
+                script = f'''
 tell application "Photos"
-    set deletedList to {{}}
+    set targetAlb to album "{prune_album_name}"
+    set itemsToAdd to {{}}
+    set matchedIds to {{}}
     repeat with uStr in {{{id_list_as}}}
         try
             set targetItem to missing value
@@ -17053,14 +17082,17 @@ tell application "Photos"
                 end try
             end try
             if targetItem is not missing value then
-                delete targetItem
-                set end of deletedList to (uStr as text)
+                set end of itemsToAdd to targetItem
+                set end of matchedIds to (uStr as text)
             end if
         end try
     end repeat
-    return deletedList
+    if (count of itemsToAdd) > 0 then
+        add itemsToAdd to targetAlb
+    end if
+    return matchedIds
 end tell
-"""
+'''
                 proc = subprocess.run(
                     ["osascript", "-e", script],
                     capture_output=True,
@@ -17076,31 +17108,32 @@ end tell
                         for item in raw_out.split(","):
                             cu = item.strip().split("/")[0]
                             if cu and cu in eligible_by_uuid:
-                                deleted_uuids.append(cu)
+                                staged_uuids.append(cu)
 
-            freed_bytes = sum(eligible_by_uuid.get(u, 0) for u in deleted_uuids)
+            if staged_uuids:
+                try:
+                    subprocess.run(
+                        ["osascript", "-e", 'tell application "Photos" to activate'],
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                    )
+                except Exception:
+                    pass
 
-            if deleted_uuids and MEDIA_DB_PATH and MEDIA_DB_PATH.exists():
-                with contextlib.closing(_open_rw_media_db(60.0)) as conn:
-                    cur = conn.cursor()
-                    _ensure_organizer_library_tables(cur)
-                    for d_batch in _iter_id_chunks(deleted_uuids, 800):
-                        ph = ",".join("?" for _ in d_batch)
-                        cur.execute(
-                            f"DELETE FROM organizer_asset_map WHERE organizer_asset_uuid IN ({ph})",
-                            d_batch,
-                        )
-                    _commit_with_retry(conn)
+            freed_bytes = sum(eligible_by_uuid.get(u, 0) for u in staged_uuids)
 
             return {
-                "ok": len(deleted_uuids) > 0 or len(errors) == 0,
-                "deleted_count": len(deleted_uuids),
+                "ok": len(staged_uuids) > 0,
+                "deleted_count": len(staged_uuids),
+                "staged_count": len(staged_uuids),
+                "album_name": prune_album_name,
                 "skipped_protected_count": skipped_protected,
                 "freed_bytes": freed_bytes,
                 "errors": errors,
                 "message": (
-                    f"Moved {len(deleted_uuids)} unalbumed non-favorite asset(s) to Recently Deleted in Media Organizer.photoslibrary. "
-                    "Empty Recently Deleted in Photos.app to reclaim disk space immediately."
+                    f"Staged {len(staged_uuids)} unalbumed non-favorite asset(s) into album '{prune_album_name}' in Media Organizer.photoslibrary. "
+                    f"Apple Photos does not allow scripts to delete media items directly — open '{prune_album_name}' in Photos.app, press ⌘A (Select All) ➜ ⌘⌫ (Delete from Library), then empty Recently Deleted."
                 ),
             }
     except Exception as e:

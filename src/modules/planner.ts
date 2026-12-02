@@ -11659,8 +11659,8 @@ function updatePruneUnalbumedSelectionSummary(): void {
     execBtn.disabled = selCount === 0;
     execBtn.textContent =
       selCount > 0
-        ? `🗑️ Delete ${selCount} Asset(s) (${formatBytes(selBytes)}) from Media Organizer`
-        : '🗑️ Delete Selected from Media Organizer';
+        ? `🗑️ Stage ${selCount} Asset(s) (${formatBytes(selBytes)}) in "🗑️ Prune Queue"`
+        : '🗑️ Stage Selected in "🗑️ Prune Queue"';
   }
 }
 
@@ -11833,11 +11833,11 @@ async function executePruneUnalbumedAssets(): Promise<void> {
   isExecutingPruneUnalbumed = true;
   if (execBtn) {
     execBtn.disabled = true;
-    execBtn.textContent = `⏳ Deleting ${uuids.length} asset(s) in Photos...`;
+    execBtn.textContent = `⏳ Staging ${uuids.length} asset(s) in Photos...`;
   }
   if (statusEl) {
     statusEl.style.display = 'flex';
-    statusEl.innerHTML = `<span class="text-amber">⏳ Switching to Media Organizer.photoslibrary &amp; deleting ${uuids.length} unalbumed non-favorite asset(s)...</span>`;
+    statusEl.innerHTML = `<span class="text-amber">⏳ Switching to Media Organizer.photoslibrary &amp; staging ${uuids.length} unalbumed non-favorite asset(s) into "🗑️ Prune Queue"...</span>`;
   }
 
   try {
@@ -11855,11 +11855,12 @@ async function executePruneUnalbumedAssets(): Promise<void> {
       return;
     }
 
-    const delCnt = out.deleted_count ?? 0;
+    const stagedCnt = out.staged_count ?? out.deleted_count ?? 0;
+    const albName = escapeHtml(out.album_name || '🗑️ Prune Queue');
     const freedStr = formatBytes(out.freed_bytes ?? 0);
     if (statusEl) {
       statusEl.style.display = 'flex';
-      statusEl.innerHTML = `<span class="text-green">✅ Moved <strong>${delCnt}</strong> asset(s) (~<strong>${freedStr}</strong>) to <strong>Recently Deleted</strong> in Media Organizer.photoslibrary. Empty Recently Deleted in Photos.app to reclaim SSD space immediately.</span>`;
+      statusEl.innerHTML = `<span class="text-green">✅ Staged <strong>${stagedCnt}</strong> asset(s) (~<strong>${freedStr}</strong>) into album <code>${albName}</code> in Media Organizer.photoslibrary. In Photos.app: open <strong>${albName}</strong> ➜ press <strong>⌘A</strong> (Select All) ➜ press <strong>⌘⌫</strong> (Delete from Library), then empty <strong>Recently Deleted</strong>.</span>`;
     }
 
     // Refresh preview list and [G] library bar stats

@@ -955,6 +955,8 @@ export interface PruneUnalbumedExecuteResponse {
   ok: boolean;
   error?: string;
   deleted_count?: number;
+  staged_count?: number;
+  album_name?: string;
   skipped_protected_count?: number;
   freed_bytes?: number;
   errors?: string[];
