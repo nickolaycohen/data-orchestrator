@@ -6597,6 +6597,40 @@ def _get_photos_libraries_status(cur_opt: Optional[sqlite3.Cursor] = None) -> di
         if close_conn is not None:
             close_conn.close()
 
+    unalbumed_cnt = 0
+    unalbumed_bytes = 0
+    if org_exists:
+        org_db = org_path / "database" / "Photos.sqlite"
+        if org_db.exists():
+            try:
+                c_org = sqlite3.connect(f"file:{org_db}?mode=ro", uri=True, timeout=5)
+                try:
+                    ja_cols = [r[1] for r in c_org.execute("PRAGMA table_info(Z_30ASSETS)").fetchall()]
+                    asset_col = next((c for c in ja_cols if "ASSETS" in c and "FOK" not in c), "Z_3ASSETS")
+                    alb_col = next((c for c in ja_cols if "ALBUMS" in c), "Z_30ALBUMS")
+                    row_u = c_org.execute(
+                        f"""
+                        SELECT COUNT(*), COALESCE(SUM(aaa.ZORIGINALFILESIZE), 0)
+                        FROM ZASSET z
+                        LEFT JOIN ZADDITIONALASSETATTRIBUTES aaa ON aaa.ZASSET = z.Z_PK
+                        WHERE COALESCE(z.ZTRASHEDSTATE, 0) = 0
+                          AND COALESCE(z.ZFAVORITE, 0) = 0
+                          AND z.Z_PK NOT IN (
+                              SELECT ja.{asset_col}
+                              FROM Z_30ASSETS ja
+                              JOIN ZGENERICALBUM a ON a.Z_PK = ja.{alb_col}
+                              WHERE COALESCE(a.ZTRASHEDSTATE, 0) = 0 AND a.Z_ENT = 30
+                          )
+                        """
+                    ).fetchone()
+                    if row_u:
+                        unalbumed_cnt = int(row_u[0] or 0)
+                        unalbumed_bytes = int(row_u[1] or 0)
+                finally:
+                    c_org.close()
+            except Exception:
+                pass
+
     return {
         "ok": True,
         "source_library_path": str(APPLE_PHOTOS_LIBRARY_PATH),
@@ -6609,6 +6643,8 @@ def _get_photos_libraries_status(cur_opt: Optional[sqlite3.Cursor] = None) -> di
         "all_media_open_in_photos": all_media_open,
         "mapped_assets_count": mapped_cnt,
         "organizer_albums_count": org_alb_cnt,
+        "unalbumed_non_fav_count": unalbumed_cnt,
+        "unalbumed_non_fav_bytes": unalbumed_bytes,
     }
 
 
@@ -16583,5 +16619,369 @@ def get_unified_grouping_assets(moment_name: str):
             }
         finally:
             conn.close()
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+# ==========================================================================
+# Media Organizer Library — Prune Unalbumed Non-Favorite Assets
+# ==========================================================================
+
+def _query_organizer_unalbumed_non_favorites(org_path: Path) -> dict:
+    """Inspect Media Organizer.photoslibrary (read-only) for active non-favorite assets not in any user album."""
+    org_db = org_path / "database" / "Photos.sqlite"
+    if not org_db.exists():
+        return {"ok": False, "error": f"Photos.sqlite not found at {org_db}"}
+
+    c_org = sqlite3.connect(f"file:{org_db}?mode=ro", uri=True, timeout=10)
+    try:
+        ja_cols = [r[1] for r in c_org.execute("PRAGMA table_info(Z_30ASSETS)").fetchall()]
+        asset_col = next((c for c in ja_cols if "ASSETS" in c and "FOK" not in c), "Z_3ASSETS")
+        alb_col = next((c for c in ja_cols if "ALBUMS" in c), "Z_30ALBUMS")
+
+        total_active = int(
+            c_org.execute("SELECT COUNT(*) FROM ZASSET WHERE COALESCE(ZTRASHEDSTATE, 0) = 0").fetchone()[0] or 0
+        )
+        favs_protected = int(
+            c_org.execute(
+                "SELECT COUNT(*) FROM ZASSET WHERE COALESCE(ZTRASHEDSTATE, 0) = 0 AND COALESCE(ZFAVORITE, 0) = 1"
+            ).fetchone()[0]
+            or 0
+        )
+        in_albums_count = int(
+            c_org.execute(
+                f"""
+                SELECT COUNT(DISTINCT z.Z_PK)
+                FROM ZASSET z
+                JOIN Z_30ASSETS ja ON ja.{asset_col} = z.Z_PK
+                JOIN ZGENERICALBUM a ON a.Z_PK = ja.{alb_col}
+                WHERE COALESCE(z.ZTRASHEDSTATE, 0) = 0
+                  AND COALESCE(a.ZTRASHEDSTATE, 0) = 0
+                  AND a.Z_ENT = 30
+                """
+            ).fetchone()[0]
+            or 0
+        )
+
+        people_sel_cnt = 0
+        hist_feat_cnt = 0
+        for title in ("People Selection", "Historical Featured Photos"):
+            cnt = int(
+                c_org.execute(
+                    f"""
+                    SELECT COUNT(DISTINCT ja.{asset_col})
+                    FROM Z_30ASSETS ja
+                    JOIN ZGENERICALBUM a ON a.Z_PK = ja.{alb_col}
+                    JOIN ZASSET z ON z.Z_PK = ja.{asset_col}
+                    WHERE a.ZTITLE = ? AND COALESCE(a.ZTRASHEDSTATE, 0) = 0 AND COALESCE(z.ZTRASHEDSTATE, 0) = 0
+                    """,
+                    (title,),
+                ).fetchone()[0]
+                or 0
+            )
+            if title == "People Selection":
+                people_sel_cnt = cnt
+            else:
+                hist_feat_cnt = cnt
+
+        rows = c_org.execute(
+            f"""
+            SELECT
+                z.ZUUID,
+                COALESCE(aaa.ZORIGINALFILENAME, z.ZFILENAME, ''),
+                datetime(z.ZDATECREATED + 978307200, 'unixepoch'),
+                COALESCE(aaa.ZORIGINALFILESIZE, 0),
+                COALESCE(z.ZKIND, 0),
+                COALESCE(z.ZDURATION, 0.0),
+                COALESCE(z.ZDIRECTORY, ''),
+                COALESCE(z.ZFILENAME, '')
+            FROM ZASSET z
+            LEFT JOIN ZADDITIONALASSETATTRIBUTES aaa ON aaa.ZASSET = z.Z_PK
+            WHERE COALESCE(z.ZTRASHEDSTATE, 0) = 0
+              AND COALESCE(z.ZFAVORITE, 0) = 0
+              AND z.ZUUID IS NOT NULL
+              AND z.Z_PK NOT IN (
+                  SELECT ja.{asset_col}
+                  FROM Z_30ASSETS ja
+                  JOIN ZGENERICALBUM a ON a.Z_PK = ja.{alb_col}
+                  WHERE COALESCE(a.ZTRASHEDSTATE, 0) = 0 AND a.Z_ENT = 30
+              )
+            ORDER BY COALESCE(aaa.ZORIGINALFILESIZE, 0) DESC, z.ZDATECREATED DESC
+            """
+        ).fetchall()
+
+        return {
+            "ok": True,
+            "summary": {
+                "total_active": total_active,
+                "in_albums_count": in_albums_count,
+                "favorites_protected": favs_protected,
+                "people_selection_count": people_sel_cnt,
+                "historical_featured_count": hist_feat_cnt,
+            },
+            "rows": rows,
+        }
+    finally:
+        c_org.close()
+
+
+@router.get("/organizer/thumbnail/{organizer_uuid}")
+def get_organizer_thumbnail(organizer_uuid: str):
+    """Serve thumbnail derivative directly from Media Organizer.photoslibrary."""
+    clean_uuid = (organizer_uuid or "").strip().split("/")[0]
+    if not clean_uuid:
+        return _placeholder_svg_response("MEDIA")
+    org_path = _resolve_organizer_library_path()
+    org_db = org_path / "database" / "Photos.sqlite"
+    if not org_db.exists():
+        return _placeholder_svg_response("MEDIA")
+
+    zdir = ""
+    zfn = ""
+    orig_fn = ""
+    try:
+        c_org = sqlite3.connect(f"file:{org_db}?mode=ro", uri=True, timeout=5)
+        try:
+            row = c_org.execute(
+                """
+                SELECT COALESCE(z.ZDIRECTORY, ''), COALESCE(z.ZFILENAME, ''), COALESCE(aaa.ZORIGINALFILENAME, z.ZFILENAME, '')
+                FROM ZASSET z
+                LEFT JOIN ZADDITIONALASSETATTRIBUTES aaa ON aaa.ZASSET = z.Z_PK
+                WHERE z.ZUUID = ? LIMIT 1
+                """,
+                (clean_uuid,),
+            ).fetchone()
+            if row:
+                zdir, zfn, orig_fn = str(row[0] or ""), str(row[1] or ""), str(row[2] or "")
+        finally:
+            c_org.close()
+    except Exception:
+        pass
+
+    ext = (orig_fn.split(".")[-1] if "." in orig_fn else "").upper() or "MEDIA"
+    if zdir:
+        deriv_dir = org_path / "resources" / "derivatives" / zdir
+        for suffix in ("_1_105_c.jpeg", "_1_102_o.jpeg", "_1_100_o.jpeg"):
+            cand = deriv_dir / f"{clean_uuid}{suffix}"
+            if cand.exists():
+                return FileResponse(str(cand), media_type="image/jpeg", headers={"Cache-Control": "public, max-age=3600"})
+        if deriv_dir.exists():
+            for p in deriv_dir.glob(f"{clean_uuid}*.jpeg"):
+                return FileResponse(str(p), media_type="image/jpeg", headers={"Cache-Control": "public, max-age=3600"})
+        if zfn and zfn.lower().endswith((".jpg", ".jpeg", ".png")):
+            orig_file = org_path / "originals" / zdir / zfn
+            if orig_file.exists():
+                mtype = "image/png" if zfn.lower().endswith(".png") else "image/jpeg"
+                return FileResponse(str(orig_file), media_type=mtype, headers={"Cache-Control": "public, max-age=3600"})
+
+    return _placeholder_svg_response(ext)
+
+
+@router.get("/organizer/prune-unalbumed/preview")
+def preview_prune_unalbumed_organizer():
+    """Return all active non-favorite assets in Media Organizer.photoslibrary that do not belong to any user album."""
+    org_path = _resolve_organizer_library_path()
+    if not _is_valid_photos_library(org_path):
+        return {"ok": False, "error": f"Media Organizer library not found at {org_path}"}
+
+    try:
+        scan = _query_organizer_unalbumed_non_favorites(org_path)
+        if not scan.get("ok"):
+            return scan
+
+        rows = scan["rows"]
+        org_uuids = [str(r[0]).strip().split("/")[0] for r in rows if r[0]]
+
+        map_by_org: dict[str, dict] = {}
+        if MEDIA_DB_PATH and MEDIA_DB_PATH.exists() and org_uuids:
+            with contextlib.closing(sqlite3.connect(str(MEDIA_DB_PATH), timeout=10)) as conn:
+                cur = conn.cursor()
+                for u_batch in _iter_id_chunks(org_uuids, 800):
+                    ph = ",".join("?" for _ in u_batch)
+                    for o_uuid, src_id, mom_name, rem_flag, score_norm in cur.execute(
+                        f"""
+                        SELECT
+                            oam.organizer_asset_uuid,
+                            oam.source_asset_id,
+                            COALESCE(a.MomentsAlbumName, ''),
+                            COALESCE(a.removed_from_source, 0),
+                            COALESCE(v.score_normalized, 0.0)
+                        FROM organizer_asset_map oam
+                        LEFT JOIN assets a ON a.asset_id = oam.source_asset_id
+                        LEFT JOIN ranked_assets_view v ON v.asset_id = oam.source_asset_id
+                        WHERE oam.organizer_asset_uuid IN ({ph})
+                        """,
+                        u_batch,
+                    ).fetchall():
+                        clean_ou = str(o_uuid or "").strip().split("/")[0]
+                        if clean_ou:
+                            map_by_org[clean_ou] = {
+                                "source_asset_id": str(src_id or ""),
+                                "moment_name": str(mom_name or ""),
+                                "backed_in_all_media": bool(src_id) and int(rem_flag or 0) == 0,
+                                "score_normalized": round(float(score_norm or 0.0), 4),
+                            }
+
+        assets_out: list[dict] = []
+        prunable_bytes = 0
+        backed_count = 0
+        local_only_count = 0
+        for ou, fn, dt_s, fbytes, zkind, dur, _zdir, zfn in rows:
+            clean_ou = str(ou or "").strip().split("/")[0]
+            if not clean_ou:
+                continue
+            fsize = int(fbytes or 0)
+            prunable_bytes += fsize
+            m_info = map_by_org.get(clean_ou, {})
+            backed = bool(m_info.get("backed_in_all_media", False))
+            if backed:
+                backed_count += 1
+            else:
+                local_only_count += 1
+            ext = os.path.splitext(fn or zfn or "")[1].lower()
+            m_type = "video" if (int(zkind or 0) == 1 or ext in VIDEO_EXTENSIONS) else "photo"
+            assets_out.append(
+                {
+                    "organizer_uuid": clean_ou,
+                    "source_asset_id": m_info.get("source_asset_id") or None,
+                    "original_filename": str(fn or zfn or clean_ou),
+                    "date_created_utc": str(dt_s or "")[:19],
+                    "file_size_bytes": fsize,
+                    "media_type": m_type,
+                    "duration": float(dur or 0.0),
+                    "backed_in_all_media": backed,
+                    "moment_name": m_info.get("moment_name") or "",
+                    "score_normalized": float(m_info.get("score_normalized") or 0.0),
+                }
+            )
+
+        summary = dict(scan["summary"])
+        summary["prunable_count"] = len(assets_out)
+        summary["prunable_bytes"] = prunable_bytes
+        summary["backed_count"] = backed_count
+        summary["local_only_count"] = local_only_count
+
+        return {
+            "ok": True,
+            "organizer_library_path": str(org_path),
+            "summary": summary,
+            "assets": assets_out,
+        }
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+class PruneUnalbumedExecuteRequest(BaseModel):
+    organizer_uuids: list[str]
+
+
+@router.post("/organizer/prune-unalbumed/execute")
+def execute_prune_unalbumed_organizer(req: PruneUnalbumedExecuteRequest):
+    """Safely delete selected unalbumed non-favorite media items from Media Organizer.photoslibrary."""
+    requested_uuids: list[str] = []
+    seen: set[str] = set()
+    for raw_u in req.organizer_uuids or []:
+        cu = (raw_u or "").strip().split("/")[0]
+        if cu and cu not in seen:
+            seen.add(cu)
+            requested_uuids.append(cu)
+
+    if not requested_uuids:
+        return {"ok": False, "error": "No assets selected to prune."}
+
+    try:
+        with _planner_db_lock("Prune Unalbumed Assets from Media Organizer"):
+            ok_active, err_active, org_path = _ensure_organizer_library_active_in_photos()
+            if not ok_active:
+                return {"ok": False, "error": err_active or "Media Organizer library unavailable"}
+
+            # Re-verify against live Photos.sqlite right before deletion so protected/albumed/favorite items are never touched
+            scan = _query_organizer_unalbumed_non_favorites(org_path)
+            if not scan.get("ok"):
+                return scan
+
+            eligible_by_uuid: dict[str, int] = {}
+            for row in scan["rows"]:
+                cu = str(row[0] or "").strip().split("/")[0]
+                if cu:
+                    eligible_by_uuid[cu] = int(row[3] or 0)
+
+            to_delete: list[str] = [u for u in requested_uuids if u in eligible_by_uuid]
+            skipped_protected = len(requested_uuids) - len(to_delete)
+
+            if not to_delete:
+                return {
+                    "ok": False,
+                    "error": "None of the selected assets are eligible (all belong to an album or are marked Favorite).",
+                }
+
+            deleted_uuids: list[str] = []
+            errors: list[str] = []
+            for chunk in _iter_id_chunks(to_delete, 40):
+                id_list_as = ", ".join(f'"{u}"' for u in chunk)
+                script = f"""
+tell application "Photos"
+    set deletedList to {{}}
+    repeat with uStr in {{{id_list_as}}}
+        try
+            set targetItem to missing value
+            try
+                set targetItem to media item id (uStr & "/L0/001")
+            on error
+                try
+                    set targetItem to media item id uStr
+                end try
+            end try
+            if targetItem is not missing value then
+                delete targetItem
+                set end of deletedList to (uStr as text)
+            end if
+        end try
+    end repeat
+    return deletedList
+end tell
+"""
+                proc = subprocess.run(
+                    ["osascript", "-e", script],
+                    capture_output=True,
+                    text=True,
+                    timeout=180,
+                )
+                if proc.returncode != 0:
+                    err_msg = (proc.stderr or proc.stdout or "AppleScript error").strip()
+                    errors.append(err_msg)
+                else:
+                    raw_out = (proc.stdout or "").strip()
+                    if raw_out:
+                        for item in raw_out.split(","):
+                            cu = item.strip().split("/")[0]
+                            if cu and cu in eligible_by_uuid:
+                                deleted_uuids.append(cu)
+
+            freed_bytes = sum(eligible_by_uuid.get(u, 0) for u in deleted_uuids)
+
+            if deleted_uuids and MEDIA_DB_PATH and MEDIA_DB_PATH.exists():
+                with contextlib.closing(_open_rw_media_db(60.0)) as conn:
+                    cur = conn.cursor()
+                    _ensure_organizer_library_tables(cur)
+                    for d_batch in _iter_id_chunks(deleted_uuids, 800):
+                        ph = ",".join("?" for _ in d_batch)
+                        cur.execute(
+                            f"DELETE FROM organizer_asset_map WHERE organizer_asset_uuid IN ({ph})",
+                            d_batch,
+                        )
+                    _commit_with_retry(conn)
+
+            return {
+                "ok": len(deleted_uuids) > 0 or len(errors) == 0,
+                "deleted_count": len(deleted_uuids),
+                "skipped_protected_count": skipped_protected,
+                "freed_bytes": freed_bytes,
+                "errors": errors,
+                "message": (
+                    f"Moved {len(deleted_uuids)} unalbumed non-favorite asset(s) to Recently Deleted in Media Organizer.photoslibrary. "
+                    "Empty Recently Deleted in Photos.app to reclaim disk space immediately."
+                ),
+            }
     except Exception as e:
         return {"ok": False, "error": str(e)}

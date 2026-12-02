@@ -951,6 +951,11 @@
                   <input type="checkbox" id="chk-show-all-media-links" checked />
                   <span>🔗 Link All-Media Sources</span>
                 </label>
+                <button type="button" class="btn btn-xs btn-amber" id="btn-open-prune-unalbumed-modal"
+                  style="display: none;"
+                  title="Inspect and safely delete active non-favorite assets in Media Organizer.photoslibrary that do not belong to any album (Favorites, People Selection, Historical Featured Photos, Curated, Published, Highrated assets, and Moments are protected)">
+                  🧹 Prune Unalbumed
+                </button>
                 <button type="button" class="btn btn-xs btn-cyan" id="btn-activate-organizer-library"
                   title="Open ~/Pictures/Media Organizer.photoslibrary in Photos.app (or launch Photos Library Chooser to create it if absent)">
                   ⚡ Open / Create Media Organizer Library
@@ -3199,6 +3204,59 @@
           🔒 Major Umbrella Event will not advance to Publishing; curate &amp; publish each identified Subevent individually.
         </span>
         <button type="button" class="btn btn-outline btn-close-split-subevents-modal" id="btn-close-split-subevents">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Prune Unalbumed Non-Favorite Assets Modal (Media Organizer.photoslibrary) -->
+  <div class="modal-backdrop" id="modal-prune-unalbumed" style="z-index: 339;">
+    <div class="modal-dialog modal-lg" style="max-width: 980px;">
+      <div class="modal-header">
+        <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
+          <h3 id="prune-unalbumed-modal-title">🧹 Prune Unalbumed Assets — Media Organizer.photoslibrary</h3>
+          <span class="badge badge-sm badge-amber font-mono" id="prune-unalbumed-summary-badge">Scanning...</span>
+        </div>
+        <button type="button" class="modal-close btn-close-prune-unalbumed-modal">&times;</button>
+      </div>
+      <div class="modal-body" style="display: flex; flex-direction: column; gap: 0.75rem;">
+        <div class="dedup-status-banner" id="prune-unalbumed-info-banner"
+          style="display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.74rem; line-height: 1.45;">
+          <div>
+            Safely reclaim internal SSD space in <code>Media Organizer.photoslibrary</code> by moving unalbumed, non-favorite items to <strong>Recently Deleted</strong>.
+            All-Media (<code>All-Media.photoslibrary</code>) remains 100% read-only.
+          </div>
+          <div id="prune-unalbumed-protection-pills" style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap;"></div>
+        </div>
+
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;">
+          <div style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap;">
+            <button type="button" class="btn btn-xs btn-outline" id="btn-prune-select-all-backed">✅ Select All Backed in All-Media</button>
+            <button type="button" class="btn btn-xs btn-outline" id="btn-prune-select-none">⬜ Clear Selection</button>
+            <span class="badge badge-xs badge-purple font-mono" id="prune-unalbumed-selected-pill">0 selected · 0 B</span>
+          </div>
+          <input type="search" id="prune-unalbumed-search" class="form-control"
+            placeholder="🔍 Filter filename, moment, date..."
+            style="width: 240px; max-width: 100%; margin-top: 0; padding: 0.25rem 0.55rem; font-size: 0.73rem;" />
+        </div>
+
+        <div id="prune-unalbumed-status" class="dedup-status-banner" style="display: none; font-size: 0.75rem;"></div>
+
+        <div id="prune-unalbumed-asset-list" class="publish-asset-list" style="max-height: 430px;">
+          <div class="text-center text-muted font-mono" style="padding: 1.5rem; font-size: 0.76rem;">
+            Scanning Media Organizer.photoslibrary...
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer" style="justify-content: space-between; flex-wrap: wrap; gap: 0.5rem;">
+        <span class="font-mono text-muted" style="font-size: 0.7rem;">
+          💡 Items move to <strong>Recently Deleted</strong> in Photos.app (empty Recently Deleted in Photos to reclaim SSD space immediately).
+        </span>
+        <div style="display: flex; align-items: center; gap: 0.5rem;">
+          <button type="button" class="btn btn-outline btn-close-prune-unalbumed-modal">Close</button>
+          <button type="button" class="btn btn-red" id="btn-execute-prune-unalbumed" disabled>
+            🗑️ Delete Selected from Media Organizer
+          </button>
+        </div>
       </div>
     </div>
   </div>

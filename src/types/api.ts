@@ -916,6 +916,49 @@ export interface PhotosLibrariesStatus {
   all_media_open_in_photos: boolean;
   mapped_assets_count: number;
   organizer_albums_count: number;
+  unalbumed_non_fav_count?: number;
+  unalbumed_non_fav_bytes?: number;
+}
+
+export interface PruneUnalbumedAssetItem {
+  organizer_uuid: string;
+  source_asset_id?: string | null;
+  original_filename: string;
+  date_created_utc: string;
+  file_size_bytes: number;
+  media_type: 'photo' | 'video';
+  duration: number;
+  backed_in_all_media: boolean;
+  moment_name: string;
+  score_normalized: number;
+}
+
+export interface PruneUnalbumedPreviewResponse {
+  ok: boolean;
+  error?: string;
+  organizer_library_path?: string;
+  summary?: {
+    total_active: number;
+    in_albums_count: number;
+    favorites_protected: number;
+    people_selection_count: number;
+    historical_featured_count: number;
+    prunable_count: number;
+    prunable_bytes: number;
+    backed_count: number;
+    local_only_count: number;
+  };
+  assets?: PruneUnalbumedAssetItem[];
+}
+
+export interface PruneUnalbumedExecuteResponse {
+  ok: boolean;
+  error?: string;
+  deleted_count?: number;
+  skipped_protected_count?: number;
+  freed_bytes?: number;
+  errors?: string[];
+  message?: string;
 }
 
 export interface UnifiedGroupingPreviewAsset {
