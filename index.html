@@ -3203,7 +3203,14 @@
         <span class="font-mono text-muted" style="font-size: 0.7rem;" id="split-subevents-footer-note">
           🔒 Major Umbrella Event will not advance to Publishing; curate &amp; publish each identified Subevent individually.
         </span>
-        <button type="button" class="btn btn-outline btn-close-split-subevents-modal" id="btn-close-split-subevents">Done</button>
+        <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+          <button type="button" class="btn btn-xs btn-outline" id="btn-remove-umbrella-album"
+            style="display: none;"
+            title="Delete the redundant Moments/<Umbrella> album from Media Organizer.photoslibrary once all assets are split into Subevents (preserves Umbrella tree & Subevents, and unlocks Prune Unalbumed for unselected Subevent assets)">
+            🗑️ Remove Split Umbrella Album
+          </button>
+          <button type="button" class="btn btn-outline btn-close-split-subevents-modal" id="btn-close-split-subevents">Done</button>
+        </div>
       </div>
     </div>
   </div>

@@ -13779,6 +13779,19 @@ def get_subevent_suggestions(moment_name: str, granularity: str = "auto"):
             tag_db_counts = _compute_tag_db_counts(cur)
             tag_catalog_by_category = _compute_tag_catalog_by_category(cur)
             unsplit_total = sum(1 for x in parsed_items if not x["already_in_subevent"])
+            org_album_exists = bool(
+                cur.execute(
+                    """
+                    SELECT 1 FROM media_organizer_albums
+                    WHERE is_folder = 0
+                      AND COALESCE(library_scope, 'all_media') = 'organizer'
+                      AND TRIM(LOWER(album_name)) = TRIM(LOWER(?))
+                      AND LOWER(COALESCE(parent_folder_name, '')) IN ('moments', 'tobecurated')
+                    LIMIT 1
+                    """,
+                    (m_name,),
+                ).fetchone()
+            )
             return {
                 "ok": True,
                 "moment_name": m_name,
@@ -13786,6 +13799,7 @@ def get_subevent_suggestions(moment_name: str, granularity: str = "auto"):
                 "historical_min": round(hist_min, 4),
                 "total_assets": len(parsed_items),
                 "unsplit_assets": unsplit_total,
+                "organizer_album_exists": org_album_exists,
                 "parent_peak_asset": {
                     "asset_id": peak_item["asset_id"],
                     "filename": peak_item["original_filename"],
@@ -13964,6 +13978,112 @@ def create_subevent_from_parent(req: CreateSubeventRequest):
             }
     except Exception as e:
         _finish_photos_upload_progress(ok=False, message=str(e))
+        return {"ok": False, "error": str(e)}
+
+
+class RemoveUmbrellaAlbumRequest(BaseModel):
+    parent_moment: str
+
+
+@router.post("/memories/umbrella/remove-album")
+def remove_split_umbrella_album(req: RemoveUmbrellaAlbumRequest):
+    """Delete the redundant Moments/<parent_moment> album in Media Organizer.photoslibrary once all assets are split into Subevents."""
+    if not MEDIA_DB_PATH or not MEDIA_DB_PATH.exists():
+        return {"ok": False, "error": "Media database unavailable"}
+
+    parent_m = (req.parent_moment or "").strip()
+    if not parent_m:
+        return {"ok": False, "error": "parent_moment is required"}
+
+    try:
+        with _planner_db_lock(f"Remove Split Umbrella Album: {parent_m}"), contextlib.closing(_open_rw_media_db(60.0)) as conn:
+            cur = conn.cursor()
+            _ensure_organizer_library_tables(cur)
+            _ensure_subevent_schema(cur)
+
+            if not _moment_is_umbrella_with_subevents(cur, parent_m):
+                return {"ok": False, "error": f"'{parent_m}' is not flagged as an Umbrella Event with Subevents."}
+
+            # Count any remaining unsplit assets belonging to parent_m that are NOT yet in any child Subevent or excluded album
+            excluded_aids: set[str] = set()
+            try:
+                for (aid_ex,) in cur.execute(
+                    """
+                    SELECT DISTINCT moaa.asset_id
+                    FROM media_organizer_album_assets moaa
+                    JOIN media_organizer_albums moa ON moa.album_pk = moaa.album_pk
+                    WHERE LOWER(moa.album_name) IN ('ignore', 'skippublishing', 'topscore excluded')
+                    """
+                ).fetchall():
+                    if aid_ex:
+                        excluded_aids.add(aid_ex)
+            except sqlite3.OperationalError:
+                pass
+
+            subevent_aids: set[str] = set()
+            for (ch_nm,) in cur.execute(
+                """
+                SELECT moment_name
+                FROM curated_moments
+                WHERE TRIM(LOWER(COALESCE(parent_moment_name, ''))) = TRIM(LOWER(?))
+                  AND LOWER(COALESCE(memory_stage, '')) != 'deleted'
+                """,
+                (parent_m,),
+            ).fetchall():
+                c_clean = (ch_nm or "").strip()
+                if c_clean:
+                    subevent_aids.update(_collect_moment_asset_ids(cur, c_clean))
+
+            parent_aids = _collect_moment_asset_ids(cur, parent_m)
+            unsplit_aids = [aid for aid in parent_aids if aid and aid not in excluded_aids and aid not in subevent_aids]
+            unsplit_cnt = len(unsplit_aids)
+            if unsplit_cnt > 0:
+                return {
+                    "ok": False,
+                    "error": f"Cannot remove Umbrella album '{parent_m}' yet: {unsplit_cnt} unsplit asset(s) still belong to it.",
+                    "unsplit_assets": unsplit_cnt,
+                }
+
+            ok_active, err_active, _org_path = _ensure_organizer_library_active_in_photos()
+            if not ok_active:
+                return {"ok": False, "error": err_active or "Media Organizer library unavailable"}
+
+            deleted_photos = False
+            for folder_nm in ("Moments", "ToBeCurated"):
+                if _delete_organizer_album_in_photos(folder_nm, parent_m):
+                    deleted_photos = True
+
+            # Remove the organizer album records for Moments/ToBeCurated/<parent_m> while keeping curated_moments Umbrella tree intact
+            alb_pks = [
+                int(r[0])
+                for r in cur.execute(
+                    """
+                    SELECT album_pk FROM media_organizer_albums
+                    WHERE is_folder = 0
+                      AND COALESCE(library_scope, 'all_media') = 'organizer'
+                      AND TRIM(LOWER(album_name)) = TRIM(LOWER(?))
+                      AND LOWER(COALESCE(parent_folder_name, '')) IN ('moments', 'tobecurated')
+                    """,
+                    (parent_m,),
+                ).fetchall()
+            ]
+            if alb_pks:
+                ph_pk = ",".join("?" for _ in alb_pks)
+                cur.execute(f"DELETE FROM media_organizer_album_assets WHERE album_pk IN ({ph_pk})", alb_pks)
+                cur.execute(f"DELETE FROM media_organizer_albums WHERE album_pk IN ({ph_pk})", alb_pks)
+            _commit_with_retry(conn)
+
+            return {
+                "ok": True,
+                "parent_moment": parent_m,
+                "deleted_in_photos": deleted_photos,
+                "deleted_db_albums": len(alb_pks),
+                "message": (
+                    f"Removed redundant album '{parent_m}' from Media Organizer.photoslibrary. "
+                    "The Umbrella Event tree & Subevents remain intact, and unselected Subevent assets can now be reclaimed via Prune Unalbumed."
+                ),
+            }
+    except Exception as e:
         return {"ok": False, "error": str(e)}
 
 

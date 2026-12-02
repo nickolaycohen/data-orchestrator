@@ -1275,6 +1275,11 @@ export function setupPlannerOverview(onRefreshExecutor?: () => void, onRefreshMe
   document.getElementById('btn-remove-selected-from-umbrella')?.addEventListener('click', () => {
     void removeAssetsFromUmbrellaInSplitModal(Array.from(splitSubeventsSelectedAssetIds));
   });
+  document.getElementById('btn-remove-umbrella-album')?.addEventListener('click', () => {
+    if (!splitSubeventsData?.moment_name) return;
+    const btn = document.getElementById('btn-remove-umbrella-album') as HTMLButtonElement | null;
+    void removeSplitUmbrellaAlbum(splitSubeventsData.moment_name, btn);
+  });
   document.getElementById('resolve-disjoint-manual-curate-toggle')?.addEventListener('change', (e) => {
     const chk = e.target as HTMLInputElement | null;
     resolveDisjointIsCurateM200 = Boolean(chk?.checked);
@@ -9984,7 +9989,11 @@ function renderAllUnifiedGroupings(): void {
         : isUmbrellaRow
           ? `<button type="button" class="btn btn-xs btn-cyan btn-ugrp-row-action" data-action="split_subevents" data-grouping-id="${escapeHtml(g.grouping_id)}" title="${escapeHtml(
               `Open Split Subevents for '${g.name}' — view suggested location/timestamp subgroupings with scores & create Subevents in Moments`
-            )}">🌿 Split Subevents${childSubs.length > 0 ? ` (${unsplitCntRow} left)` : ''}</button>`
+            )}">🌿 Split Subevents${childSubs.length > 0 ? ` (${unsplitCntRow} left)` : ''}</button>${
+              childSubs.length > 0 && unsplitCntRow === 0 && g.in_organizer_library
+                ? ` <button type="button" class="btn btn-xs btn-red btn-ugrp-row-action" data-action="remove_umbrella_album" data-grouping-id="${escapeHtml(g.grouping_id)}" title="All assets are split into Subevents — remove redundant Moments/${escapeHtml(g.name)} album from Media Organizer.photoslibrary so unselected Subevent assets can be pruned">🗑️ Remove Umbrella Album</button>`
+                : ''
+            }`
           : !isTaggingCompleteRow
           ? g.kind === 'unassigned'
             ? `<button type="button" class="btn btn-xs btn-cyan btn-ugrp-row-action" data-action="assign" data-grouping-id="${escapeHtml(g.grouping_id)}" title="Step 1: Tagging &amp; Moment Creation · Step 2: Merge Same-Event Assets">🏷️ Moment Tagging</button>
@@ -10211,6 +10220,8 @@ function renderAllUnifiedGroupings(): void {
         void openResolveDisjointModal(g.name, prefill, { assetIds: allIds, isUnassignedCluster: true });
       } else if (act === 'split_subevents') {
         void openSplitSubeventsModal(g.name);
+      } else if (act === 'remove_umbrella_album') {
+        void removeSplitUmbrellaAlbum(g.name, btn);
       } else if (act === 'curate') {
         if (g.kind === 'unassigned' || !g.is_tagged || g.has_subevents) {
           return;
@@ -10959,6 +10970,24 @@ function renderSplitSubeventsModalContent(): void {
     clearBtn.style.display = rawQuery ? 'inline-flex' : 'none';
   }
 
+  const removeUmbrellaBtn = document.getElementById('btn-remove-umbrella-album') as HTMLButtonElement | null;
+  if (removeUmbrellaBtn) {
+    if (data.organizer_album_exists) {
+      removeUmbrellaBtn.style.display = 'inline-flex';
+      if (data.unsplit_assets === 0) {
+        removeUmbrellaBtn.disabled = false;
+        removeUmbrellaBtn.className = 'btn btn-xs btn-red';
+        removeUmbrellaBtn.textContent = '🗑️ Remove Split Umbrella Album';
+      } else {
+        removeUmbrellaBtn.disabled = true;
+        removeUmbrellaBtn.className = 'btn btn-xs btn-outline';
+        removeUmbrellaBtn.textContent = `🗑️ Remove Umbrella Album (${data.unsplit_assets} unsplit left)`;
+      }
+    } else {
+      removeUmbrellaBtn.style.display = 'none';
+    }
+  }
+
   const isAssetMatch = (a: SubeventSectionAssetItem): boolean => {
     if (!q) return false;
     return Boolean(
@@ -11551,6 +11580,54 @@ async function submitCreateSubevent(): Promise<void> {
     if (submitBtn) {
       submitBtn.disabled = false;
       submitBtn.textContent = '🌿 Create Subevent in Moments';
+    }
+  }
+}
+
+async function removeSplitUmbrellaAlbum(parentMoment: string, btnEl?: HTMLButtonElement | null): Promise<void> {
+  const mClean = (parentMoment || '').trim();
+  if (!mClean) return;
+
+  const confirmed = window.confirm(
+    `Remove redundant album "Moments/${mClean}" from Media Organizer.photoslibrary?\n\n` +
+      '• All Subevents and the Umbrella Event hierarchy in [G] will stay intact.\n' +
+      '• Unselected assets from its curated Subevents will become eligible for "Prune Unalbumed" to free SSD space.'
+  );
+  if (!confirmed) return;
+
+  const origText = btnEl?.textContent || '';
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = '⏳ Removing...';
+  }
+
+  try {
+    const res = await fetch('/api/media/memories/umbrella/remove-album', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ parent_moment: mClean })
+    });
+    const out = await res.json();
+    if (!res.ok || !out.ok) {
+      alert(`Could not remove Umbrella album:\n${out.error || `HTTP ${res.status}`}`);
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.textContent = origText;
+      }
+      return;
+    }
+
+    if (splitSubeventsData && splitSubeventsData.moment_name.toLowerCase() === mClean.toLowerCase()) {
+      splitSubeventsData.organizer_album_exists = false;
+      renderSplitSubeventsModalContent();
+    }
+    void fetchAllUnifiedGroupings(true);
+    if (plannerRefreshMediaMetricsCb) plannerRefreshMediaMetricsCb();
+  } catch (err: any) {
+    alert(`Network error: ${err?.message || 'Unknown error'}`);
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = origText;
     }
   }
 }

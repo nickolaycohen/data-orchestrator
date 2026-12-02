@@ -1132,6 +1132,7 @@ export interface SubeventSuggestionsResponse {
   historical_min: number;
   total_assets: number;
   unsplit_assets: number;
+  organizer_album_exists?: boolean;
   parent_peak_asset?: {
     asset_id: string;
     filename: string;
