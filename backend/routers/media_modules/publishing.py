@@ -1,0 +1,1129 @@
+"""Publishing, Batch Curation, LaCie Export & Legacy Shutterfly Archive endpoints."""
+
+import contextlib
+import math
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Optional
+
+from fastapi import APIRouter
+
+router = APIRouter()
+
+from backend.routers import media as m
+
+
+@router.get("/memories/publish-info")
+def get_moment_publish_info(moment_name: str):
+    """Return full ranked curated unpublished queue (default target 9), existing URLs, and LaCie folder status."""
+    if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
+        return {"ok": False, "error": "Media database unavailable"}
+    m_name = (moment_name or "").strip()
+    if not m_name:
+        return {"ok": False, "error": "moment_name is required"}
+
+    m._ensure_published_url_schema()
+    try:
+        conn = sqlite3.connect(str(m.MEDIA_DB_PATH), timeout=15)
+        try:
+            cur = conn.cursor()
+            if m._moment_is_umbrella_with_subevents(cur, m_name):
+                return {
+                    "ok": False,
+                    "error": (
+                        f"'{m_name}' is marked as an Umbrella Event containing Subevents and does not advance to Publishing directly. "
+                        "Use '🌿 Split Subevents' to identify Subevents and curate/publish those instead."
+                    ),
+                }
+            cur.execute(
+                "SELECT memory_stage, shutterfly_url, youtube_url FROM curated_moments WHERE TRIM(LOWER(moment_name)) = TRIM(LOWER(?)) LIMIT 1",
+                (m_name,),
+            )
+            cm_row = cur.fetchone()
+            stage = (cm_row[0] if cm_row and cm_row[0] else "M400")
+            sf_url = (cm_row[1] if cm_row and cm_row[1] else "") or ""
+            yt_url = (cm_row[2] if cm_row and cm_row[2] else "") or ""
+            sf_conflict = m._detect_legacy_shutterfly_conflict(cur, m_name)
+            if sf_conflict["conflict"]:
+                sf_url = ""
+
+            sync_res = m._sync_publishing_recommendation_for_moment(cur, m_name)
+
+            rows, moment_pub_aids = m._get_curated_asset_rows_for_moment(cur, m_name)
+            curated_total = len(rows)
+            event_pool_tot = m._compute_moment_event_pool_count(cur, m_name, fallback_min=curated_total)
+            exp_cur_cnt, exp_cur_ln = m._compute_expected_curated_stats(event_pool_tot)
+            is_completed_m500 = curated_total > 0 and len(moment_pub_aids) >= curated_total
+            if curated_total != exp_cur_cnt and not is_completed_m500:
+                return {
+                    "ok": False,
+                    "error": (
+                        f"Moment '{m_name}' has {curated_total} curated item(s), which does not match expected logarithmic target "
+                        f"{exp_cur_cnt} (ln({event_pool_tot}) = {exp_cur_ln:.2f}). Curate '{m_name}' to {exp_cur_cnt} keeper(s) before publishing."
+                    ),
+                }
+            unpublished_rows = [(aid, fn, sc) for aid, fn, sc, is_pub in rows if not is_pub]
+
+            moment_dir = m.CURATED_LACIE_DIR / m_name
+            pub_moment_dir = m._get_published_lacie_dir() / m_name
+            dir_exists = m._safe_is_dir(moment_dir)
+            pub_dir_exists = m._safe_is_dir(pub_moment_dir)
+            local_by_base: dict[str, list[str]] = {}
+            for scan_d in (moment_dir, pub_moment_dir):
+                if m._safe_is_dir(scan_d):
+                    try:
+                        for entry in os.listdir(scan_d):
+                            if not entry.startswith(".") and (scan_d / entry).is_file():
+                                b = os.path.splitext(entry)[0].lower()
+                                if entry not in local_by_base.get(b, []):
+                                    local_by_base.setdefault(b, []).append(entry)
+                    except Exception:
+                        pass
+
+            assets_out = m._enrich_publish_queue_assets(cur, m_name, unpublished_rows, local_by_base)
+
+            pub_rec_dir = m.PUBLISHING_RECOMMENDATION_DIR / m_name
+            effective_src_dir = pub_moment_dir if (pub_dir_exists and not dir_exists) else moment_dir
+            return {
+                "ok": True,
+                "moment_name": m_name,
+                "memory_stage": stage,
+                "shutterfly_url": sf_url,
+                "youtube_url": yt_url,
+                "legacy_shutterfly_conflict": sf_conflict["conflict"],
+                "legacy_shutterfly_url": sf_conflict["legacy_shutterfly_url"],
+                "legacy_shutterfly_renamed_album": sf_conflict["renamed_album_name"],
+                "legacy_published_count": sf_conflict["legacy_published_count"],
+                "archived_shutterfly_url": sf_conflict["archived_shutterfly_url"],
+                "curated_count": curated_total,
+                "published_count": len(moment_pub_aids),
+                "unpublished_count": len(unpublished_rows),
+                "target_batch_size": min(9, len(unpublished_rows)),
+                "curated_dir": str(effective_src_dir),
+                "curated_dir_exists": dir_exists or pub_dir_exists,
+                "published_dir": str(pub_moment_dir),
+                "published_dir_exists": pub_dir_exists,
+                "pub_rec_dir": str(pub_rec_dir),
+                "pub_rec_dir_exists": m._safe_is_dir(pub_rec_dir),
+                "pub_rec_sync": sync_res,
+                "assets": assets_out,
+            }
+        finally:
+            conn.close()
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+@router.post("/memories/curate-publish-batch")
+def curate_publish_batch_action(req: m.CuratePublishBatchRequest):
+    """Move unselected publish candidates to Moments/SkipPublishing and sync selected batch to Publishing Recommendation folder."""
+    if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
+        return {"ok": False, "error": "Media database unavailable"}
+    m_name = (req.moment_name or "").strip()
+    if not m_name:
+        return {"ok": False, "error": "moment_name is required"}
+
+    sel_ids: list[str] = []
+    seen_sel: set[str] = set()
+    for raw_aid in req.selected_asset_ids or []:
+        s = (raw_aid or "").strip()
+        if s and s not in seen_sel:
+            seen_sel.add(s)
+            sel_ids.append(s)
+
+    skip_ids: list[str] = []
+    seen_skip = set(seen_sel)
+    for raw_aid in req.skip_publishing_asset_ids or []:
+        s = (raw_aid or "").strip()
+        if s and s not in seen_skip:
+            seen_skip.add(s)
+            skip_ids.append(s)
+
+    try:
+        conn = sqlite3.connect(str(m.MEDIA_DB_PATH), timeout=30)
+        conn.execute("PRAGMA busy_timeout = 30000")
+        try:
+            cur = conn.cursor()
+            moved_cnt, skip_err = m._move_assets_to_skip_publishing(skip_ids, cur)
+            if skip_err and moved_cnt == 0 and skip_ids:
+                return {"ok": False, "error": f"Failed moving unselected assets to SkipPublishing: {skip_err}"}
+            conn.commit()
+
+            rows, moment_pub_aids = m._get_curated_asset_rows_for_moment(cur, m_name)
+            curated_total = len(rows)
+            event_pool_tot = m._compute_moment_event_pool_count(cur, m_name, fallback_min=curated_total)
+            exp_cur_cnt, exp_cur_ln = m._compute_expected_curated_stats(event_pool_tot)
+            is_completed_m500 = curated_total > 0 and len(moment_pub_aids) >= curated_total
+            if curated_total != exp_cur_cnt and not is_completed_m500:
+                return {
+                    "ok": False,
+                    "error": (
+                        f"Moment '{m_name}' has {curated_total} curated item(s), which does not match expected logarithmic target "
+                        f"{exp_cur_cnt} (ln({event_pool_tot}) = {exp_cur_ln:.2f}). Curate '{m_name}' to {exp_cur_cnt} keeper(s) before publishing."
+                    ),
+                }
+            unpublished_rows = [(aid, fn, sc) for aid, fn, sc, is_pub in rows if not is_pub]
+
+            # Update curated_moments stage if skipping remaining unpublished items completed M500
+            cm_row = cur.execute(
+                "SELECT COALESCE(memory_stage, 'M400') FROM curated_moments WHERE moment_name = ?",
+                (m_name,),
+            ).fetchone()
+            cur_stage = (cm_row[0] if cm_row and cm_row[0] else "M400")
+            if len(moment_pub_aids) > 0 and curated_total > 0 and len(moment_pub_aids) >= curated_total:
+                cur_stage = "M500"
+                cur.execute(
+                    "UPDATE curated_moments SET memory_stage = 'M500', last_pipeline_sync = datetime('now') WHERE moment_name = ?",
+                    (m_name,),
+                )
+                conn.commit()
+
+            sync_res = m._sync_publishing_recommendation_for_moment(
+                cur,
+                m_name,
+                selected_asset_ids=sel_ids if sel_ids else None,
+            )
+
+            moment_dir = m.CURATED_LACIE_DIR / m_name
+            dir_exists = moment_dir.exists() and moment_dir.is_dir()
+            local_by_base: dict[str, list[str]] = {}
+            if dir_exists:
+                try:
+                    for entry in os.listdir(moment_dir):
+                        if not entry.startswith(".") and (moment_dir / entry).is_file():
+                            b = os.path.splitext(entry)[0].lower()
+                            local_by_base.setdefault(b, []).append(entry)
+                except Exception:
+                    pass
+
+            assets_out = m._enrich_publish_queue_assets(cur, m_name, unpublished_rows, local_by_base)
+            pub_rec_dir = m.PUBLISHING_RECOMMENDATION_DIR / m_name
+            return {
+                "ok": True,
+                "moment_name": m_name,
+                "memory_stage": cur_stage,
+                "curated_count": curated_total,
+                "published_count": len(moment_pub_aids),
+                "unpublished_count": len(unpublished_rows),
+                "target_batch_size": min(9, len(unpublished_rows)),
+                "curated_dir": str(moment_dir),
+                "curated_dir_exists": dir_exists,
+                "pub_rec_dir": str(pub_rec_dir),
+                "pub_rec_dir_exists": pub_rec_dir.exists() and pub_rec_dir.is_dir(),
+                "pub_rec_sync": sync_res,
+                "assets": assets_out,
+                "skip_publishing_moved": moved_cnt,
+                "skip_publishing_error": skip_err,
+            }
+        finally:
+            conn.close()
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+@router.post("/memories/open-curated-folder")
+def open_curated_moment_folder(req: m.OpenCuratedFolderRequest):
+    """Open Publishing Recommendation, Curated, or Published Moment folder on LaCie in macOS Finder."""
+    m_name = (req.moment_name or "").strip()
+    kind = (req.folder_kind or "pub_rec").strip().lower()
+    pub_lacie_dir = m._get_published_lacie_dir()
+    if kind == "published":
+        base_dir = pub_lacie_dir
+    elif kind == "curated":
+        base_dir = m.CURATED_LACIE_DIR
+    else:
+        base_dir = m.PUBLISHING_RECOMMENDATION_DIR
+    if not m_name:
+        target = base_dir
+    else:
+        target = base_dir / m_name
+        if not target.exists() and kind == "curated" and (pub_lacie_dir / m_name).exists():
+            target = pub_lacie_dir / m_name
+        elif not target.exists() and base_dir.exists():
+            target = base_dir
+    if not target.exists():
+        return {"ok": False, "error": f"Folder not found: {target}"}
+    try:
+        subprocess.run(["open", str(target)], check=True)
+        return {"ok": True, "opened": str(target)}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+@router.post("/memories/sync-publishing-recommendations")
+def sync_publishing_recommendations(req: m.SyncPublishingRecRequest):
+    """Sync Publishing Recommendation folder(s) on LaCie from Curated exports (matching CLI behavior)."""
+    if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
+        return {"ok": False, "error": "Media database unavailable"}
+    if not m.PUBLISHING_RECOMMENDATION_DIR.parent.exists():
+        return {"ok": False, "error": "LaCie volume is not mounted"}
+
+    m_name = (req.moment_name or "").strip()
+    try:
+        conn = sqlite3.connect(str(m.MEDIA_DB_PATH), timeout=20)
+        try:
+            cur = conn.cursor()
+            if m_name:
+                res = m._sync_publishing_recommendation_for_moment(cur, m_name)
+                return {"ok": True, "mode": "single", "moment_name": m_name, **res}
+
+            # Full sync across all actionable/pending curated moments
+            cur.execute("SELECT MIN(threshold_score) FROM threshold_history WHERE threshold_score > 0.0")
+            min_row = cur.fetchone()
+            db_hist_min = float(min_row[0]) if min_row and min_row[0] else 0.5315
+            mode_m_live = m._compute_mode_m_from_db(cur, db_hist_min, None)
+
+            active_names: set[str] = set()
+            total_copied = 0
+            total_removed = 0
+            for rec in mode_m_live.get("actionable_recs", []):
+                mn = rec.get("moment_name")
+                if not mn:
+                    continue
+                res = m._sync_publishing_recommendation_for_moment(cur, mn)
+                if res.get("expected_files"):
+                    active_names.add(mn)
+                total_copied += int(res.get("copied") or 0)
+                total_removed += int(res.get("removed") or 0)
+
+            deleted_folders = 0
+            if m.PUBLISHING_RECOMMENDATION_DIR.exists():
+                for entry in os.listdir(m.PUBLISHING_RECOMMENDATION_DIR):
+                    ep = m.PUBLISHING_RECOMMENDATION_DIR / entry
+                    if ep.is_dir() and not entry.startswith(".") and entry not in active_names:
+                        shutil.rmtree(ep)
+                        deleted_folders += 1
+
+            return {
+                "ok": True,
+                "mode": "all",
+                "active_folders": len(active_names),
+                "copied": total_copied,
+                "removed": total_removed,
+                "deleted_folders": deleted_folders,
+                "pub_rec_dir": str(m.PUBLISHING_RECOMMENDATION_DIR),
+            }
+        finally:
+            conn.close()
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def _move_published_moment_to_published_folder(
+    cur: sqlite3.Cursor,
+    m_name: str,
+    published_ids: list[str],
+    remaining_curated_ids: list[str],
+    published_filenames: list[str],
+) -> dict:
+    """Move published Moment/assets from Curated/<m_name> to Published/<m_name> in Media Organizer.photoslibrary and on LaCie.
+    Preserves Highrated assets/<m_name> and keeps any unpublished curated assets (M450 partial publish) in Curated/<m_name>.
+    """
+    clean_pub_ids: list[str] = []
+    seen_p: set[str] = set()
+    for raw_id in published_ids or []:
+        s = (raw_id or "").strip()
+        if s and s not in seen_p:
+            seen_p.add(s)
+            clean_pub_ids.append(s)
+
+    clean_rem_ids: list[str] = []
+    seen_r: set[str] = set(seen_p)
+    for raw_id in remaining_curated_ids or []:
+        s = (raw_id or "").strip()
+        if s and s not in seen_r:
+            seen_r.add(s)
+            clean_rem_ids.append(s)
+
+    photos_warning: Optional[str] = None
+    target_album_path = f"Published/{m_name}"
+    curated_album_removed = not bool(clean_rem_ids)
+
+    if clean_pub_ids:
+        # Sync published assets into Media Organizer.photoslibrary / Published / <m_name> (creates 'Published' folder if absent)
+        # and remove Curated/<m_name> (plus ToBeCurated/<m_name> if any), leaving Highrated assets/<m_name> untouched!
+        del_scoped = [f"Curated:::{m_name}", f"ToBeCurated:::{m_name}"]
+        sync_pub = m._sync_assets_to_organizer_library(
+            cur,
+            "Published",
+            m_name,
+            clean_pub_ids,
+            allow_existing=True,
+            delete_organizer_albums=del_scoped,
+        )
+        if not sync_pub.get("ok"):
+            photos_warning = sync_pub.get("error")
+            # Still maintain local organizer album state if this Moment already lived in Media Organizer
+            had_org = bool(
+                cur.execute(
+                    """
+                    SELECT 1 FROM media_organizer_albums
+                    WHERE is_folder = 0
+                      AND COALESCE(library_scope, 'all_media') = 'organizer'
+                      AND TRIM(LOWER(album_name)) = TRIM(LOWER(?))
+                    LIMIT 1
+                    """,
+                    (m_name,),
+                ).fetchone()
+            )
+            if had_org:
+                _, target_album_path = m._upsert_organizer_album_in_db(cur, "Published", m_name, clean_pub_ids)
+        else:
+            target_album_path = sync_pub.get("full_path") or target_album_path
+
+        # Remove superseded 'organizer'-scoped Curated / ToBeCurated rows in media_organizer.db
+        old_cur_pks = [
+            int(r[0])
+            for r in cur.execute(
+                """
+                SELECT album_pk FROM media_organizer_albums
+                WHERE is_folder = 0
+                  AND COALESCE(library_scope, 'all_media') = 'organizer'
+                  AND TRIM(LOWER(album_name)) = TRIM(LOWER(?))
+                  AND LOWER(COALESCE(parent_folder_name, '')) IN ('curated', 'tobecurated')
+                """,
+                (m_name,),
+            ).fetchall()
+        ]
+        if old_cur_pks:
+            ph_old = ",".join("?" for _ in old_cur_pks)
+            cur.execute(f"DELETE FROM media_organizer_album_assets WHERE album_pk IN ({ph_old})", old_cur_pks)
+            cur.execute(f"DELETE FROM media_organizer_albums WHERE album_pk IN ({ph_old})", old_cur_pks)
+
+        # For partial publication (M450), keep ONLY remaining unpublished curated items in Curated/<m_name>
+        if clean_rem_ids:
+            rem_sync = m._sync_assets_to_organizer_library(
+                cur,
+                "Curated",
+                m_name,
+                clean_rem_ids,
+                allow_existing=True,
+            )
+            if not rem_sync.get("ok"):
+                m._upsert_organizer_album_in_db(cur, "Curated", m_name, clean_rem_ids)
+
+        # Mark moment_exports rows for published assets as 'published'
+        try:
+            me_cols = {r[1] for r in cur.execute("PRAGMA table_info(moment_exports)").fetchall()}
+            if "curation_stage" in me_cols:
+                ph_p = ",".join("?" for _ in clean_pub_ids)
+                cur.execute(
+                    f"""
+                    UPDATE moment_exports
+                    SET curation_stage = 'published'
+                    WHERE TRIM(LOWER(album_name)) = TRIM(LOWER(?))
+                      AND asset_id IN ({ph_p})
+                    """,
+                    [m_name, *clean_pub_ids],
+                )
+        except sqlite3.OperationalError:
+            pass
+
+    # Move exported files on LaCie from Curated/<m_name> -> Published/<m_name>
+    pub_lacie_root = m._get_published_lacie_dir()
+    src_cur_dir = m.CURATED_LACIE_DIR / m_name
+    dst_pub_dir = pub_lacie_root / m_name
+    lacie_moved_files = 0
+    lacie_curated_removed = False
+    pub_basenames = {os.path.splitext(fn)[0].lower() for fn in (published_filenames or []) if fn}
+
+    if src_cur_dir.is_dir() or m.CURATED_LACIE_DIR.exists() or pub_lacie_root.exists():
+        try:
+            pub_lacie_root.mkdir(parents=True, exist_ok=True)
+            if src_cur_dir.is_dir():
+                dst_pub_dir.mkdir(parents=True, exist_ok=True)
+                for entry in list(os.listdir(src_cur_dir)):
+                    if entry.startswith("."):
+                        continue
+                    sf_p = src_cur_dir / entry
+                    if not sf_p.is_file():
+                        continue
+                    b_lc = os.path.splitext(entry)[0].lower()
+                    if (not clean_rem_ids) or (b_lc in pub_basenames):
+                        df_p = dst_pub_dir / entry
+                        if df_p.exists():
+                            sf_p.unlink()
+                        else:
+                            shutil.move(str(sf_p), str(df_p))
+                        lacie_moved_files += 1
+                rem_entries = [e for e in os.listdir(src_cur_dir) if not e.startswith(".")]
+                if not clean_rem_ids or not rem_entries:
+                    shutil.rmtree(src_cur_dir, ignore_errors=True)
+                    lacie_curated_removed = True
+            elif clean_pub_ids:
+                # Fallback if Curated/<m_name> had not been exported yet: copy originals directly from read-only All-Media to Published/<m_name>
+                src_origs = m._resolve_source_originals_map(cur, clean_pub_ids)
+                if src_origs:
+                    dst_pub_dir.mkdir(parents=True, exist_ok=True)
+                    for _aid, (src_f, orig_fn) in src_origs.items():
+                        safe_fn = os.path.basename(orig_fn) or src_f.name
+                        df_p = dst_pub_dir / safe_fn
+                        if not df_p.exists():
+                            shutil.copy2(src_f, df_p)
+                            lacie_moved_files += 1
+        except Exception:
+            pass
+
+    return {
+        "ok": photos_warning is None,
+        "target_album_path": target_album_path,
+        "curated_album_removed": curated_album_removed,
+        "remaining_in_curated": len(clean_rem_ids),
+        "lacie_published_dir": str(dst_pub_dir),
+        "lacie_moved_files": lacie_moved_files,
+        "lacie_curated_removed": lacie_curated_removed,
+        "photos_warning": photos_warning,
+    }
+
+
+@router.post("/memories/archive-legacy-shutterfly")
+def archive_legacy_shutterfly_album(req: m.ArchiveLegacyShutterflyRequest):
+    """Archive an existing All-Media Shutterfly link & legacy publications onto `<moment_name> [All-Media]` so `<moment_name>` can be used for the new Album."""
+    if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
+        return {"ok": False, "error": "Media database unavailable"}
+    m_name = (req.moment_name or "").strip()
+    if not m_name:
+        return {"ok": False, "error": "moment_name is required"}
+    if m_name.lower().endswith("[all-media]"):
+        return {"ok": False, "error": f"'{m_name}' already ends with [All-Media]"}
+
+    m._ensure_published_url_schema()
+    try:
+        with m._planner_db_lock(f"Archive Legacy Shutterfly: {m_name}"):
+            conn = m._open_rw_media_db(60.0)
+            try:
+                cur = conn.cursor()
+                sf_conflict = m._detect_legacy_shutterfly_conflict(cur, m_name)
+                archived_name = sf_conflict["renamed_album_name"]
+                old_sf_url = sf_conflict["legacy_shutterfly_url"] or sf_conflict["archived_shutterfly_url"]
+                if not old_sf_url:
+                    return {
+                        "ok": False,
+                        "error": f"No existing Shutterfly link found for '{m_name}'.",
+                    }
+
+                moved_pubs = 0
+                if sf_conflict["conflict"]:
+                    pub_cols = {r[1] for r in cur.execute("PRAGMA table_info(publications)").fetchall()}
+                    if "published_url" in pub_cols:
+                        cur.execute(
+                            """
+                            UPDATE publications
+                            SET published_url = COALESCE(NULLIF(TRIM(published_url), ''), ?)
+                            WHERE TRIM(LOWER(moment_name)) = TRIM(LOWER(?))
+                              AND (
+                                  LOWER(COALESCE(platform, '')) LIKE '%shutterfly%'
+                                  OR COALESCE(platform, '') = ''
+                              )
+                            """,
+                            (old_sf_url, m_name),
+                        )
+                    cur.execute(
+                        """
+                        UPDATE publications
+                        SET moment_name = ?
+                        WHERE TRIM(LOWER(moment_name)) = TRIM(LOWER(?))
+                          AND (
+                              LOWER(COALESCE(platform, '')) LIKE '%shutterfly%'
+                              OR COALESCE(platform, '') = ''
+                          )
+                        """,
+                        (archived_name, m_name),
+                    )
+                    moved_pubs = int(cur.rowcount or 0)
+
+                    cm_cols = {r[1] for r in cur.execute("PRAGMA table_info(curated_moments)").fetchall()}
+                    if "photos_curated_exists" in cm_cols:
+                        cur.execute(
+                            """
+                            INSERT INTO curated_moments (moment_name, memory_stage, shutterfly_url, photos_curated_exists, curated_count)
+                            VALUES (?, 'M500', ?, 0, ?)
+                            ON CONFLICT(moment_name) DO UPDATE SET
+                                memory_stage = 'M500',
+                                photos_curated_exists = 0,
+                                shutterfly_url = COALESCE(NULLIF(TRIM(excluded.shutterfly_url), ''), curated_moments.shutterfly_url)
+                            """,
+                            (archived_name, old_sf_url, moved_pubs),
+                        )
+                    else:
+                        cur.execute(
+                            """
+                            INSERT INTO curated_moments (moment_name, memory_stage, shutterfly_url, curated_count)
+                            VALUES (?, 'M500', ?, ?)
+                            ON CONFLICT(moment_name) DO UPDATE SET
+                                memory_stage = 'M500',
+                                shutterfly_url = COALESCE(NULLIF(TRIM(excluded.shutterfly_url), ''), curated_moments.shutterfly_url)
+                            """,
+                            (archived_name, old_sf_url, moved_pubs),
+                        )
+
+                    cur.execute(
+                        """
+                        UPDATE curated_moments
+                        SET shutterfly_url = NULL
+                        WHERE TRIM(LOWER(moment_name)) = TRIM(LOWER(?))
+                        """,
+                        (m_name,),
+                    )
+                    m._commit_with_retry(conn)
+
+                return {
+                    "ok": True,
+                    "moment_name": m_name,
+                    "archived_moment_name": archived_name,
+                    "archived_shutterfly_url": old_sf_url,
+                    "moved_publications_count": moved_pubs,
+                }
+            finally:
+                conn.close()
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+@router.post("/memories/publish")
+def publish_moment_assets(req: m.PublishMomentRequest):
+    """Record publication/republication of Moment assets in media_organizer.db (Shutterfly/YouTube + URLs)."""
+    if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
+        return {"ok": False, "error": "Media database unavailable"}
+
+    m_name = (req.moment_name or "").strip()
+    if not m_name:
+        return {"ok": False, "error": "moment_name is required"}
+
+    clean_ids = []
+    seen = set()
+    for raw_aid in req.asset_ids or []:
+        s = (raw_aid or "").strip()
+        if s and s not in seen:
+            seen.add(s)
+            clean_ids.append(s)
+    if not clean_ids:
+        return {"ok": False, "error": "Select at least one asset to record publication"}
+
+    m._ensure_published_url_schema()
+    account = (req.account or "nickolay.cohen@gmail.com").strip() or "nickolay.cohen@gmail.com"
+    custom_plat = (req.custom_platform or "").strip() or None
+
+    try:
+        with m._planner_db_lock(f"Publish Moment: {m_name}"), contextlib.closing(m._open_rw_media_db(60.0)) as conn:
+            cur = conn.cursor()
+            if m._moment_is_umbrella_with_subevents(cur, m_name):
+                return {
+                    "ok": False,
+                    "error": (
+                        f"Cannot publish '{m_name}': it is an Umbrella Event containing Subevents. "
+                        "Split and curate its Subevents to publish."
+                    ),
+                }
+            sf_conflict = m._detect_legacy_shutterfly_conflict(cur, m_name)
+            if sf_conflict["conflict"]:
+                return {
+                    "ok": False,
+                    "legacy_shutterfly_conflict": True,
+                    "legacy_shutterfly_url": sf_conflict["legacy_shutterfly_url"],
+                    "legacy_shutterfly_renamed_album": sf_conflict["renamed_album_name"],
+                    "legacy_published_count": sf_conflict["legacy_published_count"],
+                    "error": (
+                        f"Publishing stopped: '{m_name}' already has an existing Shutterfly link. "
+                        f"Please rename the existing Shutterfly album to '{sf_conflict['renamed_album_name']}', "
+                        f"confirm the rename, and use '{m_name}' for the new Shutterfly album."
+                    ),
+                }
+            req_sf_clean = (req.shutterfly_url or "").strip()
+            if (
+                req_sf_clean
+                and sf_conflict["archived_shutterfly_url"]
+                and m._normalize_url_for_compare(req_sf_clean) == m._normalize_url_for_compare(sf_conflict["archived_shutterfly_url"])
+            ):
+                return {
+                    "ok": False,
+                    "archived_shutterfly_url": sf_conflict["archived_shutterfly_url"],
+                    "error": (
+                        f"The Shutterfly URL entered belongs to the old '{sf_conflict['renamed_album_name']}' album. "
+                        f"Create a new Shutterfly album named '{m_name}' and enter its new URL."
+                    ),
+                }
+            cur_rows_chk, pub_aids_chk = m._get_curated_asset_rows_for_moment(cur, m_name)
+            cur_tot_chk = len(cur_rows_chk)
+            ev_pool_chk = m._compute_moment_event_pool_count(cur, m_name, fallback_min=cur_tot_chk)
+            exp_chk, exp_ln_chk = m._compute_expected_curated_stats(ev_pool_chk)
+            if cur_tot_chk != exp_chk and not (cur_tot_chk > 0 and len(pub_aids_chk) >= cur_tot_chk):
+                return {
+                    "ok": False,
+                    "error": (
+                        f"Cannot publish '{m_name}': curated count ({cur_tot_chk}) does not match logarithmic target "
+                        f"{exp_chk} (ln({ev_pool_chk}) = {exp_ln_chk:.2f}). Curate '{m_name}' first."
+                    ),
+                }
+            skip_candidates = [
+                s.strip()
+                for s in (req.skip_publishing_asset_ids or [])
+                if s and s.strip() and s.strip() not in seen
+            ]
+            skip_moved_cnt, skip_err = m._move_assets_to_skip_publishing(skip_candidates, cur)
+
+            cur.execute(
+                "SELECT shutterfly_url, youtube_url FROM curated_moments WHERE moment_name = ?",
+                (m_name,),
+            )
+            cm_row = cur.fetchone()
+            existing_sf = cm_row[0] if cm_row and cm_row[0] else None
+            existing_yt = cm_row[1] if cm_row and cm_row[1] else None
+
+            sf_url_val = (req.shutterfly_url or "").strip() or existing_sf
+            yt_url_val = (req.youtube_url or "").strip() or existing_yt
+
+            cur.execute("SELECT asset_uuid FROM publications WHERE moment_name = ?", (m_name,))
+            already_published = {r[0] for r in cur.fetchall()}
+
+            to_insert_ids = [aid for aid in clean_ids if aid not in already_published]
+            skipped_count = len(clean_ids) - len(to_insert_ids)
+
+            ph = ",".join("?" for _ in clean_ids)
+            cur.execute(
+                f"SELECT asset_id, COALESCE(original_filename, '') FROM assets WHERE asset_id IN ({ph})",
+                clean_ids,
+            )
+            fn_map = {r[0]: (r[1] or "") for r in cur.fetchall()}
+
+            pub_rows = []
+            photos_cnt = 0
+            videos_cnt = 0
+            for aid in to_insert_ids:
+                fn = fn_map.get(aid, "")
+                ext = os.path.splitext(fn)[1].lower()
+                is_video = ext in m.VIDEO_EXTENSIONS
+                if custom_plat:
+                    platform = custom_plat
+                    pub_url = sf_url_val if "shutterfly" in custom_plat.lower() else (yt_url_val if "youtube" in custom_plat.lower() else (sf_url_val or yt_url_val))
+                elif is_video:
+                    platform = "YouTube"
+                    pub_url = yt_url_val
+                    videos_cnt += 1
+                else:
+                    platform = "Shutterfly"
+                    pub_url = sf_url_val
+                    photos_cnt += 1
+                pub_rows.append((aid, fn, m_name, platform, account, pub_url))
+
+            if pub_rows:
+                cur.executemany(
+                    """
+                    INSERT INTO publications (asset_uuid, filename, moment_name, platform, account, published_url, published_at_utc)
+                    VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+                    """,
+                    pub_rows,
+                )
+
+            curated_rows, moment_pub_after = m._get_curated_asset_rows_for_moment(cur, m_name)
+            curated_total = len(curated_rows)
+            all_pub_set = set(already_published) | set(to_insert_ids) | set(moment_pub_after)
+            total_pub_after = len(all_pub_set)
+            new_stage = (
+                "M500"
+                if (curated_total > 0 and total_pub_after >= curated_total)
+                else ("M450" if total_pub_after > 0 else "M400")
+            )
+
+            published_ids_ordered: list[str] = [aid for aid, _fn, _sc, _is_p in curated_rows if aid in all_pub_set]
+            for aid_extra in clean_ids:
+                if aid_extra not in set(published_ids_ordered):
+                    published_ids_ordered.append(aid_extra)
+            skip_set = set(skip_candidates)
+            remaining_curated_ids = [
+                aid
+                for aid, _fn, _sc, _is_p in curated_rows
+                if aid not in set(published_ids_ordered) and aid not in skip_set
+            ]
+            pub_fn_list = [fn for aid, fn, _sc, _is_p in curated_rows if aid in set(published_ids_ordered) and fn]
+            for aid_extra in published_ids_ordered:
+                if fn_map.get(aid_extra) and fn_map[aid_extra] not in pub_fn_list:
+                    pub_fn_list.append(fn_map[aid_extra])
+
+            published_folder_move = _move_published_moment_to_published_folder(
+                cur,
+                m_name,
+                published_ids_ordered,
+                remaining_curated_ids,
+                pub_fn_list,
+            )
+
+            cm_cols_pub = {r[1] for r in cur.execute("PRAGMA table_info(curated_moments)").fetchall()}
+            cur_exists_val = 1 if remaining_curated_ids else 0
+            if "photos_curated_exists" in cm_cols_pub:
+                cur.execute(
+                    """
+                    INSERT INTO curated_moments (moment_name, memory_stage, shutterfly_url, youtube_url, photos_curated_exists)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(moment_name) DO UPDATE SET
+                        memory_stage = excluded.memory_stage,
+                        photos_curated_exists = excluded.photos_curated_exists,
+                        shutterfly_url = COALESCE(excluded.shutterfly_url, curated_moments.shutterfly_url),
+                        youtube_url = COALESCE(excluded.youtube_url, curated_moments.youtube_url)
+                    """,
+                    (m_name, new_stage, sf_url_val, yt_url_val, cur_exists_val),
+                )
+            else:
+                cur.execute(
+                    """
+                    INSERT INTO curated_moments (moment_name, memory_stage, shutterfly_url, youtube_url)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(moment_name) DO UPDATE SET
+                        memory_stage = excluded.memory_stage,
+                        shutterfly_url = COALESCE(excluded.shutterfly_url, curated_moments.shutterfly_url),
+                        youtube_url = COALESCE(excluded.youtube_url, curated_moments.youtube_url)
+                    """,
+                    (m_name, new_stage, sf_url_val, yt_url_val),
+                )
+
+            if sf_url_val:
+                cur.execute(
+                    """
+                    UPDATE publications SET published_url = ?
+                    WHERE moment_name = ? AND LOWER(COALESCE(platform, '')) LIKE '%shutterfly%'
+                    """,
+                    (sf_url_val, m_name),
+                )
+            if yt_url_val:
+                cur.execute(
+                    """
+                    UPDATE publications SET published_url = ?
+                    WHERE moment_name = ? AND LOWER(COALESCE(platform, '')) LIKE '%youtube%'
+                    """,
+                    (yt_url_val, m_name),
+                )
+
+            m._commit_with_retry(conn)
+            pub_rec_sync = m._sync_publishing_recommendation_for_moment(cur, m_name)
+            m._finish_photos_upload_progress(ok=True, message=f"Published '{m_name}' ({len(pub_rows)} recorded).")
+            return {
+                "ok": True,
+                "moment_name": m_name,
+                "inserted_count": len(pub_rows),
+                "skipped_count": skipped_count,
+                "skip_publishing_moved": skip_moved_cnt,
+                "skip_publishing_error": skip_err,
+                "photos_count": photos_cnt,
+                "videos_count": videos_cnt,
+                "total_published": total_pub_after,
+                "curated_total": curated_total,
+                "new_stage": new_stage,
+                "shutterfly_url": sf_url_val or "",
+                "youtube_url": yt_url_val or "",
+                "pub_rec_sync": pub_rec_sync,
+                "published_folder_move": published_folder_move,
+            }
+    except Exception as e:
+        m._finish_photos_upload_progress(ok=False, message=str(e))
+        return {"ok": False, "error": str(e)}
+
+
+_CURATE_M200_APPLESCRIPT = r'''
+on run argv
+    set topFolderName to item 1 of argv
+    set targetAlbumName to item 2 of argv
+    set srcMomentName to item 3 of argv
+    set deleteTbc to (item 4 of argv) is "1"
+    set extraMomentCount to (item 5 of argv) as integer
+    set extraMomentNames to {}
+    if extraMomentCount > 0 then
+        set extraMomentNames to items 6 thru (5 + extraMomentCount) of argv
+    end if
+    set extraAssetCount to (item (6 + extraMomentCount) of argv) as integer
+    set extraAssetIds to {}
+    if extraAssetCount > 0 then
+        set extraAssetIds to items (7 + extraMomentCount) thru (6 + extraMomentCount + extraAssetCount) of argv
+    end if
+    set curatedStartIdx to 7 + extraMomentCount + extraAssetCount
+    set assetIds to {}
+    if (count of argv) >= curatedStartIdx then
+        set assetIds to items curatedStartIdx thru (count of argv) of argv
+    end if
+
+    tell application "Photos"
+        if not (exists folder topFolderName) then
+            make new folder named topFolderName
+        end if
+        set topFolder to folder topFolderName
+
+        if not (exists folder "Curated" of topFolder) then
+            make new folder named "Curated" at topFolder
+        end if
+        set curatedFolder to folder "Curated" of topFolder
+
+        set targetAction to "created"
+        if exists album targetAlbumName of curatedFolder then
+            set curatedAlbum to album targetAlbumName of curatedFolder
+            set targetAction to "existing"
+        else
+            make new album named targetAlbumName at curatedFolder
+            set curatedAlbum to album targetAlbumName of curatedFolder
+        end if
+
+        set curatedExistingIds to {}
+        try
+            repeat with exItem in (every media item of curatedAlbum)
+                copy (id of exItem) to end of curatedExistingIds
+            end repeat
+        end try
+
+        set addCurated to {}
+        repeat with anId in assetIds
+            set matchedItem to missing value
+            try
+                set matchedItem to media item id (anId & "/L0/001")
+            on error
+                try
+                    set foundItems to (media items whose id contains anId)
+                    if (count of foundItems) > 0 then
+                        set matchedItem to item 1 of foundItems
+                    end if
+                end try
+            end try
+            if matchedItem is not missing value then
+                set mIdStr to (id of matchedItem) as string
+                set inCurated to false
+                repeat with exId in curatedExistingIds
+                    if (exId as string) is mIdStr then
+                        set inCurated to true
+                        exit repeat
+                    end if
+                end repeat
+                if not inCurated then
+                    copy matchedItem to end of addCurated
+                    copy mIdStr to end of curatedExistingIds
+                end if
+            end if
+        end repeat
+
+        set addedCurated to (count of addCurated)
+        if addedCurated > 0 then
+            add addCurated to curatedAlbum
+        end if
+
+        -- Only touch Moments/<target> if extra Moments were consolidated into the kept original name
+        if (count of extraAssetIds) > 0 then
+            if not (exists folder "Moments" of topFolder) then
+                make new folder named "Moments" at topFolder
+            end if
+            set momentsFolder to folder "Moments" of topFolder
+            if exists album targetAlbumName of momentsFolder then
+                set momentsAlbum to album targetAlbumName of momentsFolder
+            else
+                make new album named targetAlbumName at momentsFolder
+                set momentsAlbum to album targetAlbumName of momentsFolder
+            end if
+            set momentsExistingIds to {}
+            try
+                repeat with exItem in (every media item of momentsAlbum)
+                    copy (id of exItem) to end of momentsExistingIds
+                end repeat
+            end try
+            set addMoments to {}
+            repeat with exAid in extraAssetIds
+                set matchedExtra to missing value
+                try
+                    set matchedExtra to media item id (exAid & "/L0/001")
+                on error
+                    try
+                        set foundEx to (media items whose id contains exAid)
+                        if (count of foundEx) > 0 then
+                            set matchedExtra to item 1 of foundEx
+                        end if
+                    end try
+                end try
+                if matchedExtra is not missing value then
+                    set exIdStr to (id of matchedExtra) as string
+                    set alreadyInMoments to false
+                    repeat with mExId in momentsExistingIds
+                        if (mExId as string) is exIdStr then
+                            set alreadyInMoments to true
+                            exit repeat
+                        end if
+                    end repeat
+                    if not alreadyInMoments then
+                        copy matchedExtra to end of addMoments
+                        copy exIdStr to end of momentsExistingIds
+                    end if
+                end if
+            end repeat
+            if (count of addMoments) > 0 then
+                add addMoments to momentsAlbum
+            end if
+        end if
+
+        set deletedCount to 0
+        if deleteTbc and (exists folder "ToBeCurated" of topFolder) then
+            set tbcFolder to folder "ToBeCurated" of topFolder
+            if srcMomentName is not "" and (exists album srcMomentName of tbcFolder) then
+                try
+                    delete album id (id of album srcMomentName of tbcFolder)
+                    set deletedCount to deletedCount + 1
+                end try
+            end if
+        end if
+
+        if (count of extraMomentNames) > 0 then
+            repeat with extraName in extraMomentNames
+                set exNameStr to extraName as string
+                if exNameStr is not "" and exNameStr is not targetAlbumName then
+                    repeat with fName in {"Moments", "Curated", "ToBeCurated", "Generic Moments"}
+                        if exists folder (fName as string) of topFolder then
+                            set subF to folder (fName as string) of topFolder
+                            if exists album exNameStr of subF then
+                                set oldAlb to album exNameStr of subF
+                                if (id of oldAlb) is not (id of curatedAlbum) then
+                                    try
+                                        delete album id (id of oldAlb)
+                                        set deletedCount to deletedCount + 1
+                                    end try
+                                end if
+                            end if
+                        end if
+                    end repeat
+                end if
+            end repeat
+        end if
+
+        return targetAction & "|" & (addedCurated as string) & "|" & (deletedCount as string)
+    end tell
+end run
+'''
+
+
+_MERGE_DISJOINT_APPLESCRIPT = r'''
+on run argv
+    set topFolderName to item 1 of argv
+    set targetParentName to item 2 of argv
+    set targetAlbumName to item 3 of argv
+    set deleteSource to (item 4 of argv) is "1"
+    set srcCount to (item 5 of argv) as integer
+    set srcAlbumNames to {}
+    if srcCount > 0 then
+        set srcAlbumNames to items 6 thru (5 + srcCount) of argv
+    end if
+    set assetIds to {}
+    if (count of argv) > (5 + srcCount) then
+        set assetIds to items (6 + srcCount) thru (count of argv) of argv
+    end if
+
+    tell application "Photos"
+        if not (exists folder topFolderName) then
+            make new folder named topFolderName
+        end if
+        set topFolder to folder topFolderName
+
+        if targetParentName is not "" and targetParentName is not topFolderName then
+            if not (exists folder targetParentName of topFolder) then
+                make new folder named targetParentName at topFolder
+            end if
+            set targetParent to folder targetParentName of topFolder
+        else
+            set targetParent to topFolder
+        end if
+
+        set targetAction to "created"
+        if exists album targetAlbumName of targetParent then
+            set targetAlbum to album targetAlbumName of targetParent
+            set targetAction to "existing"
+        else
+            make new album named targetAlbumName at targetParent
+            set targetAlbum to album targetAlbumName of targetParent
+        end if
+
+        set existingIds to {}
+        try
+            repeat with exItem in (every media item of targetAlbum)
+                copy (id of exItem) to end of existingIds
+            end repeat
+        end try
+
+        set itemsToAdd to {}
+        set candidateItems to {}
+        set sourceFolders to {}
+        set folderNamesToCheck to {"Moments", "Curated", "ToBeCurated", "Generic Moments"}
+        repeat with fName in folderNamesToCheck
+            if exists folder (fName as string) of topFolder then
+                copy (folder (fName as string) of topFolder) to end of sourceFolders
+            end if
+        end repeat
+
+        if (count of assetIds) is 0 then
+            repeat with sName in srcAlbumNames
+                set srcAlbStr to sName as string
+                repeat with subF in sourceFolders
+                    if exists album srcAlbStr of subF then
+                        set srcAlb to album srcAlbStr of subF
+                        try
+                            repeat with mIt in (every media item of srcAlb)
+                                copy mIt to end of candidateItems
+                            end repeat
+                        end try
+                    end if
+                end repeat
+            end repeat
+        else
+            repeat with anId in assetIds
+                try
+                    set mItem to media item id (anId & "/L0/001")
+                    copy mItem to end of candidateItems
+                on error
+                    try
+                        set foundItems to (media items whose id contains anId)
+                        if (count of foundItems) > 0 then
+                            copy (item 1 of foundItems) to end of candidateItems
+                        end if
+                    end try
+                end try
+            end repeat
+        end if
+
+        repeat with cand in candidateItems
+            set candId to (id of cand) as string
+            set alreadyInTarget to false
+            repeat with exId in existingIds
+                if (exId as string) is candId then
+                    set alreadyInTarget to true
+                    exit repeat
+                end if
+            end repeat
+            if not alreadyInTarget then
+                copy cand to end of itemsToAdd
+                copy candId to end of existingIds
+            end if
+        end repeat
+
+        set addedCount to (count of itemsToAdd)
+        if addedCount > 0 then
+            add itemsToAdd to targetAlbum
+        end if
+
+        set deletedCount to 0
+        if deleteSource then
+            repeat with sName in srcAlbumNames
+                set srcAlbStr to sName as string
+                repeat with subF in sourceFolders
+                    if exists album srcAlbStr of subF then
+                        set srcAlb to album srcAlbStr of subF
+                        if (id of srcAlb) is not (id of targetAlbum) then
+                            try
+                                delete album id (id of srcAlb)
+                                set deletedCount to deletedCount + 1
+                            end try
+                        end if
+                    end if
+                end repeat
+            end repeat
+        end if
+
+        return targetAction & "|" & (addedCount as string) & "|" & (deletedCount as string)
+    end tell
+end run
+'''
+
+
