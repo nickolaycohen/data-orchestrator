@@ -9,6 +9,7 @@ import { candidateAssetMeta, escapeHtml, formatBytes, formatDuration } from '../
 import { openCleanupPreviewModal } from './cleanup.ts';
 import { setupPruneOrganizerModal } from './pruneOrganizerModal.ts';
 import { openSplitSubeventsModal, removeSplitUmbrellaAlbum } from './splitSubeventsModal.ts';
+import { setupTopRatedAssetsPane } from './topRatedAssetsPane.ts';
 
 export interface AllGroupingsDeps {
   openResolveDisjointModal: (
@@ -142,6 +143,7 @@ export function setupAllGroupingsListeners(initDeps: AllGroupingsDeps): void {
   });
 
   setupPruneOrganizerModal(() => void fetchAllUnifiedGroupings(true));
+  setupTopRatedAssetsPane();
 
   const searchInp = document.getElementById('all-groupings-search') as HTMLInputElement | null;
   searchInp?.addEventListener('input', () => {

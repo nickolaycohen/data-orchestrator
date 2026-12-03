@@ -554,6 +554,7 @@ function applyPlannerModeView(view: 'b' | 'm' | 'g' | 'c'): void {
   const cardB = document.getElementById('planner-mode-b-card');
   const cardM = document.getElementById('planner-mode-m-card');
   const cardG = document.getElementById('all-groupings-card');
+  const cardTopRated = document.getElementById('top-rated-assets-card');
   const cardC = document.getElementById('media-cleanup-card');
   const cardPub = document.getElementById('published-memories-card');
   const cardFolders = document.getElementById('mode-m-folders-block');
@@ -570,6 +571,7 @@ function applyPlannerModeView(view: 'b' | 'm' | 'g' | 'c'): void {
     if (cardB) cardB.style.display = 'flex';
     if (cardM) cardM.style.display = 'none';
     if (cardG) cardG.style.display = 'none';
+    if (cardTopRated) cardTopRated.style.display = 'none';
     if (cardC) cardC.style.display = 'none';
     if (cardPub) cardPub.style.display = 'none';
     if (cardFolders) cardFolders.style.display = 'none';
@@ -584,6 +586,7 @@ function applyPlannerModeView(view: 'b' | 'm' | 'g' | 'c'): void {
     if (cardB) cardB.style.display = 'none';
     if (cardM) cardM.style.display = 'flex';
     if (cardG) cardG.style.display = 'none';
+    if (cardTopRated) cardTopRated.style.display = 'none';
     if (cardC) cardC.style.display = 'none';
     if (cardPub) cardPub.style.display = 'block';
     if (cardFolders) cardFolders.style.display = 'block';
@@ -601,6 +604,7 @@ function applyPlannerModeView(view: 'b' | 'm' | 'g' | 'c'): void {
     if (cardC) cardC.style.display = 'none';
     if (cardPub) cardPub.style.display = 'none';
     if (cardFolders) cardFolders.style.display = 'none';
+    if (cardTopRated) cardTopRated.style.display = 'block';
     if (cardG) cardG.style.display = 'block';
     if (!isAllGroupingsLoaded()) {
       void fetchAllUnifiedGroupings(false);
@@ -612,6 +616,7 @@ function applyPlannerModeView(view: 'b' | 'm' | 'g' | 'c'): void {
     closeResolveDisjointModal();
     if (grid) grid.style.display = 'none';
     if (cardG) cardG.style.display = 'none';
+    if (cardTopRated) cardTopRated.style.display = 'none';
     if (cardPub) cardPub.style.display = 'none';
     if (cardFolders) cardFolders.style.display = 'none';
     if (cardC) {

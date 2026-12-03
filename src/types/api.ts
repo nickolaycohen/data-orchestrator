@@ -1237,6 +1237,40 @@ export interface TimeframeDevicesResponse {
   assets: TimeframeDeviceAssetItem[];
 }
 
+export interface TopRatedAssetStatusItem {
+  rank: number;
+  asset_id: string;
+  umbrella_event?: string | null;
+  media_organizer_folders?: string | null;
+  organizer_moment_status?: string | null;
+  original_filename: string;
+  score_normalized: number;
+  date_created_utc: string;
+  month: string;
+  device: string;
+  moment_name?: string | null;
+  subevent?: string | null;
+  curated_album?: string | null;
+  organizer_moment_name?: string | null;
+  organizer_asset_uuid?: string | null;
+}
+
+export interface TopRatedAssetsResponse {
+  ok: boolean;
+  error?: string;
+  summary?: {
+    total_ranked: number;
+    assigned_count: number;
+    unassigned_count: number;
+    subevent_count: number;
+    umbrella_only_count: number;
+    filtered_total: number;
+  };
+  limit?: number;
+  offset?: number;
+  assets?: TopRatedAssetStatusItem[];
+}
+
 export type TriggerTaskFn = (
   taskId: string,
   args?: Record<string, any> | null,

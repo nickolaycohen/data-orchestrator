@@ -909,6 +909,67 @@
           </div>
         </div>
 
+        <!-- Top Rated Assets Event / Subevent Assignment Pane (Mode [G]) -->
+        <div class="card mb-4" id="top-rated-assets-card" style="display: none;">
+          <div class="card-header" style="padding: 0.75rem 1rem;">
+            <div style="display: flex; align-items: center; gap: 0.75rem;">
+              <div class="action-icon icon-amber"
+                style="width: 34px; height: 34px; font-size: 1.05rem; display: flex; align-items: center; justify-content: center; border-radius: 8px;">
+                ⭐</div>
+              <div>
+                <h3 style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; font-size: 0.96rem;">
+                  Top Rated Assets — Event &amp; Subevent Status
+                  <span class="badge badge-xs badge-amber font-mono" id="top-rated-badge-total">Click Expand to Load</span>
+                  <span class="badge badge-xs badge-green font-mono" id="top-rated-badge-assigned" style="display: none;">0 assigned</span>
+                  <span class="badge badge-xs badge-cyan font-mono" id="top-rated-badge-subevent" style="display: none;">0 subevent</span>
+                  <span class="badge badge-xs badge-red font-mono" id="top-rated-badge-unassigned" style="display: none;">0 unassigned</span>
+                </h3>
+                <p class="card-subtitle" style="font-size: 0.72rem;">
+                  Highest-scoring assets ordered by <code>score_normalized</code> showing Umbrella Event, Event, Subevent, and Media Organizer folder status.
+                </p>
+              </div>
+            </div>
+            <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
+              <button type="button" class="btn btn-xs btn-outline" id="btn-refresh-top-rated" style="display: none;">🔄 Refresh</button>
+              <button type="button" class="btn btn-xs btn-cyan" id="btn-toggle-top-rated-pane">▾ Expand Top Rated</button>
+            </div>
+          </div>
+
+          <div class="card-body" id="top-rated-assets-body" style="display: none; flex-direction: column; gap: 0.65rem;">
+            <div class="unassigned-clusters-toolbar" style="border-radius: 8px; border: 1px solid var(--border-subtle);">
+              <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
+                <span class="font-mono text-muted" style="font-size: 0.68rem; text-transform: uppercase;">Filter:</span>
+                <div class="cleanup-filter-group" style="padding: 0.14rem 0.28rem;">
+                  <button type="button" class="cleanup-preview-sort-btn top-rated-filter-btn active" data-tr-filter="all">All</button>
+                  <button type="button" class="cleanup-preview-sort-btn top-rated-filter-btn" data-tr-filter="assigned">✅ Assigned</button>
+                  <button type="button" class="cleanup-preview-sort-btn top-rated-filter-btn" data-tr-filter="subevent">🌿 Subevent</button>
+                  <button type="button" class="cleanup-preview-sort-btn top-rated-filter-btn" data-tr-filter="umbrella_only">☂️ Umbrella Only</button>
+                  <button type="button" class="cleanup-preview-sort-btn top-rated-filter-btn" data-tr-filter="unassigned">⚠️ Unassigned</button>
+                </div>
+                <select id="top-rated-limit-select" class="form-control"
+                  style="width: auto; min-width: 110px; margin-top: 0; padding: 0.25rem 0.45rem; font-size: 0.72rem;">
+                  <option value="50">Top 50</option>
+                  <option value="100" selected>Top 100</option>
+                  <option value="250">Top 250</option>
+                  <option value="500">Top 500</option>
+                </select>
+              </div>
+              <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
+                <input type="search" id="top-rated-search-input" class="form-control"
+                  placeholder="🔍 Filter filename, event, subevent, device..."
+                  style="width: 270px; max-width: 100%; margin-top: 0; padding: 0.28rem 0.6rem; font-size: 0.74rem;" />
+                <span class="badge badge-xs badge-outline font-mono" id="top-rated-visible-pill">0 shown</span>
+              </div>
+            </div>
+
+            <div id="top-rated-assets-list" class="publish-asset-list" style="max-height: 440px;">
+              <div class="text-center text-muted font-mono" style="padding: 1.25rem; font-size: 0.76rem;">
+                Click Expand to load top-rated assets...
+              </div>
+            </div>
+          </div>
+        </div>
+
         <!-- Unified All Groupings Explorer (Mode [G] Combined View) -->
         <div class="card mb-4" id="all-groupings-card" style="display: none;">
           <div class="card-header">
