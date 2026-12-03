@@ -4,6 +4,7 @@ import contextlib
 import os
 import sqlite3
 import subprocess
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import APIRouter
@@ -84,7 +85,9 @@ def _query_organizer_unalbumed_non_favorites(org_path: Path) -> dict:
                 COALESCE(z.ZKIND, 0),
                 COALESCE(z.ZDURATION, 0.0),
                 COALESCE(z.ZDIRECTORY, ''),
-                COALESCE(z.ZFILENAME, '')
+                COALESCE(z.ZFILENAME, ''),
+                datetime(z.ZADDEDDATE + 978307200, 'unixepoch'),
+                COALESCE(julianday('now') - julianday(datetime(z.ZADDEDDATE + 978307200, 'unixepoch')), 0.0)
             FROM ZASSET z
             LEFT JOIN ZADDITIONALASSETATTRIBUTES aaa ON aaa.ZASSET = z.Z_PK
             WHERE COALESCE(z.ZTRASHEDSTATE, 0) = 0
@@ -195,14 +198,15 @@ def preview_prune_unalbumed_organizer():
                 cur = conn.cursor()
                 for u_batch in m._iter_id_chunks(org_uuids, 800):
                     ph = ",".join("?" for _ in u_batch)
-                    for o_uuid, src_id, mom_name, rem_flag, score_norm in cur.execute(
+                    for o_uuid, src_id, mom_name, rem_flag, score_norm, map_imp_at in cur.execute(
                         f"""
                         SELECT
                             oam.organizer_asset_uuid,
                             oam.source_asset_id,
                             COALESCE(a.MomentsAlbumName, ''),
                             COALESCE(a.removed_from_source, 0),
-                            COALESCE(v.score_normalized, 0.0)
+                            COALESCE(v.score_normalized, 0.0),
+                            COALESCE(oam.imported_at_utc, '')
                         FROM organizer_asset_map oam
                         LEFT JOIN assets a ON a.asset_id = oam.source_asset_id
                         LEFT JOIN ranked_assets_view v ON v.asset_id = oam.source_asset_id
@@ -217,13 +221,14 @@ def preview_prune_unalbumed_organizer():
                                 "moment_name": str(mom_name or ""),
                                 "backed_in_all_media": bool(src_id) and int(rem_flag or 0) == 0,
                                 "score_normalized": round(float(score_norm or 0.0), 4),
+                                "imported_at_utc": str(map_imp_at or "")[:19],
                             }
 
         assets_out: list[dict] = []
         prunable_bytes = 0
         backed_count = 0
         local_only_count = 0
-        for ou, fn, dt_s, fbytes, zkind, dur, _zdir, zfn in rows:
+        for ou, fn, dt_s, fbytes, zkind, dur, _zdir, zfn, added_dt_s, age_days in rows:
             clean_ou = str(ou or "").strip().split("/")[0]
             if not clean_ou:
                 continue
@@ -237,12 +242,23 @@ def preview_prune_unalbumed_organizer():
                 local_only_count += 1
             ext = os.path.splitext(fn or zfn or "")[1].lower()
             m_type = "video" if (int(zkind or 0) == 1 or ext in m.VIDEO_EXTENSIONS) else "photo"
+            added_utc = m_info.get("imported_at_utc") or str(added_dt_s or "")[:19]
+            if added_utc:
+                try:
+                    dt_added = datetime.strptime(added_utc[:19], "%Y-%m-%d %H:%M:%S")
+                    computed_age = max(0, int((datetime.utcnow() - dt_added).total_seconds() // 86400))
+                except Exception:
+                    computed_age = max(0, int(float(age_days or 0.0)))
+            else:
+                computed_age = max(0, int(float(age_days or 0.0)))
             assets_out.append(
                 {
                     "organizer_uuid": clean_ou,
                     "source_asset_id": m_info.get("source_asset_id") or None,
                     "original_filename": str(fn or zfn or clean_ou),
                     "date_created_utc": str(dt_s or "")[:19],
+                    "added_to_organizer_utc": added_utc,
+                    "days_in_organizer": computed_age,
                     "file_size_bytes": fsize,
                     "media_type": m_type,
                     "duration": float(dur or 0.0),

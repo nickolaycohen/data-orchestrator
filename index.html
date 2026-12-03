@@ -3298,8 +3298,16 @@
 
         <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;">
           <div style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap;">
-            <button type="button" class="btn btn-xs btn-outline" id="btn-prune-select-all-backed">✅ Select All Backed in All-Media</button>
+            <button type="button" class="btn btn-xs btn-outline" id="btn-prune-select-all-backed">✅ Select Eligible Backed</button>
             <button type="button" class="btn btn-xs btn-outline" id="btn-prune-select-none">⬜ Clear Selection</button>
+            <select id="prune-min-age-select" class="form-control"
+              title="Wait period after an asset is added to Media Organizer.photoslibrary so Apple Photos has time to add it to People Selection or Featured Photos"
+              style="width: auto; min-width: 175px; margin-top: 0; padding: 0.22rem 0.45rem; font-size: 0.72rem;">
+              <option value="14" selected>⏳ Min Age: 14 days (Recommended)</option>
+              <option value="7">⏳ Min Age: 7 days</option>
+              <option value="30">⏳ Min Age: 30 days</option>
+              <option value="0">⚡ Min Age: 0 days (All)</option>
+            </select>
             <span class="badge badge-xs badge-purple font-mono" id="prune-unalbumed-selected-pill">0 selected · 0 B</span>
           </div>
           <input type="search" id="prune-unalbumed-search" class="form-control"

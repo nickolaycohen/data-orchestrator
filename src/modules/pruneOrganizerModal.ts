@@ -9,8 +9,19 @@ import { openCleanupPreviewModal } from './cleanup.ts';
 let pruneUnalbumedAssets: PruneUnalbumedAssetItem[] = [];
 const pruneUnalbumedSelectedUuids = new Set<string>();
 let pruneUnalbumedSearchQuery = '';
+let pruneMinAgeDays = 14;
 let isExecutingPruneUnalbumed = false;
 let onRefreshGroupingsCb: (() => void) | null = null;
+
+function applyEligibleSelectionByMinAge(): void {
+  pruneUnalbumedSelectedUuids.clear();
+  pruneUnalbumedAssets.forEach(a => {
+    const ageDays = a.days_in_organizer ?? 0;
+    if (a.backed_in_all_media && ageDays >= pruneMinAgeDays) {
+      pruneUnalbumedSelectedUuids.add(a.organizer_uuid);
+    }
+  });
+}
 
 export function setupPruneOrganizerModal(onRefreshGroupings?: () => void): void {
   onRefreshGroupingsCb = onRefreshGroupings || null;
@@ -24,14 +35,16 @@ export function setupPruneOrganizerModal(onRefreshGroupings?: () => void): void 
     });
   });
   document.getElementById('btn-prune-select-all-backed')?.addEventListener('click', () => {
-    pruneUnalbumedSelectedUuids.clear();
-    pruneUnalbumedAssets.forEach(a => {
-      if (a.backed_in_all_media) pruneUnalbumedSelectedUuids.add(a.organizer_uuid);
-    });
+    applyEligibleSelectionByMinAge();
     renderPruneUnalbumedList();
   });
   document.getElementById('btn-prune-select-none')?.addEventListener('click', () => {
     pruneUnalbumedSelectedUuids.clear();
+    renderPruneUnalbumedList();
+  });
+  document.getElementById('prune-min-age-select')?.addEventListener('change', e => {
+    pruneMinAgeDays = Number((e.target as HTMLSelectElement)?.value ?? '14');
+    applyEligibleSelectionByMinAge();
     renderPruneUnalbumedList();
   });
   document.getElementById('prune-unalbumed-search')?.addEventListener('input', e => {
@@ -104,6 +117,15 @@ function renderPruneUnalbumedList(): void {
         a.media_type === 'video'
           ? `<span class="badge badge-xs badge-purple font-mono">VIDEO${a.duration ? ` ${formatDuration(a.duration)}` : ''}</span>`
           : '<span class="badge badge-xs badge-blue font-mono">PHOTO</span>';
+      const ageDays = a.days_in_organizer ?? 0;
+      const isTooRecent = pruneMinAgeDays > 0 && ageDays < pruneMinAgeDays;
+      const addedDateStr = a.added_to_organizer_utc ? a.added_to_organizer_utc.slice(0, 10) : '';
+      const addedDateHtml = addedDateStr
+        ? `<span class="font-mono text-muted" style="font-size: 0.68rem;" title="Added to Media Organizer / DB on ${escapeHtml(a.added_to_organizer_utc || '')}">🕒 Added ${escapeHtml(addedDateStr)} (${ageDays}d)</span>`
+        : '';
+      const recentBadge = isTooRecent
+        ? `<span class="badge badge-xs badge-amber font-mono" title="Added ${escapeHtml(a.added_to_organizer_utc || '')} (${ageDays}d ago) — held back until ${pruneMinAgeDays}d so Apple Photos can index People / Featured">⏳ Recent (&lt;${pruneMinAgeDays}d)</span>`
+        : '';
       const dateStr = a.date_created_utc ? a.date_created_utc.slice(0, 10) : '';
       return `
         <div class="publish-asset-row${checked ? ' is-selected' : ' is-unselected-grey'}">
@@ -118,11 +140,13 @@ function renderPruneUnalbumedList(): void {
               </div>
               <div style="display: flex; align-items: center; gap: 0.35rem; margin-top: 0.15rem; flex-wrap: wrap;">
                 ${backedBadge}
+                ${recentBadge}
                 ${typeBadge}
                 ${momentBadge}
                 <span class="font-mono text-amber" style="font-size: 0.69rem;">${formatBytes(a.file_size_bytes)}</span>
                 ${a.score_normalized > 0 ? `<span class="font-mono text-muted" style="font-size: 0.68rem;">Score ${a.score_normalized.toFixed(4)}</span>` : ''}
-                <span class="font-mono text-muted" style="font-size: 0.68rem;">${escapeHtml(dateStr)}</span>
+                <span class="font-mono text-muted" style="font-size: 0.68rem;" title="Capture date: ${escapeHtml(a.date_created_utc || '')}">📷 Taken ${escapeHtml(dateStr)}</span>
+                ${addedDateHtml}
               </div>
             </div>
           </div>
@@ -194,11 +218,10 @@ export async function openPruneUnalbumedModal(): Promise<void> {
 
     const s = data.summary;
     pruneUnalbumedAssets = data.assets || [];
-    pruneUnalbumedAssets.forEach(a => {
-      if (a.backed_in_all_media) {
-        pruneUnalbumedSelectedUuids.add(a.organizer_uuid);
-      }
-    });
+    applyEligibleSelectionByMinAge();
+    const recentHeldCnt = pruneUnalbumedAssets.filter(
+      a => pruneMinAgeDays > 0 && (a.days_in_organizer ?? 0) < pruneMinAgeDays
+    ).length;
 
     if (badgeEl) {
       badgeEl.textContent = `${s.prunable_count} prunable · ${formatBytes(s.prunable_bytes)}`;
@@ -209,6 +232,7 @@ export async function openPruneUnalbumedModal(): Promise<void> {
         <span class="badge badge-xs badge-purple font-mono">❤️ ${s.favorites_protected} Favorites Protected</span>
         <span class="badge badge-xs badge-blue font-mono">👥 People Selection: ${s.people_selection_count}</span>
         <span class="badge badge-xs badge-blue font-mono">🏛️ Historical Featured Photos: ${s.historical_featured_count}</span>
+        ${recentHeldCnt > 0 ? `<span class="badge badge-xs badge-amber font-mono">⏳ ${recentHeldCnt} Recent (&lt;${pruneMinAgeDays}d) Held Back</span>` : ''}
         ${s.local_only_count > 0 ? `<span class="badge badge-xs badge-amber font-mono">⚠️ ${s.local_only_count} Local-Only (Unchecked)</span>` : ''}
       `;
     }

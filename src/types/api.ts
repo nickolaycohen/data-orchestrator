@@ -925,6 +925,8 @@ export interface PruneUnalbumedAssetItem {
   source_asset_id?: string | null;
   original_filename: string;
   date_created_utc: string;
+  added_to_organizer_utc?: string;
+  days_in_organizer?: number;
   file_size_bytes: number;
   media_type: 'photo' | 'video';
   duration: number;
