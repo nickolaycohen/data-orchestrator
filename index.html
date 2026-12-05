@@ -1526,6 +1526,10 @@
                 <span class="badge badge-xs badge-green" id="bg-service-sync-pill">Replica Up to Date</span>
               </div>
               <div style="display: flex; align-items: center; gap: 0.45rem;">
+                <button class="btn btn-xs btn-amber" id="btn-clear-bg-db-lock" style="display: none;"
+                  title="Force-reset Photos.sqlite.lock back to available (use when a lock is stale or after stopping a stuck job)">
+                  🔓 Clear Lock
+                </button>
                 <button class="btn btn-xs btn-green" id="btn-toggle-bg-service"
                   title="Start or Stop Background DB Sync Service">
                   ▶ Start Service
@@ -1557,6 +1561,9 @@
                 <span class="bg-metric-val font-mono" id="bg-metric-source-mod">—</span>
                 <span class="bg-metric-sub" id="bg-metric-sync-reason">—</span>
               </div>
+            </div>
+            <div id="bg-service-locks-panel"
+              style="display: none; flex-direction: column; gap: 0.45rem; margin-top: 0.65rem; padding: 0.55rem 0.75rem; border-radius: 8px; background: rgba(15, 23, 42, 0.72); border: 1px solid rgba(148, 163, 184, 0.22); font-size: 0.72rem;">
             </div>
             <div class="bg-service-log-strip">
               <span class="badge badge-xs badge-outline font-mono">BG LOG</span>
@@ -3290,8 +3297,11 @@
         <div class="dedup-status-banner" id="prune-unalbumed-info-banner"
           style="display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.74rem; line-height: 1.45;">
           <div>
-            Safely reclaim internal SSD space in <code>Media Organizer.photoslibrary</code> by moving unalbumed, non-favorite items to <strong>Recently Deleted</strong>.
+            Safely reclaim internal SSD space in <code>Media Organizer.photoslibrary</code> by staging unalbumed, non-favorite items into <code>🗑️ Prune Queue</code>.
             All-Media (<code>All-Media.photoslibrary</code>) remains 100% read-only.
+          </div>
+          <div style="padding: 0.4rem 0.6rem; border-radius: 6px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); color: #fde68a; font-size: 0.72rem;">
+            ⚠️ <strong>Before selecting assets to prune:</strong> Open <strong>Photos.app</strong> (<code>Media Organizer.photoslibrary</code>), manually copy any new <strong>Featured Photos</strong> into the <code>Historical Featured Photos</code> album, and <strong>Favorite (❤️)</strong> your curated <strong>People</strong> images (or add them to <code>People Selection</code>) so they remain protected.
           </div>
           <div id="prune-unalbumed-protection-pills" style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap;"></div>
         </div>

@@ -694,8 +694,13 @@ end run
 
 
 def _check_live_photos_month_selection(expected_album: str) -> dict:
-    """Read-only AppleScript check for an album under Media Organizer on LaCie / Apple Photos Month Selection."""
+    """Read-only AppleScript check for an album under All-Media / Media Organizer on LaCie / Apple Photos Month Selection."""
     try:
+        from backend.routers.media_modules.photos_library import _ensure_all_media_library_active_in_photos
+        ok_am, err_am, _ = _ensure_all_media_library_active_in_photos()
+        if not ok_am:
+            return {"checked": True, "exists": False, "count": 0, "matched_name": None, "error": err_am or "All-Media library is not open in Photos.app"}
+
         proc = subprocess.run(
             ["osascript", "-", expected_album],
             input=_MONTH_SELECTION_LIVE_APPLESCRIPT,
@@ -827,7 +832,7 @@ def get_planner_month_selection_detail(month: str, live: bool = False):
                 "in_queue": in_queue,
                 "batch_assets_count": batch_assets_count,
                 "db_synced_at_utc": db_synced_at_utc,
-                "expected_path": f"Media Organizer on LaCie / Apple Photos Month Selection / {ms_info['expected_album']}",
+                "expected_path": f"All-Media Library / Media Organizer on LaCie / Apple Photos Month Selection / {ms_info['expected_album']}",
                 "month_selection": ms_info,
                 "assets": assets_preview,
                 "live_photos_app": live_check,
@@ -855,6 +860,11 @@ def create_empty_month_selection_album(req: _media_mod.MonthSelectionCreateEmpty
             cur = conn.cursor()
             ms_info = _check_apple_month_selection_status(cur, m_str)
             expected_album = (ms_info.get("expected_album") or m_str).strip()
+
+            from backend.routers.media_modules.photos_library import _ensure_all_media_library_active_in_photos
+            ok_am, err_am, _ = _ensure_all_media_library_active_in_photos()
+            if not ok_am:
+                return {"ok": False, "error": err_am or "Failed to ensure All-Media library is open in Photos.app"}
 
             try:
                 proc = subprocess.run(

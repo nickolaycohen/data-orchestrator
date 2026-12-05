@@ -156,6 +156,13 @@ async def start_task(req: RunRequest):
     if not cwd.exists():
         raise HTTPException(status_code=400, detail=f"Repository directory {cwd} does not exist")
 
+    if req.task_id in ("media_managed_intake", "media_triage"):
+        from backend.routers.media_modules.photos_library import _ensure_all_media_library_active_in_photos
+
+        ok_am, err_am, _am_path = _ensure_all_media_library_active_in_photos()
+        if not ok_am:
+            raise HTTPException(status_code=409, detail=err_am or "All-Media.photoslibrary must be open before running intake")
+
     execution_id = str(uuid.uuid4())[:8]
     full_cmd = list(defn["cmd"])
     if req.args:

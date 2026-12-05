@@ -691,6 +691,69 @@ def get_executor_monitor():
     else:
         bg_status = "STOPPED"
 
+    # Inspect live child processes of BG service and OS processes holding media_organizer.db open
+    child_processes: list[dict] = []
+    db_open_processes: list[dict] = []
+
+    def _ps_details(pids_list: list[int]) -> list[dict]:
+        out_rows: list[dict] = []
+        clean_pids = [str(p) for p in pids_list if isinstance(p, int) and p > 0]
+        if not clean_pids:
+            return out_rows
+        try:
+            proc_ps = subprocess.run(
+                ["ps", "-ww", "-p", ",".join(clean_pids), "-o", "pid=,stat=,%cpu=,etime=,command="],
+                capture_output=True,
+                text=True,
+                timeout=2,
+            )
+            for raw_l in (proc_ps.stdout or "").splitlines():
+                parts = raw_l.strip().split(None, 4)
+                if len(parts) >= 5:
+                    cmd_full = parts[4]
+                    short_cmd = cmd_full.split("/")[-1] if "/" in cmd_full.split()[0] else cmd_full
+                    if len(cmd_full.split()) > 1:
+                        script_arg = next((tok for tok in cmd_full.split()[1:] if tok.endswith(".py")), "")
+                        if script_arg:
+                            short_cmd = f"{os.path.basename(script_arg)} {' '.join(t for t in cmd_full.split()[1:] if t != script_arg)}".strip()
+                    out_rows.append(
+                        {
+                            "pid": int(parts[0]),
+                            "stat": parts[1],
+                            "cpu_pct": parts[2],
+                            "elapsed": parts[3],
+                            "command": short_cmd[:110],
+                            "full_command": cmd_full[:240],
+                        }
+                    )
+        except Exception:
+            pass
+        return out_rows
+
+    if bg_running and bg_pid:
+        try:
+            pg = subprocess.run(["pgrep", "-P", str(bg_pid)], capture_output=True, text=True, timeout=2)
+            c_pids = [int(x.strip()) for x in (pg.stdout or "").splitlines() if x.strip().isdigit()]
+            child_processes = _ps_details(c_pids)
+        except Exception:
+            pass
+
+    if _media_mod.MEDIA_DB_PATH and _media_mod.MEDIA_DB_PATH.exists():
+        try:
+            db_targets = [str(_media_mod.MEDIA_DB_PATH)]
+            for sfx in ("-wal", "-shm"):
+                cand_w = Path(str(_media_mod.MEDIA_DB_PATH) + sfx)
+                if cand_w.exists():
+                    db_targets.append(str(cand_w))
+            lsof_p = subprocess.run(["lsof", "-t", *db_targets], capture_output=True, text=True, timeout=2)
+            open_pids = sorted({int(x.strip()) for x in (lsof_p.stdout or "").splitlines() if x.strip().isdigit()})
+            for row_p in _ps_details(open_pids):
+                row_p["is_self_api"] = row_p["pid"] == os.getpid()
+                row_p["is_lock_holder"] = bool(db_lock_pid and row_p["pid"] == db_lock_pid)
+                db_open_processes.append(row_p)
+        except Exception:
+            pass
+
     paused_paths = [sibling_repo / "db" / "executor.paused", pipe_repo / "db" / "executor.paused"]
     stop_after_paths = [sibling_repo / "db" / "executor.stop_after_step", pipe_repo / "db" / "executor.stop_after_step"]
     paused_info = None
@@ -724,6 +787,10 @@ def get_executor_monitor():
             "lock_pid": db_lock_pid,
             "lock_pid_alive": db_lock_pid_alive,
             "lock_started_utc": db_lock_started,
+            "lock_operation": db_lock_data.get("operation") if isinstance(db_lock_data, dict) else None,
+            "backup_lock_active": backup_active,
+            "child_processes": child_processes,
+            "db_open_processes": db_open_processes,
             "latest_refresh_utc": latest_refresh_utc,
             "source_online": source_online,
             "source_mod_utc": source_mod_utc,
@@ -1105,10 +1172,57 @@ def control_bg_service(req: _media_mod.BgServiceControlRequest):
             except Exception:
                 pass
 
+    def _reset_photos_sqlite_lock(force: bool = False) -> bool:
+        lock_candidates = [
+            Path("/Users/nickolaycohen/Photos Library DB/All-Media-Extreme/database/Photos.sqlite.lock"),
+            Path("/Volumes/Macintosh HD/Users/nickolaycohen/Photos Library DB/All-Media-Extreme/database/Photos.sqlite.lock"),
+        ]
+        for lp in lock_candidates:
+            if lp.exists():
+                try:
+                    cur_d = json.loads(lp.read_text(encoding="utf-8"))
+                    h_pid = cur_d.get("pid")
+                    alive = False
+                    if isinstance(h_pid, int) and h_pid > 0:
+                        try:
+                            os.kill(h_pid, 0)
+                            alive = True
+                        except OSError:
+                            alive = False
+                    if force or not alive or (bg_pid and h_pid == bg_pid):
+                        cur_d["status"] = "available"
+                        cur_d["pid"] = None
+                        cur_d["released_at_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+                        lp.write_text(json.dumps(cur_d, indent=2), encoding="utf-8")
+                        return True
+                except Exception:
+                    pass
+        return False
+
+    if req.action == "clear_lock":
+        cleared = _reset_photos_sqlite_lock(force=True)
+        return {
+            "ok": True,
+            "status": bg_status if "bg_status" in locals() else ("RUNNING" if bg_running else "STOPPED"),
+            "message": "Reset Photos.sqlite.lock to available." if cleared else "No active lock file needed clearing.",
+        }
+
     if req.action == "stop":
         if not bg_running or not bg_pid:
+            _reset_photos_sqlite_lock(force=False)
             return {"ok": True, "status": "STOPPED", "message": "Background service is already stopped."}
         try:
+            # Stop any child sync scripts (e.g. sync_photos_derived.py) spawned by bg_copy_db_service.py
+            try:
+                pg = subprocess.run(["pgrep", "-P", str(bg_pid)], capture_output=True, text=True, timeout=2)
+                for c_line in (pg.stdout or "").splitlines():
+                    if c_line.strip().isdigit():
+                        try:
+                            os.kill(int(c_line.strip()), signal.SIGTERM)
+                        except OSError:
+                            pass
+            except Exception:
+                pass
             os.kill(bg_pid, signal.SIGTERM)
             for _ in range(15):
                 time.sleep(0.1)
@@ -1116,7 +1230,8 @@ def control_bg_service(req: _media_mod.BgServiceControlRequest):
                     os.kill(bg_pid, 0)
                 except OSError:
                     break
-            return {"ok": True, "status": "STOPPED", "message": f"Stopped background service (PID: {bg_pid})."}
+            _reset_photos_sqlite_lock(force=False)
+            return {"ok": True, "status": "STOPPED", "message": f"Stopped background service (PID: {bg_pid}) and released DB lock."}
         except Exception as e:
             return {"ok": False, "status": "ERROR", "message": str(e)}
 

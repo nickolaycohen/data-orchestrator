@@ -349,26 +349,20 @@ def _get_photos_libraries_status(cur_opt: Optional[sqlite3.Cursor] = None) -> di
     }
 
 
-def _ensure_organizer_library_active_in_photos() -> tuple[bool, Optional[str], Path]:
-    """Guarantee Photos.app is open on Media Organizer.photoslibrary and NEVER on All-Media.photoslibrary."""
-    org_path = _resolve_organizer_library_path()
-    exists_flag = _is_valid_photos_library(org_path)
-
-    if not exists_flag:
-        return (
-            False,
-            f"Media Organizer library not found at '{org_path}'. Click '⚡ Open / Create Media Organizer Library' in the toolbar to create 'Media Organizer' in ~/Pictures first.",
-            org_path,
-        )
-
-    org_norm = str(org_path).rstrip("/").lower()
-    src_norm = str(_media_mod.APPLE_PHOTOS_LIBRARY_PATH).rstrip("/").lower()
+def _switch_active_photos_library(
+    target_path: Path,
+    forbidden_path: Path,
+    forbidden_error: str,
+) -> tuple[bool, Optional[str], Path]:
+    """Switch Photos.app so `target_path` is open and `forbidden_path` is NOT open."""
+    target_norm = str(target_path).rstrip("/").lower()
+    forbidden_norm = str(forbidden_path).rstrip("/").lower()
     photos_running, open_libs = _detect_active_photos_app_libraries()
-    org_active = any(str(p).rstrip("/").lower() == org_norm for p in open_libs)
-    all_media_open = any(str(p).rstrip("/").lower() == src_norm for p in open_libs)
+    target_active = any(str(p).rstrip("/").lower() == target_norm for p in open_libs)
+    forbidden_open = any(str(p).rstrip("/").lower() == forbidden_norm for p in open_libs)
 
-    if org_active and not all_media_open:
-        return True, None, org_path
+    if target_active and not forbidden_open:
+        return True, None, target_path
 
     if photos_running:
         try:
@@ -382,29 +376,58 @@ def _ensure_organizer_library_active_in_photos() -> tuple[bool, Optional[str], P
             pass
 
     try:
-        subprocess.run(["open", "-a", "Photos", str(org_path)], capture_output=True, text=True, timeout=15)
+        subprocess.run(["open", "-a", "Photos", str(target_path)], capture_output=True, text=True, timeout=15)
     except Exception as e:
-        return False, f"Failed launching Photos on '{org_path}': {e}", org_path
+        return False, f"Failed launching Photos on '{target_path}': {e}", target_path
 
     for _ in range(30):
         time.sleep(0.6)
         running_now, libs_now = _detect_active_photos_app_libraries()
         if not running_now:
             continue
-        if any(str(p).rstrip("/").lower() == src_norm for p in libs_now):
-            return (
-                False,
-                "Safety Guard Blocked Write: Photos.app still has All-Media.photoslibrary open. Close Photos or switch it to Media Organizer.photoslibrary.",
-                org_path,
-            )
-        if any(str(p).rstrip("/").lower() == org_norm for p in libs_now):
+        if any(str(p).rstrip("/").lower() == forbidden_norm for p in libs_now):
+            return False, forbidden_error, target_path
+        if any(str(p).rstrip("/").lower() == target_norm for p in libs_now):
             time.sleep(0.8)
-            return True, None, org_path
+            return True, None, target_path
 
     return (
         False,
-        f"Timed out waiting for Photos.app to open '{org_path}'. If Photos is showing a prompt, confirm it and retry.",
+        f"Timed out waiting for Photos.app to open '{target_path}'. If Photos is showing a prompt, confirm it and retry.",
+        target_path,
+    )
+
+
+def _ensure_organizer_library_active_in_photos() -> tuple[bool, Optional[str], Path]:
+    """Guarantee Photos.app is open on Media Organizer.photoslibrary and NEVER on All-Media.photoslibrary."""
+    org_path = _resolve_organizer_library_path()
+    if not _is_valid_photos_library(org_path):
+        return (
+            False,
+            f"Media Organizer library not found at '{org_path}'. Click '⚡ Open / Create Media Organizer Library' in the toolbar to create 'Media Organizer' in ~/Pictures first.",
+            org_path,
+        )
+    return _switch_active_photos_library(
         org_path,
+        _media_mod.APPLE_PHOTOS_LIBRARY_PATH,
+        "Safety Guard Blocked Write: Photos.app still has All-Media.photoslibrary open. Close Photos or switch it to Media Organizer.photoslibrary.",
+    )
+
+
+def _ensure_all_media_library_active_in_photos() -> tuple[bool, Optional[str], Path]:
+    """Guarantee Photos.app is open on All-Media.photoslibrary and NEVER on Media Organizer.photoslibrary before intake."""
+    src_path = _media_mod.APPLE_PHOTOS_LIBRARY_PATH
+    if not _is_valid_photos_library(src_path):
+        return (
+            False,
+            f"All-Media.photoslibrary is offline or not mounted at '{src_path}'. Connect the external drive before running intake.",
+            src_path,
+        )
+    org_path = _resolve_organizer_library_path()
+    return _switch_active_photos_library(
+        src_path,
+        org_path,
+        "Safety Guard Blocked Intake: Photos.app still has Media Organizer.photoslibrary open. Switch Photos to All-Media.photoslibrary and retry.",
     )
 
 

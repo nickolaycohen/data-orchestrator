@@ -263,6 +263,28 @@ function setupRefresh(): void {
       btn.disabled = false;
     }
   });
+  document.getElementById('btn-clear-bg-db-lock')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget as HTMLButtonElement;
+    if (!confirm('Clear the Photos DB copy lock and terminate any stale BG sync child processes?')) {
+      return;
+    }
+    const origText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Clearing...';
+    try {
+      await fetch('/api/media/bg-service/control', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'clear_lock' })
+      });
+      await fetchExecutorMonitor();
+    } catch (err) {
+      console.error('BG Service clear_lock error:', err);
+    } finally {
+      btn.disabled = false;
+      if (origText) btn.textContent = origText;
+    }
+  });
 }
 
 async function fetchAllMetrics(): Promise<void> {
@@ -1176,8 +1198,92 @@ async function fetchExecutorMonitor(): Promise<void> {
 
       const bgLatestLogEl = document.getElementById('bg-service-latest-log');
       if (bgLatestLogEl) {
+        const logTail: string[] = Array.isArray(bg.log_tail) ? bg.log_tail : [];
         bgLatestLogEl.textContent = bg.latest_event || 'No recent events in logs/bg_copy_db_service.log';
-        bgLatestLogEl.title = bg.latest_event || '';
+        bgLatestLogEl.title = logTail.length ? logTail.join('\n') : (bg.latest_event || '');
+      }
+
+      const clearLockBtn = document.getElementById('btn-clear-bg-db-lock') as HTMLButtonElement | null;
+      if (clearLockBtn) {
+        const hasLock = Boolean(bg.lock_status && bg.lock_status !== 'available');
+        clearLockBtn.style.display = hasLock ? 'inline-flex' : 'none';
+        clearLockBtn.textContent = bg.lock_pid && !bg.lock_pid_alive ? '🔓 Clear Stale Lock' : '🔓 Clear Lock';
+      }
+
+      const locksPanelEl = document.getElementById('bg-service-locks-panel');
+      if (locksPanelEl) {
+        const children: any[] = Array.isArray(bg.child_processes) ? bg.child_processes : [];
+        const dbOpen: any[] = Array.isArray(bg.db_open_processes) ? bg.db_open_processes : [];
+        const externalDbOpen = dbOpen.filter(p => !p.is_self_api);
+        const hasLock = Boolean(bg.lock_status && bg.lock_status !== 'available');
+        const showPanel = hasLock || Boolean(bg.backup_lock_active) || children.length > 0 || externalDbOpen.length > 0;
+
+        if (!showPanel) {
+          locksPanelEl.style.display = 'none';
+          locksPanelEl.innerHTML = '';
+        } else {
+          locksPanelEl.style.display = 'flex';
+          const parts: string[] = [];
+
+          if (hasLock || bg.backup_lock_active) {
+            const lockAliveTxt = bg.lock_pid
+              ? bg.lock_pid_alive
+                ? `<span class="badge badge-xs badge-green font-mono">PID ${bg.lock_pid} ALIVE</span>`
+                : `<span class="badge badge-xs badge-red font-mono">PID ${bg.lock_pid} DEAD / STALE</span>`
+              : '';
+            const opTxt = bg.lock_operation ? ` · Op: <code>${escapeHtml(String(bg.lock_operation))}</code>` : '';
+            const bkupTxt = bg.backup_lock_active
+              ? ' <span class="badge badge-xs badge-amber font-mono">🔒 db/backup.lock ACTIVE</span>'
+              : '';
+            parts.push(
+              `<div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
+                <span class="font-mono" style="color: #fde68a; font-weight: 600;">🔐 Shared Lock:</span>
+                <code class="font-mono">${escapeHtml(String(bg.lock_status || 'available'))}</code>
+                ${lockAliveTxt}
+                ${opTxt}
+                ${bkupTxt}
+              </div>`
+            );
+          }
+
+          if (children.length > 0) {
+            const rowsHtml = children
+              .map(
+                c => `<div class="font-mono" style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; padding-left: 0.5rem;">
+                  <span class="badge badge-xs badge-purple">PID ${c.pid}</span>
+                  <span class="badge badge-xs badge-outline">${escapeHtml(String(c.stat || ''))} · CPU ${escapeHtml(String(c.cpu_pct || '0'))}% · ⏱️ ${escapeHtml(String(c.elapsed || ''))}</span>
+                  <code style="color: #e2e8f0;">${escapeHtml(String(c.command || ''))}</code>
+                </div>`
+              )
+              .join('');
+            parts.push(
+              `<div style="display: flex; flex-direction: column; gap: 0.25rem;">
+                <span class="font-mono" style="color: #c4b5fd; font-weight: 600;">⚙️ Active BG Child Process(es) (${children.length}):</span>
+                ${rowsHtml}
+              </div>`
+            );
+          }
+
+          if (externalDbOpen.length > 0) {
+            const dbRowsHtml = externalDbOpen
+              .map(
+                p => `<div class="font-mono" style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; padding-left: 0.5rem;">
+                  <span class="badge badge-xs ${p.is_lock_holder ? 'badge-amber' : 'badge-blue'}">PID ${p.pid}${p.is_lock_holder ? ' (Lock Holder)' : ''}</span>
+                  <span class="badge badge-xs badge-outline">${escapeHtml(String(p.stat || ''))} · CPU ${escapeHtml(String(p.cpu_pct || '0'))}% · ⏱️ ${escapeHtml(String(p.elapsed || ''))}</span>
+                  <code style="color: #cbd5e1;">${escapeHtml(String(p.command || ''))}</code>
+                </div>`
+              )
+              .join('');
+            parts.push(
+              `<div style="display: flex; flex-direction: column; gap: 0.25rem;">
+                <span class="font-mono" style="color: #7dd3fc; font-weight: 600;">🗄️ Processes Holding media_organizer.db Open (${externalDbOpen.length}):</span>
+                ${dbRowsHtml}
+              </div>`
+            );
+          }
+
+          locksPanelEl.innerHTML = parts.join('');
+        }
       }
     }
 

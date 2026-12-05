@@ -5,6 +5,7 @@ import math
 import json
 import time
 import errno
+import fcntl
 import shutil
 import signal
 import socket
@@ -221,6 +222,24 @@ def _finish_photos_upload_progress(ok: bool = True, message: str = "") -> None:
 
 
 @contextlib.contextmanager
+def _flock_photos_lock_file(lock_file: Optional[Path]):
+    if lock_file is None:
+        yield
+        return
+    flock_path = Path(f"{lock_file}.flock")
+    try:
+        flock_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(flock_path, "a+", encoding="utf-8") as f:
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        yield
+
+
+@contextlib.contextmanager
 def _planner_db_lock(operation: str = "Media Organizer Update", wait_timeout_sec: float = 240.0):
     """Acquire shared planner lock (`Photos.sqlite.lock` -> `status: 'planner_active'`) matching `pipeline_planner.py`,
     coordinating with `pipeline_executor.py`, `bg_copy_db_service.py`, `upload_to_google_photos.py`, and `db/backup.lock`.
@@ -259,47 +278,54 @@ def _planner_db_lock(operation: str = "Media Organizer Update", wait_timeout_sec
                     continue
 
                 if lock_file is not None:
-                    lock_data = None
-                    try:
-                        if lock_file.exists():
-                            lock_data = json.loads(lock_file.read_text(encoding="utf-8"))
-                    except Exception:
+                    lock_conflict = None
+                    with _flock_photos_lock_file(lock_file):
                         lock_data = None
+                        try:
+                            if lock_file.exists():
+                                lock_data = json.loads(lock_file.read_text(encoding="utf-8"))
+                        except Exception:
+                            lock_data = None
 
-                    if isinstance(lock_data, dict):
-                        saved_last_refresh = str(lock_data.get("latest_successful_refresh_utc") or "—")
-                        status = str(lock_data.get("status") or "available")
-                        holder_pid = lock_data.get("pid")
-                        if status in ("refreshing", "planner_active", "executor_active") and holder_pid != os.getpid():
-                            if _is_pid_alive_safe(holder_pid):
-                                if time.time() >= deadline:
-                                    raise TimeoutError(
-                                        f"Planner lock is currently held by '{status}' (PID {holder_pid}). Close or wait for the active planner/sync job and retry."
-                                    )
-                                _update_photos_upload_progress(
-                                    active=True,
-                                    phase="waiting_lock",
-                                    operation=operation,
-                                    lock_held=False,
-                                    lock_status_note=f"⏳ Waiting for {status} (PID {holder_pid})",
-                                    message=f"Waiting for shared Planner lock (currently held by {status}, PID {holder_pid})...",
-                                )
-                                time.sleep(2.0)
-                                continue
+                        if isinstance(lock_data, dict):
+                            saved_last_refresh = str(lock_data.get("latest_successful_refresh_utc") or "—")
+                            status = str(lock_data.get("status") or "available")
+                            holder_pid = lock_data.get("pid")
+                            if status in ("refreshing", "planner_active", "executor_active") and holder_pid != os.getpid():
+                                if _is_pid_alive_safe(holder_pid):
+                                    lock_conflict = (status, holder_pid)
 
-                    try:
-                        payload = {
-                            "status": "planner_active",
-                            "pid": os.getpid(),
-                            "started_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
-                            "host": socket.gethostname(),
-                            "operation": operation,
-                            "latest_successful_refresh_utc": saved_last_refresh,
-                        }
-                        lock_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-                        wrote_file_lock = True
-                    except OSError:
-                        wrote_file_lock = False
+                        if lock_conflict is None:
+                            try:
+                                payload = {
+                                    "status": "planner_active",
+                                    "pid": os.getpid(),
+                                    "started_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+                                    "host": socket.gethostname(),
+                                    "operation": operation,
+                                    "latest_successful_refresh_utc": saved_last_refresh,
+                                }
+                                lock_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+                                wrote_file_lock = True
+                            except OSError:
+                                wrote_file_lock = False
+
+                    if lock_conflict is not None:
+                        status, holder_pid = lock_conflict
+                        if time.time() >= deadline:
+                            raise TimeoutError(
+                                f"Planner lock is currently held by '{status}' (PID {holder_pid}). Close or wait for the active planner/sync job and retry."
+                            )
+                        _update_photos_upload_progress(
+                            active=True,
+                            phase="waiting_lock",
+                            operation=operation,
+                            lock_held=False,
+                            lock_status_note=f"⏳ Waiting for {status} (PID {holder_pid})",
+                            message=f"Waiting for shared Planner lock (currently held by {status}, PID {holder_pid})...",
+                        )
+                        time.sleep(2.0)
+                        continue
                 break
 
             _update_photos_upload_progress(
@@ -310,16 +336,17 @@ def _planner_db_lock(operation: str = "Media Organizer Update", wait_timeout_sec
         finally:
             if wrote_file_lock and lock_file is not None:
                 try:
-                    cur_lock = json.loads(lock_file.read_text(encoding="utf-8")) if lock_file.exists() else {}
-                    if not cur_lock or cur_lock.get("pid") == os.getpid():
-                        release_payload = {
-                            "status": "available",
-                            "pid": None,
-                            "started_at_utc": None,
-                            "host": socket.gethostname(),
-                            "latest_successful_refresh_utc": cur_lock.get("latest_successful_refresh_utc", saved_last_refresh),
-                        }
-                        lock_file.write_text(json.dumps(release_payload, indent=2), encoding="utf-8")
+                    with _flock_photos_lock_file(lock_file):
+                        cur_lock = json.loads(lock_file.read_text(encoding="utf-8")) if lock_file.exists() else {}
+                        if not cur_lock or cur_lock.get("pid") == os.getpid():
+                            release_payload = {
+                                "status": "available",
+                                "pid": None,
+                                "started_at_utc": None,
+                                "host": socket.gethostname(),
+                                "latest_successful_refresh_utc": cur_lock.get("latest_successful_refresh_utc", saved_last_refresh),
+                            }
+                            lock_file.write_text(json.dumps(release_payload, indent=2), encoding="utf-8")
                 except OSError:
                     pass
             _update_photos_upload_progress(lock_held=False, lock_status_note="")

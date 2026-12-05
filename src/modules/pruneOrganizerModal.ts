@@ -3,7 +3,7 @@ import type {
   PruneUnalbumedExecuteResponse,
   PruneUnalbumedPreviewResponse,
 } from '../types/api.ts';
-import { escapeHtml, formatBytes, formatDuration } from '../utils/formatters.ts';
+import { candidateAssetMeta, escapeHtml, formatBytes, formatDuration } from '../utils/formatters.ts';
 import { openCleanupPreviewModal } from './cleanup.ts';
 
 let pruneUnalbumedAssets: PruneUnalbumedAssetItem[] = [];
@@ -100,6 +100,31 @@ function renderPruneUnalbumedList(): void {
   }
 
   const backedGroupIds = filtered.map(a => a.source_asset_id || '').filter(Boolean);
+  filtered.forEach(a => {
+    if (!a.source_asset_id) return;
+    const sz = a.file_size_bytes || 0;
+    candidateAssetMeta.set(a.source_asset_id, {
+      asset_id: a.source_asset_id,
+      filename: a.original_filename,
+      original_filename: a.original_filename,
+      camera_model: 'Media Organizer',
+      primary_owner: '',
+      month: (a.date_created_utc || '').slice(0, 7),
+      date_created_utc: a.date_created_utc || '',
+      capture_timestamp: a.date_created_utc || '',
+      file_size_bytes: sz,
+      bytes: sz,
+      file_size_mb: sz / (1024 * 1024),
+      score_normalized: a.score_normalized || 0,
+      score_quartile: '',
+      assigned_moment: a.moment_name || '',
+      media_type: a.media_type,
+      duration_sec: a.duration || 0,
+      width: 0,
+      height: 0,
+      fps: 0,
+    });
+  });
 
   listEl.innerHTML = filtered
     .map((a, idx) => {
