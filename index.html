@@ -3211,15 +3211,22 @@
           </div>
         </div>
 
-        <!-- Subevent & Asset Search Filter -->
-        <div style="display: flex; align-items: center; gap: 0.5rem; background: rgba(15, 23, 42, 0.65); padding: 0.45rem 0.75rem; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle);">
-          <span style="font-size: 0.85rem; opacity: 0.75;">🔍</span>
-          <input type="text" id="split-subevents-search-input" class="form-control form-control-xs"
-            placeholder="Search assets by filename (e.g. IMG_8587), date, location, or section title to locate in list..."
-            style="flex: 1; min-width: 0; background: transparent; border: none; font-size: 0.76rem; box-shadow: none; outline: none; color: var(--text-primary);" />
-          <button type="button" class="btn btn-xs btn-outline" id="btn-split-subevents-clear-search"
-            style="display: none; padding: 0.1rem 0.4rem; font-size: 0.65rem;" title="Clear search">✕ Clear</button>
-          <span class="badge badge-xs badge-cyan font-mono" id="split-subevents-search-count-pill" style="display: none;"></span>
+        <!-- Subevent & Asset Search + Assignment Filter -->
+        <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+          <div style="display: flex; align-items: center; gap: 0.5rem; flex: 1; min-width: 260px; background: rgba(15, 23, 42, 0.65); padding: 0.45rem 0.75rem; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle);">
+            <span style="font-size: 0.85rem; opacity: 0.75;">🔍</span>
+            <input type="text" id="split-subevents-search-input" class="form-control form-control-xs"
+              placeholder="Search assets by filename (e.g. IMG_8587), date, location, or section title to locate in list..."
+              style="flex: 1; min-width: 0; background: transparent; border: none; font-size: 0.76rem; box-shadow: none; outline: none; color: var(--text-primary);" />
+            <button type="button" class="btn btn-xs btn-outline" id="btn-split-subevents-clear-search"
+              style="display: none; padding: 0.1rem 0.4rem; font-size: 0.65rem;" title="Clear search">✕ Clear</button>
+            <span class="badge badge-xs badge-cyan font-mono" id="split-subevents-search-count-pill" style="display: none;"></span>
+          </div>
+          <div class="cleanup-filter-group" style="padding: 0.12rem 0.25rem; flex-shrink: 0;" title="Filter sections by whether Subevents have been assigned">
+            <button type="button" class="cleanup-preview-sort-btn subevent-assigned-filter-btn active" data-sub-assign="all" id="btn-subevent-filter-all">All</button>
+            <button type="button" class="cleanup-preview-sort-btn subevent-assigned-filter-btn" data-sub-assign="unassigned" id="btn-subevent-filter-unassigned">No Subevent</button>
+            <button type="button" class="cleanup-preview-sort-btn subevent-assigned-filter-btn" data-sub-assign="assigned" id="btn-subevent-filter-assigned">Has Subevent</button>
+          </div>
         </div>
 
         <div id="split-subevents-existing-bar"

@@ -42,6 +42,7 @@ const splitSubeventsSelectedAssetIds = new Set<string>();
 let splitSubeventsNameManuallyEdited = false;
 let splitSubeventsLastAutoName = '';
 let splitSubeventsSearchQuery = '';
+let splitSubeventsAssignedFilter: 'all' | 'unassigned' | 'assigned' = 'all';
 let isSubmittingCreateSubevent = false;
 let subeventTagState!: SubeventTagState;
 
@@ -108,6 +109,16 @@ export function setupSplitSubeventsModal(initDeps: SplitSubeventsDeps): void {
     renderSplitSubeventsModalContent();
     subSearchInp?.focus();
   });
+  document.querySelectorAll<HTMLButtonElement>('.subevent-assigned-filter-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const fVal = (btn.dataset.subAssign || 'all') as 'all' | 'unassigned' | 'assigned';
+      splitSubeventsAssignedFilter = fVal;
+      document.querySelectorAll<HTMLButtonElement>('.subevent-assigned-filter-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.subAssign === fVal);
+      });
+      renderSplitSubeventsModalContent();
+    });
+  });
   const cancelBuilderHandler = () => {
     splitSubeventsActiveSectionIds.clear();
     splitSubeventsSelectedAssetIds.clear();
@@ -147,6 +158,7 @@ export async function openSplitSubeventsModal(momentName: string): Promise<void>
   splitSubeventsNameManuallyEdited = false;
   splitSubeventsLastAutoName = '';
   splitSubeventsSearchQuery = '';
+  splitSubeventsAssignedFilter = 'all';
 
   const modal = document.getElementById('modal-split-subevents');
   const titleEl = document.getElementById('split-subevents-modal-title');
@@ -175,6 +187,9 @@ export async function openSplitSubeventsModal(momentName: string): Promise<void>
   }
   document.querySelectorAll<HTMLButtonElement>('.subevent-granularity-btn').forEach(b => {
     b.classList.toggle('active', b.dataset.subGran === 'auto');
+  });
+  document.querySelectorAll<HTMLButtonElement>('.subevent-assigned-filter-btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.subAssign === 'all');
   });
 
   modal?.classList.add('open');
@@ -392,8 +407,21 @@ function renderSplitSubeventsModalContent(): void {
     );
   };
 
+  const totalSectionsCount = data.sections.length;
+  const assignedSectionsCount = data.sections.filter(s => s.assigned_subevents.length > 0).length;
+  const unassignedSectionsCount = totalSectionsCount - assignedSectionsCount;
+  const filterAllBtn = document.getElementById('btn-subevent-filter-all');
+  const filterUnassignedBtn = document.getElementById('btn-subevent-filter-unassigned');
+  const filterAssignedBtn = document.getElementById('btn-subevent-filter-assigned');
+  if (filterAllBtn) filterAllBtn.textContent = `All (${totalSectionsCount})`;
+  if (filterUnassignedBtn) filterUnassignedBtn.textContent = `No Subevent (${unassignedSectionsCount})`;
+  if (filterAssignedBtn) filterAssignedBtn.textContent = `Has Subevent (${assignedSectionsCount})`;
+
   let totalMatchingAssets = 0;
   const filteredSections = data.sections.filter(sec => {
+    const hasSub = sec.assigned_subevents.length > 0;
+    if (splitSubeventsAssignedFilter === 'unassigned' && hasSub) return false;
+    if (splitSubeventsAssignedFilter === 'assigned' && !hasSub) return false;
     if (!q) return true;
     const secMatchesMeta =
       sec.title.toLowerCase().includes(q) ||
@@ -419,7 +447,7 @@ function renderSplitSubeventsModalContent(): void {
   }
 
   if (secPillEl) {
-    if (q) {
+    if (q || splitSubeventsAssignedFilter !== 'all') {
       secPillEl.textContent = `${filteredSections.length} / ${data.sections.length} proposed section${data.sections.length === 1 ? '' : 's'}`;
     } else {
       secPillEl.textContent = `${data.sections.length} proposed section${data.sections.length === 1 ? '' : 's'}`;
@@ -469,18 +497,27 @@ function renderSplitSubeventsModalContent(): void {
   }
 
   if (filteredSections.length === 0) {
+    const emptyMsg = q
+      ? `No sections or assets matched "${escapeHtml(rawQuery)}"`
+      : splitSubeventsAssignedFilter === 'unassigned'
+        ? 'All proposed sections already have Subevents assigned'
+        : 'No sections have Subevents assigned yet';
     listEl.innerHTML = `
       <div style="text-align: center; padding: 2.5rem 1rem; color: var(--text-muted); background: rgba(15, 23, 42, 0.4); border-radius: 8px; border: 1px dashed var(--border-subtle); margin: 0.5rem 0;">
         <div style="font-size: 1.8rem; margin-bottom: 0.4rem;">🔍</div>
-        <div style="font-weight: 600; font-size: 0.88rem; color: var(--text-primary); margin-bottom: 0.25rem;">No sections or assets matched "${escapeHtml(rawQuery)}"</div>
-        <div style="font-size: 0.74rem; margin-bottom: 0.85rem;">Try searching by filename (e.g. <code>IMG_8587</code>), date, location (e.g. <code>Trenton</code>), or section number.</div>
-        <button type="button" class="btn btn-xs btn-outline" id="btn-split-subevents-reset-empty-search">✕ Clear Search</button>
+        <div style="font-weight: 600; font-size: 0.88rem; color: var(--text-primary); margin-bottom: 0.25rem;">${emptyMsg}</div>
+        <div style="font-size: 0.74rem; margin-bottom: 0.85rem;">Try clearing your search or switching the Subevent assignment filter.</div>
+        <button type="button" class="btn btn-xs btn-outline" id="btn-split-subevents-reset-empty-search">✕ Reset Filters</button>
       </div>
     `;
     document.getElementById('btn-split-subevents-reset-empty-search')?.addEventListener('click', () => {
       const subSearchInp = document.getElementById('split-subevents-search-input') as HTMLInputElement | null;
       if (subSearchInp) subSearchInp.value = '';
       splitSubeventsSearchQuery = '';
+      splitSubeventsAssignedFilter = 'all';
+      document.querySelectorAll<HTMLButtonElement>('.subevent-assigned-filter-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.subAssign === 'all');
+      });
       renderSplitSubeventsModalContent();
       subSearchInp?.focus();
     });
