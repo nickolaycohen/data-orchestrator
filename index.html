@@ -321,6 +321,24 @@
                 <div class="stat-phase-list" id="stat-media-triage-phases"></div>
               </div>
             </div>
+            <!-- Library & Pipeline Timeline Control (Featured Assets on top + Total Assets below on shared time axis) -->
+            <div id="media-stats-timeline-panel" style="margin-top: 0.75rem; padding: 0.75rem 0.9rem; border-radius: var(--radius-sm); background: rgba(15, 23, 42, 0.55); border: 1px solid var(--border-subtle);">
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.55rem;">
+                <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+                  <strong style="font-size: 0.76rem; color: var(--text-primary);">📈 Library Timeline — Featured &amp; Total Assets</strong>
+                  <span class="badge badge-xs badge-purple font-mono" id="media-timeline-total-pill">Total: —</span>
+                  <span class="badge badge-xs badge-green font-mono" id="media-timeline-featured-pill">Featured: —</span>
+                  <span class="font-mono text-muted" style="font-size: 0.68rem;" id="media-timeline-hover-readout">Hover a bar to inspect period</span>
+                </div>
+                <div class="cleanup-filter-group" style="padding: 0.12rem 0.25rem;">
+                  <button type="button" class="cleanup-preview-sort-btn media-timeline-gran-btn active" data-tl-gran="month">🗓️ Monthly</button>
+                  <button type="button" class="cleanup-preview-sort-btn media-timeline-gran-btn" data-tl-gran="year">📅 Yearly</button>
+                </div>
+              </div>
+              <div id="media-stats-timeline-chart" style="width: 100%; overflow-x: auto;">
+                <div class="text-muted font-mono" style="font-size: 0.72rem; padding: 0.8rem 0;">Loading timeline...</div>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -945,6 +963,11 @@
                   <button type="button" class="cleanup-preview-sort-btn top-rated-filter-btn" data-tr-filter="subevent">🌿 Subevent</button>
                   <button type="button" class="cleanup-preview-sort-btn top-rated-filter-btn" data-tr-filter="umbrella_only">☂️ Umbrella Only</button>
                   <button type="button" class="cleanup-preview-sort-btn top-rated-filter-btn" data-tr-filter="unassigned">⚠️ Unassigned</button>
+                </div>
+                <div class="cleanup-filter-group" style="padding: 0.14rem 0.28rem;" title="Filter by publishing pipeline version">
+                  <button type="button" class="cleanup-preview-sort-btn top-rated-pipeline-btn active" data-tr-pipeline="all">All Pipelines</button>
+                  <button type="button" class="cleanup-preview-sort-btn top-rated-pipeline-btn" data-tr-pipeline="v3">🗄️ v3</button>
+                  <button type="button" class="cleanup-preview-sort-btn top-rated-pipeline-btn" data-tr-pipeline="non_v3">⏳ Non-v3</button>
                 </div>
                 <select id="top-rated-limit-select" class="form-control"
                   style="width: auto; min-width: 110px; margin-top: 0; padding: 0.25rem 0.45rem; font-size: 0.72rem;">
@@ -3325,6 +3348,11 @@
               <option value="30">⏳ Min Age: 30 days</option>
               <option value="0">⚡ Min Age: 0 days (All)</option>
             </select>
+            <label style="display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.72rem; color: #bfdbfe; cursor: pointer;"
+              title="Keep unalbumed assets where Apple Photos recognized People or marked them as Featured AI (harvested to media_organizer.db)">
+              <input type="checkbox" id="prune-keep-ai-cb" checked />
+              <span>🛡️ Keep People &amp; Featured</span>
+            </label>
             <span class="badge badge-xs badge-purple font-mono" id="prune-unalbumed-selected-pill">0 selected · 0 B</span>
           </div>
           <input type="search" id="prune-unalbumed-search" class="form-control"

@@ -675,14 +675,15 @@ def remove_split_umbrella_album(req: RemoveUmbrellaAlbumRequest):
                     "unsplit_assets": unsplit_cnt,
                 }
 
-            ok_active, err_active, _org_path = m._ensure_organizer_library_active_in_photos()
-            if not ok_active:
-                return {"ok": False, "error": err_active or "Media Organizer library unavailable"}
-
+            from backend.routers.media_modules.photos_library import DB_FIRST_ORGANIZER_MODE
             deleted_photos = False
-            for folder_nm in ("Moments", "ToBeCurated"):
-                if m._delete_organizer_album_in_photos(folder_nm, parent_m):
-                    deleted_photos = True
+            if not DB_FIRST_ORGANIZER_MODE:
+                ok_active, err_active, _org_path = m._ensure_organizer_library_active_in_photos()
+                if not ok_active:
+                    return {"ok": False, "error": err_active or "Media Organizer library unavailable"}
+                for folder_nm in ("Moments", "ToBeCurated"):
+                    if m._delete_organizer_album_in_photos(folder_nm, parent_m):
+                        deleted_photos = True
 
             # Remove the organizer album records for Moments/ToBeCurated/<parent_m> while keeping curated_moments Umbrella tree intact
             alb_pks = [

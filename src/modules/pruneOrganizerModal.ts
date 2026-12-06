@@ -10,6 +10,7 @@ let pruneUnalbumedAssets: PruneUnalbumedAssetItem[] = [];
 const pruneUnalbumedSelectedUuids = new Set<string>();
 let pruneUnalbumedSearchQuery = '';
 let pruneMinAgeDays = 14;
+let pruneKeepAiProtected = true;
 let isExecutingPruneUnalbumed = false;
 let onRefreshGroupingsCb: (() => void) | null = null;
 
@@ -17,7 +18,8 @@ function applyEligibleSelectionByMinAge(): void {
   pruneUnalbumedSelectedUuids.clear();
   pruneUnalbumedAssets.forEach(a => {
     const ageDays = a.days_in_organizer ?? 0;
-    if (a.backed_in_all_media && ageDays >= pruneMinAgeDays) {
+    const aiProtected = pruneKeepAiProtected && (Boolean(a.is_people_recognized) || Boolean(a.is_featured_in_organizer));
+    if (a.backed_in_all_media && ageDays >= pruneMinAgeDays && !aiProtected) {
       pruneUnalbumedSelectedUuids.add(a.organizer_uuid);
     }
   });
@@ -44,6 +46,11 @@ export function setupPruneOrganizerModal(onRefreshGroupings?: () => void): void 
   });
   document.getElementById('prune-min-age-select')?.addEventListener('change', e => {
     pruneMinAgeDays = Number((e.target as HTMLSelectElement)?.value ?? '14');
+    applyEligibleSelectionByMinAge();
+    renderPruneUnalbumedList();
+  });
+  document.getElementById('prune-keep-ai-cb')?.addEventListener('change', e => {
+    pruneKeepAiProtected = Boolean((e.target as HTMLInputElement)?.checked);
     applyEligibleSelectionByMinAge();
     renderPruneUnalbumedList();
   });
@@ -151,6 +158,12 @@ function renderPruneUnalbumedList(): void {
       const recentBadge = isTooRecent
         ? `<span class="badge badge-xs badge-amber font-mono" title="Added ${escapeHtml(a.added_to_organizer_utc || '')} (${ageDays}d ago) — held back until ${pruneMinAgeDays}d so Apple Photos can index People / Featured">⏳ Recent (&lt;${pruneMinAgeDays}d)</span>`
         : '';
+      const peopleBadge = a.is_people_recognized
+        ? `<span class="badge badge-xs badge-cyan font-mono" title="Recognized by Apple Photos People AI &amp; harvested to media_organizer.db">👥 ${escapeHtml(a.recognized_people || 'People')}</span>`
+        : '';
+      const featuredBadge = a.is_featured_in_organizer
+        ? '<span class="badge badge-xs badge-purple font-mono" title="Key asset in Apple Photos Memory / Featured AI">🌟 Featured AI</span>'
+        : '';
       const dateStr = a.date_created_utc ? a.date_created_utc.slice(0, 10) : '';
       return `
         <div class="publish-asset-row${checked ? ' is-selected' : ' is-unselected-grey'}">
@@ -166,6 +179,8 @@ function renderPruneUnalbumedList(): void {
               <div style="display: flex; align-items: center; gap: 0.35rem; margin-top: 0.15rem; flex-wrap: wrap;">
                 ${backedBadge}
                 ${recentBadge}
+                ${peopleBadge}
+                ${featuredBadge}
                 ${typeBadge}
                 ${momentBadge}
                 <span class="font-mono text-amber" style="font-size: 0.69rem;">${formatBytes(a.file_size_bytes)}</span>
@@ -257,6 +272,8 @@ export async function openPruneUnalbumedModal(): Promise<void> {
         <span class="badge badge-xs badge-purple font-mono">❤️ ${s.favorites_protected} Favorites Protected</span>
         <span class="badge badge-xs badge-blue font-mono">👥 People Selection: ${s.people_selection_count}</span>
         <span class="badge badge-xs badge-blue font-mono">🏛️ Historical Featured Photos: ${s.historical_featured_count}</span>
+        ${(s.people_recognized_count || 0) > 0 ? `<span class="badge badge-xs badge-cyan font-mono">🧠 ${s.people_recognized_count} People AI Recognized (Saved to DB)</span>` : ''}
+        ${(s.featured_ai_count || 0) > 0 ? `<span class="badge badge-xs badge-purple font-mono">🌟 ${s.featured_ai_count} Featured AI</span>` : ''}
         ${recentHeldCnt > 0 ? `<span class="badge badge-xs badge-amber font-mono">⏳ ${recentHeldCnt} Recent (&lt;${pruneMinAgeDays}d) Held Back</span>` : ''}
         ${s.local_only_count > 0 ? `<span class="badge badge-xs badge-amber font-mono">⚠️ ${s.local_only_count} Local-Only (Unchecked)</span>` : ''}
       `;

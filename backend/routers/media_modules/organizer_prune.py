@@ -106,6 +106,47 @@ def _query_organizer_unalbumed_non_favorites(org_path: Path) -> dict:
             (PRUNE_QUEUE_ALBUM_NAME,),
         ).fetchall()
 
+        people_by_uuid: dict[str, list[str]] = {}
+        try:
+            ppl_map: dict[str, set[str]] = {}
+            for zu, pname in c_org.execute(
+                """
+                SELECT DISTINCT
+                    z.ZUUID,
+                    COALESCE(NULLIF(TRIM(p.ZDISPLAYNAME), ''), TRIM(p.ZFULLNAME))
+                FROM ZDETECTEDFACE df
+                JOIN ZPERSON p ON p.Z_PK = df.ZPERSONFORFACE
+                JOIN ZASSET z ON z.Z_PK = df.ZASSETFORFACE
+                WHERE COALESCE(z.ZTRASHEDSTATE, 0) = 0
+                  AND COALESCE(df.ZHIDDEN, 0) = 0
+                  AND z.ZUUID IS NOT NULL
+                  AND COALESCE(NULLIF(TRIM(p.ZDISPLAYNAME), ''), TRIM(p.ZFULLNAME), '') != ''
+                """
+            ).fetchall():
+                cu = str(zu or "").strip().split("/")[0]
+                pn = str(pname or "").strip()
+                if cu and pn:
+                    ppl_map.setdefault(cu, set()).add(pn)
+            people_by_uuid = {k: sorted(v) for k, v in ppl_map.items()}
+        except sqlite3.OperationalError:
+            people_by_uuid = {}
+
+        memory_key_uuids: set[str] = set()
+        try:
+            for (zu,) in c_org.execute(
+                """
+                SELECT DISTINCT z.ZUUID
+                FROM ZMEMORY mem
+                JOIN ZASSET z ON z.Z_PK = mem.ZKEYASSET
+                WHERE COALESCE(z.ZTRASHEDSTATE, 0) = 0 AND z.ZUUID IS NOT NULL
+                """
+            ).fetchall():
+                cu = str(zu or "").strip().split("/")[0]
+                if cu:
+                    memory_key_uuids.add(cu)
+        except sqlite3.OperationalError:
+            memory_key_uuids = set()
+
         return {
             "ok": True,
             "summary": {
@@ -116,6 +157,8 @@ def _query_organizer_unalbumed_non_favorites(org_path: Path) -> dict:
                 "historical_featured_count": hist_feat_cnt,
             },
             "rows": rows,
+            "people_by_uuid": people_by_uuid,
+            "memory_key_uuids": memory_key_uuids,
         }
     finally:
         c_org.close()
@@ -224,10 +267,31 @@ def preview_prune_unalbumed_organizer():
                                 "imported_at_utc": str(map_imp_at or "")[:19],
                             }
 
+        people_by_uuid = scan.get("people_by_uuid") or {}
+        memory_key_uuids = scan.get("memory_key_uuids") or set()
+
+        # Best-effort persist recognized People & Featured flags into media_organizer.db before pruning
+        harvested_summary = {"people_assets": 0, "featured_assets": 0}
+        try:
+            import sys
+            pipe_root = m.REPOS.get("media")
+            if pipe_root and str(pipe_root) not in sys.path:
+                sys.path.insert(0, str(pipe_root))
+            from scripts.harvest_organizer_ai import harvest_from_organizer_sqlite
+            org_db_p = org_path / "database" / "Photos.sqlite"
+            if org_db_p.exists():
+                with contextlib.closing(m._open_rw_media_db(10.0)) as rw_conn:
+                    harvested_summary = harvest_from_organizer_sqlite(rw_conn.cursor(), str(org_db_p))
+                    m._commit_with_retry(rw_conn)
+        except Exception:
+            pass
+
         assets_out: list[dict] = []
         prunable_bytes = 0
         backed_count = 0
         local_only_count = 0
+        people_recognized_count = 0
+        featured_ai_count = 0
         for ou, fn, dt_s, fbytes, zkind, dur, _zdir, zfn, added_dt_s, age_days in rows:
             clean_ou = str(ou or "").strip().split("/")[0]
             if not clean_ou:
@@ -251,6 +315,13 @@ def preview_prune_unalbumed_organizer():
                     computed_age = max(0, int(float(age_days or 0.0)))
             else:
                 computed_age = max(0, int(float(age_days or 0.0)))
+            ppl_list = people_by_uuid.get(clean_ou) or []
+            is_ppl = len(ppl_list) > 0
+            is_feat = clean_ou in memory_key_uuids
+            if is_ppl:
+                people_recognized_count += 1
+            if is_feat:
+                featured_ai_count += 1
             assets_out.append(
                 {
                     "organizer_uuid": clean_ou,
@@ -265,6 +336,9 @@ def preview_prune_unalbumed_organizer():
                     "backed_in_all_media": backed,
                     "moment_name": m_info.get("moment_name") or "",
                     "score_normalized": float(m_info.get("score_normalized") or 0.0),
+                    "recognized_people": ", ".join(ppl_list),
+                    "is_people_recognized": is_ppl,
+                    "is_featured_in_organizer": is_feat,
                 }
             )
 
@@ -273,6 +347,10 @@ def preview_prune_unalbumed_organizer():
         summary["prunable_bytes"] = prunable_bytes
         summary["backed_count"] = backed_count
         summary["local_only_count"] = local_only_count
+        summary["people_recognized_count"] = people_recognized_count
+        summary["featured_ai_count"] = featured_ai_count
+        summary["harvested_people_total"] = int(harvested_summary.get("people_assets") or 0)
+        summary["harvested_featured_total"] = int(harvested_summary.get("featured_assets") or 0)
 
         return {
             "ok": True,

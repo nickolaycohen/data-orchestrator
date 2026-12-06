@@ -933,6 +933,9 @@ export interface PruneUnalbumedAssetItem {
   backed_in_all_media: boolean;
   moment_name: string;
   score_normalized: number;
+  recognized_people?: string;
+  is_people_recognized?: boolean;
+  is_featured_in_organizer?: boolean;
 }
 
 export interface PruneUnalbumedPreviewResponse {
@@ -949,6 +952,10 @@ export interface PruneUnalbumedPreviewResponse {
     prunable_bytes: number;
     backed_count: number;
     local_only_count: number;
+    people_recognized_count?: number;
+    featured_ai_count?: number;
+    harvested_people_total?: number;
+    harvested_featured_total?: number;
   };
   assets?: PruneUnalbumedAssetItem[];
 }
@@ -1031,6 +1038,8 @@ export interface UnifiedGroupingItem {
     avg_score: number;
   }>;
   manually_curated?: boolean;
+  pipeline_version?: 'v1' | 'v2' | 'v3' | null;
+  pipeline_label?: string | null;
   curation_matches_log?: boolean;
   curation_mismatch_count?: number;
   can_publish_str: string;
@@ -1255,6 +1264,8 @@ export interface TopRatedAssetStatusItem {
   curated_album?: string | null;
   organizer_moment_name?: string | null;
   organizer_asset_uuid?: string | null;
+  pipeline_version?: 'v1' | 'v2' | 'v3' | null;
+  pipeline_label?: string | null;
 }
 
 export interface TopRatedAssetsResponse {

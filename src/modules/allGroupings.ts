@@ -143,13 +143,48 @@ export function setupAllGroupingsListeners(initDeps: AllGroupingsDeps): void {
   });
 
   setupPruneOrganizerModal(() => void fetchAllUnifiedGroupings(true));
-  setupTopRatedAssetsPane();
+  setupTopRatedAssetsPane(deps.openResolveDisjointModal, focusUnifiedGroupingByName);
 
   const searchInp = document.getElementById('all-groupings-search') as HTMLInputElement | null;
   searchInp?.addEventListener('input', () => {
     allGroupingsSearchQuery = (searchInp.value || '').trim().toLowerCase();
     renderAllUnifiedGroupings();
   });
+}
+
+export function focusUnifiedGroupingByName(momentName: string): void {
+  const cleanName = (momentName || '').trim();
+  if (!cleanName) return;
+
+  allGroupingsStatusFilter = 'all';
+  allGroupingsBatchFilter = 'all';
+  allGroupingsSearchQuery = cleanName.toLowerCase();
+
+  const searchInp = document.getElementById('all-groupings-search') as HTMLInputElement | null;
+  if (searchInp) searchInp.value = cleanName;
+  const batchSel = document.getElementById('all-groupings-batch-filter') as HTMLSelectElement | null;
+  if (batchSel) batchSel.value = 'all';
+
+  renderAllUnifiedGroupings();
+
+  const targetId = `moment::${cleanName}`;
+  const cards = Array.from(document.querySelectorAll<HTMLElement>('.unified-grouping-card'));
+  const targetCard =
+    cards.find(el => (el.dataset.groupingId || '').toLowerCase() === targetId.toLowerCase()) ||
+    cards[0] ||
+    document.getElementById('all-groupings-list');
+
+  if (targetCard) {
+    targetCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const prevShadow = targetCard.style.boxShadow;
+    const prevBorder = targetCard.style.borderColor;
+    targetCard.style.borderColor = '#06b6d4';
+    targetCard.style.boxShadow = '0 0 0 2px rgba(6, 182, 212, 0.75), 0 0 20px rgba(6, 182, 212, 0.3)';
+    window.setTimeout(() => {
+      targetCard.style.borderColor = prevBorder;
+      targetCard.style.boxShadow = prevShadow;
+    }, 2400);
+  }
 }
 
 function batchStatusBadgeClass(code: string): string {
@@ -875,6 +910,7 @@ export function renderAllUnifiedGroupings(): void {
     { key: 'M400', label: `✅ M400 Curated (${bySt['M400'] || 0})` },
     { key: 'M450', label: `🚀 M450 Part-Pub (${bySt['M450'] || 0})` },
     { key: 'M500', label: `🏁 M500 Complete (${bySt['M500'] || 0})` },
+    { key: 'M500_v1', label: `⚠️ M500 v1 All-Media (${bySt['M500_v1'] || 0})` },
     { key: 'Subevents', label: `🌿 Subevents (${bySt['Subevents'] || 0})` },
     { key: 'Duplicates', label: `♻️ Duplicates (${bySt['Duplicates'] || 0})` },
     { key: 'Disjoint', label: `🔀 Disjoint <2 (${bySt['Disjoint'] || 0})` }
@@ -906,6 +942,8 @@ export function renderAllUnifiedGroupings(): void {
       } else if (allGroupingsStatusFilter === 'ReadyToPublish') {
         const pend = g.pending_publish_count ?? 0;
         if (!g.curation_matches_log || !['M300', 'M400', 'M450'].includes(g.moment_status) || pend <= 0) return false;
+      } else if (allGroupingsStatusFilter === 'M500_v1') {
+        if (g.moment_status !== 'M500' || g.pipeline_version !== 'v1') return false;
       } else if (g.moment_status !== allGroupingsStatusFilter) {
         return false;
       }
@@ -1168,6 +1206,14 @@ export function renderAllUnifiedGroupings(): void {
               ? `<span class="badge badge-xs badge-outline font-mono" style="border-color: rgba(148, 163, 184, 0.45); color: #cbd5e1;" title="0 of ${g.curated_count} curated keeper(s) published so far — ready to publish">📤 Published: 0 / ${g.curated_count}</span>`
               : ''
           : '';
+      const pipelineBadgeHtml =
+        g.kind === 'moment' && g.pipeline_version
+          ? g.pipeline_version === 'v1'
+            ? `<span class="badge badge-xs badge-amber font-mono" title="Published with legacy v1 (All-Media) pipeline — re-curate &amp; republish with the new pipeline">⚠️ v1 · All-Media${isCompletedM500Row ? ' (Re-curate)' : ''}</span>`
+            : g.pipeline_version === 'v2'
+              ? `<span class="badge badge-xs badge-blue font-mono" title="Curated/Published via v2 (Media Organizer Photos Library)">📦 v2 · Media Organizer Lib</span>`
+              : `<span class="badge badge-xs badge-green font-mono" title="Curated/Published via v3 (Media Organizer DB-first)">🗄️ v3 · Media Organizer DB</span>`
+          : '';
       const mismatchPillHtml =
         !isCuratedRow && !isCompletedM500Row && mismatchCurCnt > 0
           ? `<span class="badge badge-xs badge-amber font-mono" title="${escapeHtml(
@@ -1362,6 +1408,7 @@ export function renderAllUnifiedGroupings(): void {
                 <div style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap;">
                   <strong style="font-size: 0.85rem; color: var(--text-primary);">${escapeHtml(g.name)}</strong>
                   <span class="badge badge-xs ${stCls} font-mono">${escapeHtml(g.moment_status)}</span>
+                  ${pipelineBadgeHtml}
                   ${matchedAssetPillHtml}
                   ${expCurPillHtml}
                   ${subeventLineagePillHtml}

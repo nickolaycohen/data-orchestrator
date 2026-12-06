@@ -354,7 +354,9 @@ def _move_published_moment_to_published_folder(
             m_name,
             clean_pub_ids,
             allow_existing=True,
+            replace_existing=True,
             delete_organizer_albums=del_scoped,
+            sync_to_photos=True,
         )
         if not sync_pub.get("ok"):
             photos_warning = sync_pub.get("error")
@@ -403,6 +405,8 @@ def _move_published_moment_to_published_folder(
                 m_name,
                 clean_rem_ids,
                 allow_existing=True,
+                replace_existing=True,
+                sync_to_photos=True,
             )
             if not rem_sync.get("ok"):
                 m._upsert_organizer_album_in_db(cur, "Curated", m_name, clean_rem_ids)

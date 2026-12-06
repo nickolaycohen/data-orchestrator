@@ -6,12 +6,32 @@ let topRatedExpanded = false;
 let topRatedLoaded = false;
 let isFetchingTopRated = false;
 let topRatedFilter: 'all' | 'assigned' | 'subevent' | 'umbrella_only' | 'unassigned' = 'all';
+let topRatedPipelineFilter: 'all' | 'v3' | 'non_v3' = 'all';
 let topRatedLimit = 100;
 let topRatedSearchQuery = '';
 let topRatedSearchTimer: number | null = null;
 let lastTopRatedData: TopRatedAssetsResponse | null = null;
 
-export function setupTopRatedAssetsPane(): void {
+let topRatedOpenResolveDisjointModal:
+  | ((
+      momentName: string,
+      suggestedTarget?: string,
+      options?: { assetIds?: string[]; isUnassignedCluster?: boolean; isHistoricalMoment?: boolean; isCurateM200?: boolean }
+    ) => Promise<void>)
+  | null = null;
+
+let topRatedFocusGroupingByName: ((momentName: string) => void) | null = null;
+
+export function setupTopRatedAssetsPane(
+  openResolveDisjointModal?: (
+    momentName: string,
+    suggestedTarget?: string,
+    options?: { assetIds?: string[]; isUnassignedCluster?: boolean; isHistoricalMoment?: boolean; isCurateM200?: boolean }
+  ) => Promise<void>,
+  focusUnifiedGroupingByName?: (momentName: string) => void
+): void {
+  topRatedOpenResolveDisjointModal = openResolveDisjointModal || null;
+  topRatedFocusGroupingByName = focusUnifiedGroupingByName || null;
   const toggleBtn = document.getElementById('btn-toggle-top-rated-pane') as HTMLButtonElement | null;
   const refreshBtn = document.getElementById('btn-refresh-top-rated') as HTMLButtonElement | null;
   const limitSel = document.getElementById('top-rated-limit-select') as HTMLSelectElement | null;
@@ -40,6 +60,17 @@ export function setupTopRatedAssetsPane(): void {
     });
   });
 
+  document.querySelectorAll<HTMLButtonElement>('.top-rated-pipeline-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const p = (btn.dataset.trPipeline || 'all') as typeof topRatedPipelineFilter;
+      topRatedPipelineFilter = p;
+      document.querySelectorAll<HTMLButtonElement>('.top-rated-pipeline-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.trPipeline === p);
+      });
+      void fetchTopRatedAssets(false);
+    });
+  });
+
   limitSel?.addEventListener('change', () => {
     topRatedLimit = Number(limitSel.value || '100') || 100;
     void fetchTopRatedAssets(false);
@@ -63,15 +94,28 @@ function syncTopRatedPaneVisibility(): void {
   if (refreshBtn) refreshBtn.style.display = topRatedExpanded ? 'inline-flex' : 'none';
 }
 
+let topRatedAbortCtrl: AbortController | null = null;
+
 export async function fetchTopRatedAssets(refresh = false): Promise<void> {
-  if (isFetchingTopRated) return;
+  topRatedAbortCtrl?.abort();
+  const ctrl = new AbortController();
+  topRatedAbortCtrl = ctrl;
+
   const listEl = document.getElementById('top-rated-assets-list');
   const totalBadge = document.getElementById('top-rated-badge-total');
+  const visPill = document.getElementById('top-rated-visible-pill');
   isFetchingTopRated = true;
-  if (listEl && !lastTopRatedData) {
-    listEl.innerHTML =
-      '<div class="text-center text-muted font-mono" style="padding: 1.5rem; font-size: 0.76rem;">Querying ranked assets &amp; organizer assignments...</div>';
+  if (listEl) {
+    if (!lastTopRatedData) {
+      listEl.innerHTML =
+        '<div class="text-center text-muted font-mono" style="padding: 1.5rem; font-size: 0.76rem;">Querying ranked assets &amp; organizer assignments...</div>';
+    } else {
+      listEl.style.transition = 'opacity 120ms ease';
+      listEl.style.opacity = '0.42';
+      listEl.style.pointerEvents = 'none';
+    }
   }
+  if (visPill) visPill.textContent = '⏳ Querying...';
   if (totalBadge && refresh) totalBadge.textContent = 'Refreshing...';
 
   try {
@@ -79,11 +123,15 @@ export async function fetchTopRatedAssets(refresh = false): Promise<void> {
       limit: String(topRatedLimit),
       offset: '0',
       filter_status: topRatedFilter,
+      pipeline_filter: topRatedPipelineFilter,
       search: topRatedSearchQuery,
       refresh: refresh ? 'true' : 'false',
     });
-    const res = await fetch(`/api/media/planner/top-rated-assets?${qs.toString()}`);
+    const res = await fetch(`/api/media/planner/top-rated-assets?${qs.toString()}`, {
+      signal: ctrl.signal,
+    });
     const data: TopRatedAssetsResponse = await res.json();
+    if (ctrl.signal.aborted) return;
     if (!res.ok || !data.ok) {
       if (listEl) {
         listEl.innerHTML = `<div class="text-center text-red font-mono" style="padding: 1.25rem;">❌ ${escapeHtml(data.error || `HTTP ${res.status}`)}</div>`;
@@ -94,11 +142,18 @@ export async function fetchTopRatedAssets(refresh = false): Promise<void> {
     topRatedLoaded = true;
     renderTopRatedAssets(data);
   } catch (err: any) {
+    if (err?.name === 'AbortError' || ctrl.signal.aborted) return;
     if (listEl) {
       listEl.innerHTML = `<div class="text-center text-red font-mono" style="padding: 1.25rem;">❌ Network error: ${escapeHtml(err?.message || 'Unknown error')}</div>`;
     }
   } finally {
-    isFetchingTopRated = false;
+    if (topRatedAbortCtrl === ctrl) {
+      isFetchingTopRated = false;
+      if (listEl) {
+        listEl.style.opacity = '';
+        listEl.style.pointerEvents = '';
+      }
+    }
   }
 }
 
@@ -173,14 +228,14 @@ function renderTopRatedAssets(data: TopRatedAssetsResponse): void {
       const hasEvent = Boolean(eventName);
 
       const umbPill = hasUmb
-        ? `<span class="badge badge-xs badge-cyan font-mono" title="Umbrella Event">☂️ ${escapeHtml(a.umbrella_event || '')}</span>`
+        ? `<button type="button" class="badge badge-xs badge-cyan font-mono btn-focus-moment-pill" data-moment-name="${escapeHtml(a.umbrella_event || '')}" title="Filter Unified Groupings Explorer to Umbrella Event '${escapeHtml(a.umbrella_event || '')}'" style="cursor: pointer; border: none;">☂️ ${escapeHtml(a.umbrella_event || '')}</button>`
         : '';
       const subPill = hasSub
-        ? `<span class="badge badge-xs badge-purple font-mono" title="Subevent">🌿 ${escapeHtml(a.subevent || '')}</span>`
+        ? `<button type="button" class="badge badge-xs badge-purple font-mono btn-focus-moment-pill" data-moment-name="${escapeHtml(a.subevent || '')}" title="Filter Unified Groupings Explorer to Subevent '${escapeHtml(a.subevent || '')}'" style="cursor: pointer; border: none;">🌿 ${escapeHtml(a.subevent || '')}</button>`
         : '';
       const evPill =
         hasEvent && a.moment_name !== a.subevent
-          ? `<span class="badge badge-xs badge-blue font-mono" title="Assigned Event / Moment">🏷️ ${escapeHtml(eventName)}</span>`
+          ? `<button type="button" class="badge badge-xs badge-blue font-mono btn-focus-moment-pill" data-moment-name="${escapeHtml(eventName)}" title="Filter Unified Groupings Explorer to Event / Moment '${escapeHtml(eventName)}'" style="cursor: pointer; border: none;">🏷️ ${escapeHtml(eventName)}</button>`
           : '';
       const statusPill = a.organizer_moment_status
         ? `<span class="badge badge-xs ${
@@ -195,9 +250,24 @@ function renderTopRatedAssets(data: TopRatedAssetsResponse): void {
         !hasEvent && !hasSub && !hasUmb
           ? '<span class="badge badge-xs badge-red font-mono">⚠️ Unassigned</span>'
           : '';
+      const tagMomentBtn =
+        !hasEvent && !hasSub && !hasUmb && topRatedOpenResolveDisjointModal
+          ? `<button type="button" class="btn btn-xs btn-cyan btn-tag-unassigned-top-rated" data-asset-id="${escapeHtml(a.asset_id)}" data-filename="${escapeHtml(a.original_filename)}" data-date="${escapeHtml((a.date_created_utc || '').slice(0, 10))}" title="Open Moment Tagging dialog for this asset and nearby unassigned assets" style="padding: 0.1rem 0.45rem; font-size: 0.67rem;">🏷️ Tag Moment</button>`
+          : '';
       const orgFolders = a.media_organizer_folders
         ? `<span class="font-mono text-muted" style="font-size: 0.67rem;" title="${escapeHtml(a.media_organizer_folders)}">⚡ ${escapeHtml(a.media_organizer_folders)}</span>`
         : '';
+      const pipelinePill = a.pipeline_version
+        ? a.pipeline_version === 'v1'
+          ? `<span class="badge badge-xs badge-amber font-mono" title="Legacy v1 (All-Media Library) pipeline — needs re-curation &amp; republishing">⚠️ v1 · All-Media</span>`
+          : a.pipeline_version === 'v2'
+            ? `<span class="badge badge-xs badge-blue font-mono" title="v2 (Media Organizer Photos Library) pipeline">📦 v2 · Media Organizer Lib</span>`
+            : `<span class="badge badge-xs badge-green font-mono" title="v3 (Media Organizer DB-first) pipeline">🗄️ v3 · Media Organizer DB</span>`
+        : '';
+      const thirdLineHtml =
+        pipelinePill || orgFolders
+          ? `<div style="margin-top: 0.12rem; display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">${pipelinePill}${orgFolders}</div>`
+          : '';
 
       return `
         <div class="publish-asset-row${hasEvent || hasSub || hasUmb ? ' is-selected' : ' is-unselected-grey'}">
@@ -218,8 +288,9 @@ function renderTopRatedAssets(data: TopRatedAssetsResponse): void {
                 ${subPill}
                 ${evPill}
                 ${unassignedPill}
+                ${tagMomentBtn}
               </div>
-              ${orgFolders ? `<div style="margin-top: 0.12rem;">${orgFolders}</div>` : ''}
+              ${thirdLineHtml}
             </div>
           </div>
         </div>
@@ -236,6 +307,46 @@ function renderTopRatedAssets(data: TopRatedAssetsResponse): void {
           groupLabel: 'Top Rated Assets',
           hideMarkRemoved: true,
         });
+      }
+    });
+  });
+
+  listEl.querySelectorAll<HTMLButtonElement>('.btn-focus-moment-pill').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const mName = btn.dataset.momentName || '';
+      if (mName && topRatedFocusGroupingByName) {
+        topRatedFocusGroupingByName(mName);
+      }
+    });
+  });
+
+  listEl.querySelectorAll<HTMLButtonElement>('.btn-tag-unassigned-top-rated').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const aid = btn.dataset.assetId || '';
+      const fn = btn.dataset.filename || '';
+      const dt = btn.dataset.date || 'Event';
+      if (!aid || !topRatedOpenResolveDisjointModal) return;
+      const origText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '🏷️ Finding nearby...';
+      try {
+        const qs = new URLSearchParams({ asset_id: aid, hours: '24' });
+        const res = await fetch(`/api/media/planner/unassigned-nearby?${qs.toString()}`);
+        const d = await res.json();
+        const assetIds: string[] = Array.isArray(d?.asset_ids) && d.asset_ids.length ? d.asset_ids : [aid];
+        const title = d?.suggested_title || `Unassigned ${dt} (${fn || aid.slice(0, 8)})`;
+        await topRatedOpenResolveDisjointModal(title, '', {
+          assetIds,
+          isUnassignedCluster: true,
+        });
+      } catch {
+        await topRatedOpenResolveDisjointModal(`Unassigned ${dt} (${fn || aid.slice(0, 8)})`, '', {
+          assetIds: [aid],
+          isUnassignedCluster: true,
+        });
+      } finally {
+        btn.disabled = false;
+        if (origText) btn.textContent = origText;
       }
     });
   });

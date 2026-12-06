@@ -46,6 +46,17 @@ document.addEventListener('DOMContentLoaded', () => {
   setupMediaCleanup();
   setupPlannerOverview(fetchExecutorMonitor, fetchMediaMetrics);
 
+  document.querySelectorAll<HTMLButtonElement>('.media-timeline-gran-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const gran = (btn.dataset.tlGran || 'month') as 'month' | 'year';
+      mediaTimelineGranularity = gran;
+      document.querySelectorAll<HTMLButtonElement>('.media-timeline-gran-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.tlGran === gran);
+      });
+      renderMediaTimelineChart();
+    });
+  });
+
   const restoredReload = consumePostAppleReloadState();
   let initialTab = restoredReload?.tab || '';
   if (!initialTab) {
@@ -404,7 +415,140 @@ async function fetchSystemStatus(): Promise<void> {
   }
 }
 
-// 2. Media Organizer Metrics
+// 2. Media Organizer Metrics & Timeline
+interface TimelineBucket {
+  label: string;
+  total: number;
+  featured: number;
+}
+let mediaTimelineRaw: Array<{ month: string; total: number; featured: number }> = [];
+let mediaTimelineGranularity: 'month' | 'year' = 'month';
+
+function renderMediaTimelineChart(): void {
+  const chartEl = document.getElementById('media-stats-timeline-chart');
+  const totPill = document.getElementById('media-timeline-total-pill');
+  const featPill = document.getElementById('media-timeline-featured-pill');
+  const readoutEl = document.getElementById('media-timeline-hover-readout');
+  if (!chartEl) return;
+
+  if (!mediaTimelineRaw.length) {
+    chartEl.innerHTML = '<div class="text-muted font-mono" style="font-size: 0.72rem; padding: 0.6rem 0;">No timeline data available.</div>';
+    return;
+  }
+
+  let buckets: TimelineBucket[];
+  if (mediaTimelineGranularity === 'year') {
+    const byYear = new Map<string, TimelineBucket>();
+    mediaTimelineRaw.forEach(r => {
+      const y = (r.month || '').slice(0, 4);
+      if (!y) return;
+      const cur = byYear.get(y) || { label: y, total: 0, featured: 0 };
+      cur.total += r.total || 0;
+      cur.featured += r.featured || 0;
+      byYear.set(y, cur);
+    });
+    buckets = Array.from(byYear.values()).sort((a, b) => a.label.localeCompare(b.label));
+  } else {
+    buckets = mediaTimelineRaw.map(r => ({ label: r.month, total: r.total || 0, featured: r.featured || 0 }));
+  }
+
+  const sumTotal = buckets.reduce((s, b) => s + b.total, 0);
+  const sumFeatured = buckets.reduce((s, b) => s + b.featured, 0);
+  const featPctAll = sumTotal > 0 ? ((sumFeatured / sumTotal) * 100).toFixed(1) : '0.0';
+  if (totPill) totPill.textContent = `Total: ${sumTotal.toLocaleString()}`;
+  if (featPill) featPill.textContent = `Featured: ${sumFeatured.toLocaleString()} (${featPctAll}%)`;
+
+  const maxTotal = Math.max(1, ...buckets.map(b => b.total));
+  const maxFeatured = Math.max(1, ...buckets.map(b => b.featured));
+
+  const n = buckets.length;
+  const colStep = mediaTimelineGranularity === 'year' ? Math.max(24, Math.floor(880 / Math.max(1, n))) : 4;
+  const barW = mediaTimelineGranularity === 'year' ? Math.max(12, Math.floor(colStep * 0.68)) : 3;
+  const padL = 42;
+  const padR = 12;
+  const svgW = Math.max(680, padL + n * colStep + padR);
+
+  // Top band: Featured Assets (y=14..68 -> height 54)
+  // Bottom band: Total Assets (y=86..178 -> height 92)
+  // Time axis labels: y=194
+  const featTop = 14;
+  const featH = 54;
+  const featBase = featTop + featH;
+
+  const totTop = 86;
+  const totH = 92;
+  const totBase = totTop + totH;
+  const svgH = 202;
+
+  const barsSvg: string[] = [];
+  const ticksSvg: string[] = [];
+  let lastTickX = -999;
+
+  buckets.forEach((b, idx) => {
+    const x = padL + idx * colStep;
+    const fBarH = b.featured > 0 ? Math.max(2, Math.round((b.featured / maxFeatured) * featH)) : 0;
+    const tBarH = b.total > 0 ? Math.max(2, Math.round((b.total / maxTotal) * totH)) : 0;
+    const fY = featBase - fBarH;
+    const tY = totBase - tBarH;
+    const pct = b.total > 0 ? ((b.featured / b.total) * 100).toFixed(1) : '0.0';
+
+    barsSvg.push(
+      `<g class="tl-col" data-label="${escapeHtml(b.label)}" data-total="${b.total}" data-featured="${b.featured}" data-pct="${pct}" style="cursor: pointer;">` +
+        `<rect x="${x}" y="${featTop}" width="${colStep}" height="${totBase - featTop}" fill="transparent" />` +
+        (fBarH > 0
+          ? `<rect class="tl-bar-feat" x="${x}" y="${fY}" width="${barW}" height="${fBarH}" rx="1" fill="#34d399" opacity="0.92" />`
+          : '') +
+        (tBarH > 0
+          ? `<rect class="tl-bar-tot" x="${x}" y="${tY}" width="${barW}" height="${tBarH}" rx="1" fill="#818cf8" opacity="0.88" />`
+          : '') +
+      `</g>`
+    );
+
+    const isYearTick = mediaTimelineGranularity === 'year' || b.label.endsWith('-01') || idx === 0;
+    if (isYearTick && x - lastTickX >= 36) {
+      const yrText = b.label.slice(0, 4);
+      ticksSvg.push(
+        `<line x1="${x}" y1="${totBase}" x2="${x}" y2="${totBase + 4}" stroke="rgba(148,163,184,0.35)" stroke-width="1" />` +
+        `<text x="${x}" y="${totBase + 15}" fill="#94a3b8" font-size="9.5" font-family="ui-monospace, monospace">${escapeHtml(yrText)}</text>`
+      );
+      lastTickX = x;
+    }
+  });
+
+  chartEl.innerHTML = `
+    <svg width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" style="display: block; min-width: 100%;">
+      <text x="4" y="${featTop + 8}" fill="#34d399" font-size="9" font-family="ui-monospace, monospace">★ ${maxFeatured.toLocaleString()}</text>
+      <text x="4" y="${featBase - 2}" fill="#64748b" font-size="8.5" font-family="ui-monospace, monospace">Featured</text>
+      <line x1="${padL}" y1="${featBase}" x2="${svgW - padR}" y2="${featBase}" stroke="rgba(52,211,153,0.28)" stroke-width="1" />
+
+      <text x="4" y="${totTop + 8}" fill="#a5b4fc" font-size="9" font-family="ui-monospace, monospace">${maxTotal.toLocaleString()}</text>
+      <text x="4" y="${totBase - 2}" fill="#64748b" font-size="8.5" font-family="ui-monospace, monospace">Total</text>
+      <line x1="${padL}" y1="${totBase}" x2="${svgW - padR}" y2="${totBase}" stroke="rgba(129,140,248,0.35)" stroke-width="1" />
+
+      ${ticksSvg.join('')}
+      ${barsSvg.join('')}
+    </svg>
+  `;
+
+  chartEl.querySelectorAll<SVGGElement>('.tl-col').forEach(g => {
+    g.addEventListener('mouseenter', () => {
+      const lbl = g.dataset.label || '';
+      const tot = Number(g.dataset.total || '0');
+      const feat = Number(g.dataset.featured || '0');
+      const pct = g.dataset.pct || '0.0';
+      if (readoutEl) {
+        readoutEl.textContent = `${lbl} · Total: ${tot.toLocaleString()} · Featured: ${feat.toLocaleString()} (${pct}%)`;
+        readoutEl.style.color = '#e2e8f0';
+      }
+      g.querySelectorAll('rect.tl-bar-feat, rect.tl-bar-tot').forEach(r => r.setAttribute('opacity', '1'));
+    });
+    g.addEventListener('mouseleave', () => {
+      g.querySelectorAll('rect.tl-bar-feat').forEach(r => r.setAttribute('opacity', '0.92'));
+      g.querySelectorAll('rect.tl-bar-tot').forEach(r => r.setAttribute('opacity', '0.88'));
+    });
+  });
+}
+
 async function fetchMediaMetrics(): Promise<void> {
   try {
     const res = await fetch('/api/media/metrics');
@@ -631,6 +775,11 @@ async function fetchMediaMetrics(): Promise<void> {
           <span>🛡️ ${(stats.triage_sessions || 0).toLocaleString()} triage sessions completed</span>
         </div>
       `;
+    }
+
+    if (stats.timeline && Array.isArray(stats.timeline)) {
+      mediaTimelineRaw = stats.timeline;
+      renderMediaTimelineChart();
     }
 
     // Published Moments History (Shutterfly & YouTube)

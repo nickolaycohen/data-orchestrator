@@ -912,6 +912,18 @@ def get_all_unified_groupings():
                     proposed_pub_preview = []
 
                 man_cur_flag = bool(curation_matches_log and (cm.get("manually_curated") or (in_org_lib and cur_cnt > 0)))
+                photos_cur_exists = bool(cm.get("curated_exists") or 0)
+                if not in_org_lib and not bool(cm.get("manually_curated")):
+                    pipeline_ver = "v1"
+                    pipeline_lbl = "v1 · All-Media"
+                elif photos_cur_exists:
+                    pipeline_ver = "v2"
+                    pipeline_lbl = "v2 · Media Organizer Lib"
+                else:
+                    pipeline_ver = "v3"
+                    pipeline_lbl = "v3 · Media Organizer DB"
+                if m_status == "M500" and pipeline_ver == "v1":
+                    by_status_counts["M500_v1"] = by_status_counts.get("M500_v1", 0) + 1
 
                 dates_clean = sorted(
                     asset_info_map[aid][2][:10]
@@ -994,6 +1006,8 @@ def get_all_unified_groupings():
                         "unsplit_assets_count": unsplit_cnt,
                         "subevents": [],
                         "manually_curated": man_cur_flag,
+                        "pipeline_version": pipeline_ver,
+                        "pipeline_label": pipeline_lbl,
                         "curation_matches_log": curation_matches_log,
                         "curation_mismatch_count": curation_mismatch_cnt,
                         "can_publish_str": can_pub_str,
@@ -1711,6 +1725,7 @@ def get_top_rated_assets_status(
     limit: int = 100,
     offset: int = 0,
     filter_status: str = "all",
+    pipeline_filter: str = "all",
     search: str = "",
     refresh: bool = False,
 ):
@@ -1741,6 +1756,7 @@ def get_top_rated_assets_status(
                         MAX(COALESCE(cm.has_subevents, 0)) AS is_umbrella,
                         MAX(NULLIF(TRIM(cm.parent_moment_name), '')) AS parent_moment_name,
                         MAX(COALESCE(cm.manually_curated, 0)) AS manually_curated,
+                        MAX(COALESCE(cm.photos_curated_exists, 0)) AS photos_curated_exists,
                         MAX(CASE WHEN moa.parent_folder_name = 'Published' THEN 1 ELSE 0 END) AS in_published,
                         MAX(CASE WHEN moa.parent_folder_name = 'Curated' THEN 1 ELSE 0 END) AS in_curated,
                         CASE
@@ -1781,6 +1797,8 @@ def get_top_rated_assets_status(
                         om.moment_key,
                         om.is_umbrella,
                         om.parent_moment_name,
+                        om.manually_curated,
+                        om.photos_curated_exists,
                         CASE moa.parent_folder_name
                             WHEN 'Published' THEN 1
                             WHEN 'Curated' THEN 2
@@ -1804,6 +1822,8 @@ def get_top_rated_assets_status(
                         om.moment_key,
                         om.is_umbrella,
                         om.parent_moment_name,
+                        om.manually_curated,
+                        om.photos_curated_exists,
                         7 AS folder_rank
                     FROM assets a
                     JOIN org_moments om ON om.moment_key = LOWER(TRIM(a.MomentsAlbumName))
@@ -1822,12 +1842,16 @@ def get_top_rated_assets_status(
                         organizer_moment_name,
                         organizer_moment_status,
                         umbrella_event,
-                        subevent
+                        subevent,
+                        manually_curated,
+                        photos_curated_exists
                     FROM (
                         SELECT
                             c.asset_id,
                             c.organizer_moment_name,
                             c.organizer_moment_status,
+                            c.manually_curated,
+                            c.photos_curated_exists,
                             MAX(
                                 CASE
                                     WHEN c.is_umbrella = 1 THEN c.organizer_moment_name
@@ -1879,7 +1903,9 @@ def get_top_rated_assets_status(
                     ) AS subevent,
                     a.curated_album,
                     obm.organizer_moment_name,
-                    oam.organizer_asset_uuid
+                    oam.organizer_asset_uuid,
+                    COALESCE(obm.photos_curated_exists, cm_a.photos_curated_exists, 0) AS cm_photos_cur_exists,
+                    COALESCE(obm.manually_curated, cm_a.manually_curated, 0) AS cm_manually_curated
                 FROM ranked_assets_view v
                 LEFT JOIN assets a ON a.asset_id = v.asset_id
                 {zasset_join}
@@ -1888,12 +1914,29 @@ def get_top_rated_assets_status(
                 LEFT JOIN org_asset_best_moment obm ON obm.asset_id = v.asset_id
                 LEFT JOIN curated_moments cm_a ON LOWER(TRIM(cm_a.moment_name)) = LOWER(TRIM(a.MomentsAlbumName))
                 WHERE {zasset_where}COALESCE(a.removed_from_source, 0) = 0
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM media_organizer_album_assets moaa_ig
+                      JOIN media_organizer_albums moa_ig ON moa_ig.album_pk = moaa_ig.album_pk
+                      WHERE moaa_ig.asset_id = v.asset_id
+                        AND COALESCE(moa_ig.is_folder, 0) = 0
+                        AND LOWER(TRIM(COALESCE(moa_ig.album_name, ''))) = 'ignore'
+                  )
                 ORDER BY v.score_normalized DESC, v.date_created_utc ASC
                 """
                 raw = cur.execute(sql).fetchall()
                 parsed: list[dict] = []
                 for idx_r, r in enumerate(raw, 1):
-                    aid, umb, folders, org_stat, fn, sc, dt_s, mo, dev, mom, sub, cur_alb, org_mom, org_uuid = r
+                    aid, umb, folders, org_stat, fn, sc, dt_s, mo, dev, mom, sub, cur_alb, org_mom, org_uuid, cm_pce, cm_mc = r
+                    has_any_moment = bool(mom or org_mom or umb or sub)
+                    if not has_any_moment:
+                        p_ver, p_lbl = None, None
+                    elif not org_mom and not int(cm_mc or 0):
+                        p_ver, p_lbl = "v1", "v1 · All-Media"
+                    elif int(cm_pce or 0) == 1:
+                        p_ver, p_lbl = "v2", "v2 · Media Organizer Lib"
+                    else:
+                        p_ver, p_lbl = "v3", "v3 · Media Organizer DB"
                     parsed.append(
                         {
                             "rank": idx_r,
@@ -1911,6 +1954,8 @@ def get_top_rated_assets_status(
                             "curated_album": str(cur_alb).strip() if cur_alb else None,
                             "organizer_moment_name": str(org_mom).strip() if org_mom else None,
                             "organizer_asset_uuid": str(org_uuid).strip() if org_uuid else None,
+                            "pipeline_version": p_ver,
+                            "pipeline_label": p_lbl,
                         }
                     )
                 cached_rows = parsed
@@ -1940,6 +1985,7 @@ def get_top_rated_assets_status(
             unassigned_cnt += 1
 
     f_mode = (filter_status or "all").strip().lower()
+    p_mode = (pipeline_filter or "all").strip().lower()
     q_lc = (search or "").strip().lower()
     filtered: list[dict] = []
     for item in cached_rows:
@@ -1955,6 +2001,11 @@ def get_top_rated_assets_status(
             continue
         elif f_mode == "umbrella_only" and not (has_umb and not has_sub):
             continue
+        p_ver = item.get("pipeline_version")
+        if p_mode == "v3" and p_ver != "v3":
+            continue
+        elif p_mode == "non_v3" and p_ver == "v3":
+            continue
         if q_lc:
             hay = " ".join(
                 [
@@ -1967,6 +2018,7 @@ def get_top_rated_assets_status(
                     item["device"],
                     item["month"],
                     item["media_organizer_folders"] or "",
+                    item.get("pipeline_label") or "",
                 ]
             ).lower()
             if q_lc not in hay:
@@ -1989,6 +2041,81 @@ def get_top_rated_assets_status(
         "offset": safe_offset,
         "assets": filtered[safe_offset : safe_offset + safe_limit],
     }
+
+
+@router.get("/planner/unassigned-nearby")
+def get_unassigned_nearby_assets(asset_id: str, hours: int = 24):
+    """Find unassigned assets captured within +/- `hours` of a seed asset so they can be tagged together as a Moment."""
+    from backend.routers import media as m
+
+    seed_id = (asset_id or "").strip()
+    if not seed_id:
+        return {"ok": False, "error": "asset_id is required"}
+    if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
+        return {"ok": False, "error": "Media database unavailable"}
+
+    safe_hours = max(1, min(168, int(hours or 24)))
+    conn = sqlite3.connect(f"file:{m.MEDIA_DB_PATH}?mode=ro", uri=True, timeout=15)
+    try:
+        cur = conn.cursor()
+        seed_row = cur.execute(
+            "SELECT asset_id, date_created_utc, COALESCE(original_filename, '') FROM assets WHERE asset_id = ? LIMIT 1",
+            (seed_id,),
+        ).fetchone()
+        if not seed_row:
+            return {"ok": False, "error": f"Asset '{seed_id}' not found"}
+
+        seed_dt = str(seed_row[1] or "").strip()
+        seed_fn = str(seed_row[2] or "").strip()
+        asset_ids = [seed_id]
+
+        if seed_dt:
+            nearby_rows = cur.execute(
+                """
+                SELECT a.asset_id
+                FROM assets a
+                WHERE a.asset_id != ?
+                  AND COALESCE(a.removed_from_source, 0) = 0
+                  AND COALESCE(a.ignore_continuity_check, 0) = 0
+                  AND a.date_created_utc IS NOT NULL
+                  AND ABS(julianday(a.date_created_utc) - julianday(?)) <= (? / 24.0)
+                  AND (COALESCE(TRIM(a.MomentsAlbumName), '') = '' OR LOWER(TRIM(a.MomentsAlbumName)) = 'highrated assets')
+                  AND NOT EXISTS (
+                      SELECT 1 FROM curated_moments cm
+                      WHERE LOWER(TRIM(cm.moment_name)) = LOWER(TRIM(COALESCE(a.MomentsAlbumName, '')))
+                        AND COALESCE(TRIM(a.MomentsAlbumName), '') != ''
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM media_organizer_album_assets moaa_ig
+                      JOIN media_organizer_albums moa_ig ON moa_ig.album_pk = moaa_ig.album_pk
+                      WHERE moaa_ig.asset_id = a.asset_id
+                        AND COALESCE(moa_ig.is_folder, 0) = 0
+                        AND LOWER(TRIM(COALESCE(moa_ig.album_name, ''))) = 'ignore'
+                  )
+                ORDER BY ABS(julianday(a.date_created_utc) - julianday(?)) ASC
+                LIMIT 120
+                """,
+                (seed_id, seed_dt, float(safe_hours), seed_dt),
+            ).fetchall()
+            for (nid,) in nearby_rows:
+                if nid and nid not in asset_ids:
+                    asset_ids.append(str(nid))
+
+        date_label = seed_dt[:10] if seed_dt else "Event"
+        suggested_title = f"Unassigned {date_label} ({seed_fn or seed_id[:8]})"
+        return {
+            "ok": True,
+            "seed_asset_id": seed_id,
+            "seed_date": date_label,
+            "suggested_title": suggested_title,
+            "asset_ids": asset_ids,
+        }
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    finally:
+        conn.close()
+
 
 
 

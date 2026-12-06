@@ -1004,6 +1004,9 @@ def _upsert_organizer_album_in_db(
     return alb_pk, full_path
 
 
+DB_FIRST_ORGANIZER_MODE = True
+
+
 def _sync_assets_to_organizer_library(
     cur: sqlite3.Cursor,
     parent_folder: str,
@@ -1013,8 +1016,9 @@ def _sync_assets_to_organizer_library(
     allow_existing: bool = True,
     replace_existing: bool = False,
     delete_organizer_albums: Optional[list[str]] = None,
+    sync_to_photos: Optional[bool] = None,
 ) -> dict:
-    """Import missing originals from All-Media (read-only) into Media Organizer.photoslibrary and place in <parent_folder>/<album_name>."""
+    """Record Event/Moment membership in media_organizer.db (DB-first) and optionally sync into Media Organizer.photoslibrary."""
     target_op = f"{parent_folder}/{album_name}" if parent_folder else album_name
     clean_ids: list[str] = []
     seen: set[str] = set()
@@ -1023,6 +1027,62 @@ def _sync_assets_to_organizer_library(
         if s and s not in seen:
             seen.add(s)
             clean_ids.append(s)
+
+    should_sync_photos = (not DB_FIRST_ORGANIZER_MODE) if sync_to_photos is None else bool(sync_to_photos)
+    if not should_sync_photos:
+        _ensure_organizer_library_tables(cur)
+        db_deleted_count = 0
+        if delete_organizer_albums:
+            target_lc = (album_name or "").strip().lower()
+            target_parent_lc = (parent_folder or "").strip().lower()
+            for del_name in delete_organizer_albums:
+                dn = (del_name or "").strip()
+                if not dn:
+                    continue
+                rows_del = cur.execute(
+                    """
+                    SELECT album_pk, LOWER(COALESCE(parent_folder_name, ''))
+                    FROM media_organizer_albums
+                    WHERE is_folder = 0
+                      AND COALESCE(library_scope, 'all_media') = 'organizer'
+                      AND LOWER(TRIM(album_name)) = LOWER(?)
+                    """,
+                    (dn,),
+                ).fetchall()
+                del_pks = [
+                    int(r[0])
+                    for r in rows_del
+                    if not (dn.lower() == target_lc and str(r[1]) == target_parent_lc)
+                ]
+                if del_pks:
+                    ph_d = ",".join("?" for _ in del_pks)
+                    cur.execute(f"DELETE FROM media_organizer_album_assets WHERE album_pk IN ({ph_d})", del_pks)
+                    cur.execute(f"DELETE FROM media_organizer_albums WHERE album_pk IN ({ph_d})", del_pks)
+                    db_deleted_count += len(del_pks)
+
+        alb_pk, full_path = _upsert_organizer_album_in_db(
+            cur,
+            parent_folder,
+            album_name,
+            clean_ids,
+            replace_members=replace_existing,
+        )
+        _media_mod._commit_with_retry(cur.connection)
+        _media_mod._finish_photos_upload_progress(
+            ok=True,
+            message=f"Saved '{target_op}' in DB ({len(clean_ids)} asset(s)) — Photos.app sync skipped (DB-first mode).",
+        )
+        return {
+            "ok": True,
+            "action_state": "db_only",
+            "album_pk": alb_pk,
+            "full_path": full_path,
+            "photos_added": 0,
+            "newly_imported": 0,
+            "albums_deleted": db_deleted_count,
+            "import_warnings": [],
+            "db_only": True,
+        }
 
     _media_mod._update_photos_upload_progress(
         reset=True,
@@ -1223,24 +1283,34 @@ def _sync_assets_to_organizer_library(
                     _media_mod._finish_photos_upload_progress(ok=False, message=err_s)
                     return {"ok": False, "error": err_s}
 
-                # Omit existing UUIDs that are already verified members of this organizer album in DB
+                # Omit existing UUIDs that are already verified members of this album in Media Organizer.photoslibrary
                 already_member_uuids: set[str] = set()
-                if not replace_existing:
+                if not replace_existing and org_db.exists():
                     try:
-                        for (m_aid,) in cur.execute(
-                            """
-                            SELECT moaa.asset_id
-                            FROM media_organizer_album_assets moaa
-                            JOIN media_organizer_albums moa ON moa.album_pk = moaa.album_pk
-                            WHERE moa.is_folder = 0
-                              AND COALESCE(moa.library_scope, 'all_media') = 'organizer'
-                              AND LOWER(TRIM(moa.album_name)) = LOWER(?)
-                              AND LOWER(TRIM(COALESCE(moa.parent_folder_name, ''))) = LOWER(?)
-                            """,
-                            (album_name, parent_folder),
-                        ).fetchall():
-                            if m_aid in mapped_by_src:
-                                already_member_uuids.add(mapped_by_src[m_aid])
+                        c_org_m = sqlite3.connect(f"file:{org_db}?mode=ro", uri=True, timeout=5)
+                        try:
+                            ja_cols = [r[1] for r in c_org_m.execute("PRAGMA table_info(Z_30ASSETS)").fetchall()]
+                            a_col = next((c for c in ja_cols if "ASSETS" in c and "FOK" not in c), "Z_3ASSETS")
+                            alb_col = next((c for c in ja_cols if "ALBUMS" in c), "Z_30ALBUMS")
+                            for (m_uuid,) in c_org_m.execute(
+                                f"""
+                                SELECT DISTINCT z.ZUUID
+                                FROM Z_30ASSETS ja
+                                JOIN ZGENERICALBUM a ON a.Z_PK = ja.{alb_col}
+                                LEFT JOIN ZGENERICALBUM p ON p.Z_PK = a.ZPARENTFOLDER
+                                JOIN ZASSET z ON z.Z_PK = ja.{a_col}
+                                WHERE COALESCE(a.ZTRASHEDSTATE, 0) = 0
+                                  AND COALESCE(z.ZTRASHEDSTATE, 0) = 0
+                                  AND LOWER(TRIM(COALESCE(a.ZTITLE, ''))) = LOWER(?)
+                                  AND LOWER(TRIM(COALESCE(p.ZTITLE, ''))) = LOWER(?)
+                                """,
+                                (album_name, parent_folder),
+                            ).fetchall():
+                                cu = str(m_uuid or "").strip().split("/")[0]
+                                if cu:
+                                    already_member_uuids.add(cu)
+                        finally:
+                            c_org_m.close()
                     except Exception:
                         pass
                 uuids_to_link = [u for u in existing_org_uuids if u not in already_member_uuids]
