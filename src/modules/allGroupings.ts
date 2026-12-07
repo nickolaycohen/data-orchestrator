@@ -10,6 +10,7 @@ import { openCleanupPreviewModal } from './cleanup.ts';
 import { setupPruneOrganizerModal } from './pruneOrganizerModal.ts';
 import { openSplitSubeventsModal, removeSplitUmbrellaAlbum } from './splitSubeventsModal.ts';
 import { setupTopRatedAssetsPane } from './topRatedAssetsPane.ts';
+import { setupHistoricalFeaturedPane } from './historicalFeaturedPane.ts';
 
 export interface AllGroupingsDeps {
   openResolveDisjointModal: (
@@ -144,6 +145,7 @@ export function setupAllGroupingsListeners(initDeps: AllGroupingsDeps): void {
 
   setupPruneOrganizerModal(() => void fetchAllUnifiedGroupings(true));
   setupTopRatedAssetsPane(deps.openResolveDisjointModal, focusUnifiedGroupingByName);
+  setupHistoricalFeaturedPane(deps.openResolveDisjointModal, focusUnifiedGroupingByName);
 
   const searchInp = document.getElementById('all-groupings-search') as HTMLInputElement | null;
   searchInp?.addEventListener('input', () => {

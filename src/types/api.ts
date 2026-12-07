@@ -1266,6 +1266,7 @@ export interface TopRatedAssetStatusItem {
   organizer_asset_uuid?: string | null;
   pipeline_version?: 'v1' | 'v2' | 'v3' | null;
   pipeline_label?: string | null;
+  featured_folders?: string[];
 }
 
 export interface TopRatedAssetsResponse {

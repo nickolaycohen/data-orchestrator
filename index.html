@@ -999,6 +999,65 @@
           </div>
         </div>
 
+        <!-- Historical Featured Photos Scoring & Event Status Pane (Mode [G] 3rd Pane) -->
+        <div class="card mb-4" id="historical-featured-card" style="display: none;">
+          <div class="card-header" style="padding: 0.75rem 1rem;">
+            <div style="display: flex; align-items: center; gap: 0.75rem;">
+              <div class="action-icon icon-blue"
+                style="width: 34px; height: 34px; font-size: 1.05rem; display: flex; align-items: center; justify-content: center; border-radius: 8px;">
+                🏛️</div>
+              <div>
+                <h3 style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; font-size: 0.96rem;">
+                  Historical Featured Photos &amp; People Selection — Scoring &amp; Event Status
+                  <span class="badge badge-xs badge-blue font-mono" id="historical-featured-badge-total">Click Expand to Load</span>
+                  <span class="badge badge-xs badge-green font-mono" id="historical-featured-badge-assigned" style="display: none;">0 assigned</span>
+                  <span class="badge badge-xs badge-cyan font-mono" id="historical-featured-badge-subevent" style="display: none;">0 subevent</span>
+                  <span class="badge badge-xs badge-red font-mono" id="historical-featured-badge-unassigned" style="display: none;">0 unassigned</span>
+                </h3>
+                <p class="card-subtitle" style="font-size: 0.72rem;">
+                  Assets in <code>Historical Featured Photos</code> &amp; <code>People Selection</code> ordered by <code>score_normalized</code>, showing folder membership and Event / Moment status.
+                </p>
+              </div>
+            </div>
+            <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
+              <button type="button" class="btn btn-xs btn-outline" id="btn-refresh-historical-featured" style="display: none;">🔄 Refresh</button>
+              <button type="button" class="btn btn-xs btn-blue" id="btn-toggle-historical-featured-pane">▾ Expand Featured &amp; People</button>
+            </div>
+          </div>
+
+          <div class="card-body" id="historical-featured-body" style="display: none; flex-direction: column; gap: 0.65rem;">
+            <div class="unassigned-clusters-toolbar" style="border-radius: 8px; border: 1px solid var(--border-subtle);">
+              <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
+                <span class="font-mono text-muted" style="font-size: 0.68rem; text-transform: uppercase;">Filter:</span>
+                <div class="cleanup-filter-group" style="padding: 0.14rem 0.28rem;">
+                  <button type="button" class="cleanup-preview-sort-btn hist-feat-filter-btn active" data-hf-filter="all">All</button>
+                  <button type="button" class="cleanup-preview-sort-btn hist-feat-filter-btn" data-hf-filter="assigned">✅ Assigned</button>
+                  <button type="button" class="cleanup-preview-sort-btn hist-feat-filter-btn" data-hf-filter="subevent">🌿 Subevent</button>
+                  <button type="button" class="cleanup-preview-sort-btn hist-feat-filter-btn" data-hf-filter="umbrella_only">☂️ Umbrella Only</button>
+                  <button type="button" class="cleanup-preview-sort-btn hist-feat-filter-btn" data-hf-filter="unassigned">⚠️ Unassigned</button>
+                </div>
+                <div class="cleanup-filter-group" style="padding: 0.14rem 0.28rem;" title="Filter by featured folder">
+                  <button type="button" class="cleanup-preview-sort-btn hist-feat-folder-btn active" data-hf-folder="all">All Folders</button>
+                  <button type="button" class="cleanup-preview-sort-btn hist-feat-folder-btn" data-hf-folder="historical_featured">🏛️ Historical Featured</button>
+                  <button type="button" class="cleanup-preview-sort-btn hist-feat-folder-btn" data-hf-folder="people_selection">👥 People Selection</button>
+                </div>
+              </div>
+              <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
+                <input type="search" id="historical-featured-search-input" class="form-control"
+                  placeholder="🔍 Filter filename, event, subevent, device..."
+                  style="width: 270px; max-width: 100%; margin-top: 0; padding: 0.28rem 0.6rem; font-size: 0.74rem;" />
+                <span class="badge badge-xs badge-outline font-mono" id="historical-featured-visible-pill">0 shown</span>
+              </div>
+            </div>
+
+            <div id="historical-featured-list" class="publish-asset-list" style="max-height: 440px;">
+              <div class="text-center text-muted font-mono" style="padding: 1.25rem; font-size: 0.76rem;">
+                Click "Expand Historical Featured" to inspect asset scores &amp; Event/Moment assignments.
+              </div>
+            </div>
+          </div>
+        </div>
+
         <!-- Unified All Groupings Explorer (Mode [G] Combined View) -->
         <div class="card mb-4" id="all-groupings-card" style="display: none;">
           <div class="card-header">

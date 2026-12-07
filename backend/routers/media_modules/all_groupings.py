@@ -2124,5 +2124,134 @@ def get_unassigned_nearby_assets(asset_id: str, hours: int = 24):
         conn.close()
 
 
+@router.get("/planner/historical-featured-assets")
+def get_historical_featured_assets(
+    filter_status: str = "all",
+    folder_filter: str = "all",
+    search: str = "",
+    refresh: bool = False,
+):
+    """Return assets in 'Historical Featured Photos' and 'People Selection' with unified scoring and Event/Moment status."""
+    from backend.routers import media as m
+
+    if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
+        return {"ok": False, "error": "Media database unavailable"}
+
+    conn = sqlite3.connect(f"file:{m.MEDIA_DB_PATH}?mode=ro", uri=True, timeout=20)
+    try:
+        folders_by_aid: dict[str, set[str]] = {}
+        for aid, alb_nm in conn.execute(
+            """
+            SELECT DISTINCT moaa.asset_id, TRIM(moa.album_name)
+            FROM media_organizer_album_assets moaa
+            JOIN media_organizer_albums moa ON moa.album_pk = moaa.album_pk
+            WHERE LOWER(TRIM(COALESCE(moa.album_name, ''))) IN ('historical featured photos', 'people selection')
+              AND COALESCE(moa.library_scope, 'all_media') = 'organizer'
+              AND COALESCE(moa.is_folder, 0) = 0
+              AND moaa.asset_id IS NOT NULL
+            """
+        ).fetchall():
+            if aid and alb_nm:
+                folders_by_aid.setdefault(str(aid), set()).add(str(alb_nm))
+    finally:
+        conn.close()
+
+    base_res = get_top_rated_assets_status(
+        limit=1000,
+        offset=0,
+        filter_status="all",
+        pipeline_filter="all",
+        stage_filter="all",
+        search="",
+        refresh=refresh,
+    )
+    if not base_res.get("ok"):
+        return base_res
+
+    all_rows = _top_rated_assets_cache.get("rows") or []
+    hfp_rows: list[dict] = []
+    for r in all_rows:
+        aid = r.get("asset_id")
+        if aid in folders_by_aid:
+            item = dict(r)
+            item["featured_folders"] = sorted(folders_by_aid[aid])
+            hfp_rows.append(item)
+
+    assigned_cnt = 0
+    subevent_cnt = 0
+    umbrella_only_cnt = 0
+    unassigned_cnt = 0
+    for idx_h, item in enumerate(hfp_rows, 1):
+        item["rank"] = idx_h
+        has_sub = bool(item.get("subevent"))
+        has_umb = bool(item.get("umbrella_event"))
+        has_ev = bool(item.get("organizer_moment_name") or item.get("moment_name"))
+        if has_sub:
+            subevent_cnt += 1
+        if has_umb and not has_sub:
+            umbrella_only_cnt += 1
+        if has_ev or has_sub or has_umb:
+            assigned_cnt += 1
+        else:
+            unassigned_cnt += 1
+
+    f_mode = (filter_status or "all").strip().lower()
+    fld_mode = (folder_filter or "all").strip().lower()
+    q_lc = (search or "").strip().lower()
+    filtered: list[dict] = []
+    for item in hfp_rows:
+        has_sub = bool(item.get("subevent"))
+        has_umb = bool(item.get("umbrella_event"))
+        has_ev = bool(item.get("organizer_moment_name") or item.get("moment_name"))
+        is_assigned = has_ev or has_sub or has_umb
+        if f_mode == "assigned" and not is_assigned:
+            continue
+        elif f_mode == "unassigned" and is_assigned:
+            continue
+        elif f_mode == "subevent" and not has_sub:
+            continue
+        elif f_mode == "umbrella_only" and not (has_umb and not has_sub):
+            continue
+        f_list_lc = [x.lower() for x in (item.get("featured_folders") or [])]
+        if fld_mode == "historical_featured" and "historical featured photos" not in f_list_lc:
+            continue
+        elif fld_mode == "people_selection" and "people selection" not in f_list_lc:
+            continue
+        if q_lc:
+            hay = " ".join(
+                [
+                    str(item.get("original_filename") or ""),
+                    str(item.get("asset_id") or ""),
+                    str(item.get("umbrella_event") or ""),
+                    str(item.get("subevent") or ""),
+                    str(item.get("organizer_moment_name") or ""),
+                    str(item.get("moment_name") or ""),
+                    str(item.get("device") or ""),
+                    str(item.get("month") or ""),
+                    str(item.get("media_organizer_folders") or ""),
+                    str(item.get("pipeline_label") or ""),
+                    " ".join(item.get("featured_folders") or []),
+                ]
+            ).lower()
+            if q_lc not in hay:
+                continue
+        filtered.append(item)
+
+    return {
+        "ok": True,
+        "summary": {
+            "total_ranked": len(hfp_rows),
+            "assigned_count": assigned_cnt,
+            "unassigned_count": unassigned_cnt,
+            "subevent_count": subevent_cnt,
+            "umbrella_only_count": umbrella_only_cnt,
+            "filtered_total": len(filtered),
+        },
+        "limit": len(filtered),
+        "offset": 0,
+        "assets": filtered,
+    }
+
+
 
 
