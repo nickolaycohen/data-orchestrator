@@ -325,9 +325,10 @@
             <div id="media-stats-timeline-panel" style="margin-top: 0.75rem; padding: 0.75rem 0.9rem; border-radius: var(--radius-sm); background: rgba(15, 23, 42, 0.55); border: 1px solid var(--border-subtle);">
               <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.55rem;">
                 <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
-                  <strong style="font-size: 0.76rem; color: var(--text-primary);">📈 Library Timeline — Featured &amp; Total Assets</strong>
+                  <strong style="font-size: 0.76rem; color: var(--text-primary);">📈 Library Timeline — Published (v3), Featured &amp; Total Assets</strong>
                   <span class="badge badge-xs badge-purple font-mono" id="media-timeline-total-pill">Total: —</span>
                   <span class="badge badge-xs badge-green font-mono" id="media-timeline-featured-pill">Featured: —</span>
+                  <span class="badge badge-xs badge-amber font-mono" id="media-timeline-published-pill">Published (v3): —</span>
                   <span class="font-mono text-muted" style="font-size: 0.68rem;" id="media-timeline-hover-readout">Hover a bar to inspect period</span>
                 </div>
                 <div class="cleanup-filter-group" style="padding: 0.12rem 0.25rem;">
@@ -968,6 +969,11 @@
                   <button type="button" class="cleanup-preview-sort-btn top-rated-pipeline-btn active" data-tr-pipeline="all">All Pipelines</button>
                   <button type="button" class="cleanup-preview-sort-btn top-rated-pipeline-btn" data-tr-pipeline="v3">🗄️ v3</button>
                   <button type="button" class="cleanup-preview-sort-btn top-rated-pipeline-btn" data-tr-pipeline="non_v3">⏳ Non-v3</button>
+                </div>
+                <div class="cleanup-filter-group" style="padding: 0.14rem 0.28rem;" title="Filter by Moment stage (M500 Published vs Non-M500)">
+                  <button type="button" class="cleanup-preview-sort-btn top-rated-stage-btn active" data-tr-stage="all">All Stages</button>
+                  <button type="button" class="cleanup-preview-sort-btn top-rated-stage-btn" data-tr-stage="M500">🏁 M500</button>
+                  <button type="button" class="cleanup-preview-sort-btn top-rated-stage-btn" data-tr-stage="non_M500">⏳ Non-M500</button>
                 </div>
                 <select id="top-rated-limit-select" class="form-control"
                   style="width: auto; min-width: 110px; margin-top: 0; padding: 0.25rem 0.45rem; font-size: 0.72rem;">

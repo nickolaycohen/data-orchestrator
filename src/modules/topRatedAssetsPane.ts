@@ -7,6 +7,7 @@ let topRatedLoaded = false;
 let isFetchingTopRated = false;
 let topRatedFilter: 'all' | 'assigned' | 'subevent' | 'umbrella_only' | 'unassigned' = 'all';
 let topRatedPipelineFilter: 'all' | 'v3' | 'non_v3' = 'all';
+let topRatedStageFilter: 'all' | 'M500' | 'non_M500' = 'all';
 let topRatedLimit = 100;
 let topRatedSearchQuery = '';
 let topRatedSearchTimer: number | null = null;
@@ -71,6 +72,17 @@ export function setupTopRatedAssetsPane(
     });
   });
 
+  document.querySelectorAll<HTMLButtonElement>('.top-rated-stage-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const s = (btn.dataset.trStage || 'all') as typeof topRatedStageFilter;
+      topRatedStageFilter = s;
+      document.querySelectorAll<HTMLButtonElement>('.top-rated-stage-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.trStage === s);
+      });
+      void fetchTopRatedAssets(false);
+    });
+  });
+
   limitSel?.addEventListener('change', () => {
     topRatedLimit = Number(limitSel.value || '100') || 100;
     void fetchTopRatedAssets(false);
@@ -124,6 +136,7 @@ export async function fetchTopRatedAssets(refresh = false): Promise<void> {
       offset: '0',
       filter_status: topRatedFilter,
       pipeline_filter: topRatedPipelineFilter,
+      stage_filter: topRatedStageFilter,
       search: topRatedSearchQuery,
       refresh: refresh ? 'true' : 'false',
     });

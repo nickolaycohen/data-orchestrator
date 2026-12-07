@@ -1726,6 +1726,7 @@ def get_top_rated_assets_status(
     offset: int = 0,
     filter_status: str = "all",
     pipeline_filter: str = "all",
+    stage_filter: str = "all",
     search: str = "",
     refresh: bool = False,
 ):
@@ -1986,6 +1987,7 @@ def get_top_rated_assets_status(
 
     f_mode = (filter_status or "all").strip().lower()
     p_mode = (pipeline_filter or "all").strip().lower()
+    s_mode = (stage_filter or "all").strip().lower()
     q_lc = (search or "").strip().lower()
     filtered: list[dict] = []
     for item in cached_rows:
@@ -2005,6 +2007,11 @@ def get_top_rated_assets_status(
         if p_mode == "v3" and p_ver != "v3":
             continue
         elif p_mode == "non_v3" and p_ver == "v3":
+            continue
+        org_st_up = str(item.get("organizer_moment_status") or "").strip().upper()
+        if s_mode == "m500" and not org_st_up.startswith("M500"):
+            continue
+        elif s_mode == "non_m500" and org_st_up.startswith("M500"):
             continue
         if q_lc:
             hay = " ".join(

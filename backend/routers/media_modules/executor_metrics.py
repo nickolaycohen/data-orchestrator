@@ -317,29 +317,42 @@ def get_media_metrics():
         """)
         recent_triage = [dict(r) for r in cur.fetchall()]
 
-        # Monthly timeline (total assets vs featured assets)
+        # Monthly timeline (total assets vs featured vs published assets)
         cur.execute("PRAGMA table_info(assets)")
         asset_cols = {r[1] for r in cur.fetchall()}
-        org_feat_expr = "COALESCE(organizer_featured, 0) = 1" if "organizer_featured" in asset_cols else "0"
+        org_feat_expr = "COALESCE(a.organizer_featured, 0) = 1" if "organizer_featured" in asset_cols else "0"
         cur.execute(
             f"""
-            SELECT month,
+            WITH pub_assets AS (
+                SELECT DISTINCT moaa.asset_id
+                FROM media_organizer_album_assets moaa
+                JOIN media_organizer_albums moa ON moa.album_pk = moaa.album_pk
+                LEFT JOIN curated_moments cm ON LOWER(TRIM(cm.moment_name)) = LOWER(TRIM(moa.album_name))
+                WHERE COALESCE(moa.library_scope, 'all_media') = 'organizer'
+                  AND moa.is_folder = 0
+                  AND moa.parent_folder_name = 'Published'
+                  AND COALESCE(cm.photos_curated_exists, 0) = 0
+                  AND moaa.asset_id IS NOT NULL
+            )
+            SELECT a.month,
                    COUNT(*) AS total_cnt,
                    SUM(
                        CASE
-                           WHEN COALESCE(google_favorite, 0) = 1
-                             OR COALESCE(apple_favorite, 0) = 1
-                             OR COALESCE(apple_photos_monthly_selection, 0) = 1
-                             OR COALESCE(mobile_apple_photos_featured_photos, 0) = 1
+                           WHEN COALESCE(a.google_favorite, 0) = 1
+                             OR COALESCE(a.apple_favorite, 0) = 1
+                             OR COALESCE(a.apple_photos_monthly_selection, 0) = 1
+                             OR COALESCE(a.mobile_apple_photos_featured_photos, 0) = 1
                              OR {org_feat_expr}
                            THEN 1 ELSE 0
                        END
-                   ) AS featured_cnt
-            FROM assets
-            WHERE month IS NOT NULL AND TRIM(month) != ''
-              AND COALESCE(removed_from_source, 0) = 0
-            GROUP BY month
-            ORDER BY month ASC
+                   ) AS featured_cnt,
+                   SUM(CASE WHEN pa.asset_id IS NOT NULL THEN 1 ELSE 0 END) AS published_cnt
+            FROM assets a
+            LEFT JOIN pub_assets pa ON pa.asset_id = a.asset_id
+            WHERE a.month IS NOT NULL AND TRIM(a.month) != ''
+              AND COALESCE(a.removed_from_source, 0) = 0
+            GROUP BY a.month
+            ORDER BY a.month ASC
             """
         )
         timeline_rows = [
@@ -347,6 +360,7 @@ def get_media_metrics():
                 "month": str(r[0]),
                 "total": int(r[1] or 0),
                 "featured": int(r[2] or 0),
+                "published": int(r[3] or 0),
             }
             for r in cur.fetchall()
         ]

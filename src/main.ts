@@ -420,14 +420,16 @@ interface TimelineBucket {
   label: string;
   total: number;
   featured: number;
+  published: number;
 }
-let mediaTimelineRaw: Array<{ month: string; total: number; featured: number }> = [];
+let mediaTimelineRaw: Array<{ month: string; total: number; featured: number; published?: number }> = [];
 let mediaTimelineGranularity: 'month' | 'year' = 'month';
 
 function renderMediaTimelineChart(): void {
   const chartEl = document.getElementById('media-stats-timeline-chart');
   const totPill = document.getElementById('media-timeline-total-pill');
   const featPill = document.getElementById('media-timeline-featured-pill');
+  const pubPill = document.getElementById('media-timeline-published-pill');
   const readoutEl = document.getElementById('media-timeline-hover-readout');
   if (!chartEl) return;
 
@@ -442,43 +444,58 @@ function renderMediaTimelineChart(): void {
     mediaTimelineRaw.forEach(r => {
       const y = (r.month || '').slice(0, 4);
       if (!y) return;
-      const cur = byYear.get(y) || { label: y, total: 0, featured: 0 };
+      const cur = byYear.get(y) || { label: y, total: 0, featured: 0, published: 0 };
       cur.total += r.total || 0;
       cur.featured += r.featured || 0;
+      cur.published += r.published || 0;
       byYear.set(y, cur);
     });
     buckets = Array.from(byYear.values()).sort((a, b) => a.label.localeCompare(b.label));
   } else {
-    buckets = mediaTimelineRaw.map(r => ({ label: r.month, total: r.total || 0, featured: r.featured || 0 }));
+    buckets = mediaTimelineRaw.map(r => ({
+      label: r.month,
+      total: r.total || 0,
+      featured: r.featured || 0,
+      published: r.published || 0,
+    }));
   }
 
   const sumTotal = buckets.reduce((s, b) => s + b.total, 0);
   const sumFeatured = buckets.reduce((s, b) => s + b.featured, 0);
+  const sumPublished = buckets.reduce((s, b) => s + b.published, 0);
   const featPctAll = sumTotal > 0 ? ((sumFeatured / sumTotal) * 100).toFixed(1) : '0.0';
+  const pubPctAll = sumTotal > 0 ? ((sumPublished / sumTotal) * 100).toFixed(1) : '0.0';
   if (totPill) totPill.textContent = `Total: ${sumTotal.toLocaleString()}`;
   if (featPill) featPill.textContent = `Featured: ${sumFeatured.toLocaleString()} (${featPctAll}%)`;
+  if (pubPill) pubPill.textContent = `Published (v3): ${sumPublished.toLocaleString()} (${pubPctAll}%)`;
 
   const maxTotal = Math.max(1, ...buckets.map(b => b.total));
   const maxFeatured = Math.max(1, ...buckets.map(b => b.featured));
+  const maxPublished = Math.max(1, ...buckets.map(b => b.published));
 
   const n = buckets.length;
   const colStep = mediaTimelineGranularity === 'year' ? Math.max(24, Math.floor(880 / Math.max(1, n))) : 4;
   const barW = mediaTimelineGranularity === 'year' ? Math.max(12, Math.floor(colStep * 0.68)) : 3;
-  const padL = 42;
+  const padL = 48;
   const padR = 12;
   const svgW = Math.max(680, padL + n * colStep + padR);
 
-  // Top band: Featured Assets (y=14..68 -> height 54)
-  // Bottom band: Total Assets (y=86..178 -> height 92)
-  // Time axis labels: y=194
-  const featTop = 14;
-  const featH = 54;
+  // Band 1 (Top): Published Assets (y=12..54 -> height 42)
+  // Band 2 (Middle): Featured Assets (y=68..120 -> height 52)
+  // Band 3 (Bottom): Total Assets (y=136..226 -> height 90)
+  // Time axis labels: y=242
+  const pubTop = 12;
+  const pubH = 42;
+  const pubBase = pubTop + pubH;
+
+  const featTop = 68;
+  const featH = 52;
   const featBase = featTop + featH;
 
-  const totTop = 86;
-  const totH = 92;
+  const totTop = 136;
+  const totH = 90;
   const totBase = totTop + totH;
-  const svgH = 202;
+  const svgH = 248;
 
   const barsSvg: string[] = [];
   const ticksSvg: string[] = [];
@@ -486,15 +503,20 @@ function renderMediaTimelineChart(): void {
 
   buckets.forEach((b, idx) => {
     const x = padL + idx * colStep;
+    const pBarH = b.published > 0 ? Math.max(2, Math.round((b.published / maxPublished) * pubH)) : 0;
     const fBarH = b.featured > 0 ? Math.max(2, Math.round((b.featured / maxFeatured) * featH)) : 0;
     const tBarH = b.total > 0 ? Math.max(2, Math.round((b.total / maxTotal) * totH)) : 0;
+    const pY = pubBase - pBarH;
     const fY = featBase - fBarH;
     const tY = totBase - tBarH;
     const pct = b.total > 0 ? ((b.featured / b.total) * 100).toFixed(1) : '0.0';
 
     barsSvg.push(
-      `<g class="tl-col" data-label="${escapeHtml(b.label)}" data-total="${b.total}" data-featured="${b.featured}" data-pct="${pct}" style="cursor: pointer;">` +
-        `<rect x="${x}" y="${featTop}" width="${colStep}" height="${totBase - featTop}" fill="transparent" />` +
+      `<g class="tl-col" data-label="${escapeHtml(b.label)}" data-total="${b.total}" data-featured="${b.featured}" data-published="${b.published}" data-pct="${pct}" style="cursor: pointer;">` +
+        `<rect x="${x}" y="${pubTop}" width="${colStep}" height="${totBase - pubTop}" fill="transparent" />` +
+        (pBarH > 0
+          ? `<rect class="tl-bar-pub" x="${x}" y="${pY}" width="${barW}" height="${pBarH}" rx="1" fill="#fbbf24" opacity="0.92" />`
+          : '') +
         (fBarH > 0
           ? `<rect class="tl-bar-feat" x="${x}" y="${fY}" width="${barW}" height="${fBarH}" rx="1" fill="#34d399" opacity="0.92" />`
           : '') +
@@ -517,6 +539,10 @@ function renderMediaTimelineChart(): void {
 
   chartEl.innerHTML = `
     <svg width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" style="display: block; min-width: 100%;">
+      <text x="4" y="${pubTop + 8}" fill="#fbbf24" font-size="9" font-family="ui-monospace, monospace">📢 ${maxPublished.toLocaleString()}</text>
+      <text x="4" y="${pubBase - 2}" fill="#64748b" font-size="8.5" font-family="ui-monospace, monospace">Pub (v3)</text>
+      <line x1="${padL}" y1="${pubBase}" x2="${svgW - padR}" y2="${pubBase}" stroke="rgba(251,191,36,0.28)" stroke-width="1" />
+
       <text x="4" y="${featTop + 8}" fill="#34d399" font-size="9" font-family="ui-monospace, monospace">★ ${maxFeatured.toLocaleString()}</text>
       <text x="4" y="${featBase - 2}" fill="#64748b" font-size="8.5" font-family="ui-monospace, monospace">Featured</text>
       <line x1="${padL}" y1="${featBase}" x2="${svgW - padR}" y2="${featBase}" stroke="rgba(52,211,153,0.28)" stroke-width="1" />
@@ -535,14 +561,16 @@ function renderMediaTimelineChart(): void {
       const lbl = g.dataset.label || '';
       const tot = Number(g.dataset.total || '0');
       const feat = Number(g.dataset.featured || '0');
+      const pub = Number(g.dataset.published || '0');
       const pct = g.dataset.pct || '0.0';
       if (readoutEl) {
-        readoutEl.textContent = `${lbl} · Total: ${tot.toLocaleString()} · Featured: ${feat.toLocaleString()} (${pct}%)`;
+        readoutEl.textContent = `${lbl} · Total: ${tot.toLocaleString()} · Featured: ${feat.toLocaleString()} (${pct}%) · Published (v3): ${pub.toLocaleString()}`;
         readoutEl.style.color = '#e2e8f0';
       }
-      g.querySelectorAll('rect.tl-bar-feat, rect.tl-bar-tot').forEach(r => r.setAttribute('opacity', '1'));
+      g.querySelectorAll('rect.tl-bar-pub, rect.tl-bar-feat, rect.tl-bar-tot').forEach(r => r.setAttribute('opacity', '1'));
     });
     g.addEventListener('mouseleave', () => {
+      g.querySelectorAll('rect.tl-bar-pub').forEach(r => r.setAttribute('opacity', '0.92'));
       g.querySelectorAll('rect.tl-bar-feat').forEach(r => r.setAttribute('opacity', '0.92'));
       g.querySelectorAll('rect.tl-bar-tot').forEach(r => r.setAttribute('opacity', '0.88'));
     });
