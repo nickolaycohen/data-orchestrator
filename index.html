@@ -2551,6 +2551,25 @@
               title="Toggle full device & EXIF details (I key)" style="flex-shrink: 0;">ⓘ Details</button>
           </div>
 
+          <!-- Inline Single-Asset Tag Editor -->
+          <div id="cleanup-preview-tag-editor"
+            style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; padding: 0.35rem 0.6rem; border-radius: 6px; background: rgba(15, 23, 42, 0.55); border: 1px solid var(--border-subtle);">
+            <span class="font-mono text-muted" style="font-size: 0.68rem;">🏷️ Tag Asset:</span>
+            <select id="preview-tag-category-select" class="form-control"
+              style="width: auto; min-width: 105px; margin-top: 0; padding: 0.18rem 0.4rem; font-size: 0.7rem;">
+              <option value="location">📍 Where</option>
+              <option value="activity">🎯 What</option>
+              <option value="people">👥 People</option>
+              <option value="family_member">👪 Family</option>
+              <option value="when">📅 When</option>
+            </select>
+            <input type="text" id="preview-tag-value-input" class="form-control"
+              placeholder="Add tag to this asset (Enter)..."
+              style="flex: 1; min-width: 170px; max-width: 280px; margin-top: 0; padding: 0.18rem 0.5rem; font-size: 0.72rem;" />
+            <button type="button" class="btn btn-xs btn-cyan" id="btn-preview-add-tag" style="padding: 0.18rem 0.55rem; font-size: 0.7rem;">+ Add Tag</button>
+            <span class="font-mono text-muted" id="preview-tag-status-note" style="font-size: 0.68rem;"></span>
+          </div>
+
           <!-- Device Identification Metadata Grid (Collapsed by default to maximize image stage) -->
           <div class="cleanup-preview-meta-grid collapsed" id="cleanup-preview-meta-grid">
             <div class="cleanup-preview-meta-item">

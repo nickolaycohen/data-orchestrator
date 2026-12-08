@@ -42,6 +42,84 @@ def get_single_asset_tags(asset_id: str):
         return {"ok": False, "asset_id": aid, "tags": [], "error": str(e)}
 
 
+class SingleAssetTagUpdateRequest(_media_mod.BaseModel):
+    action: str = "add"  # "add" | "remove"
+    category: str = "activity"
+    tag_value: str
+
+
+@router.post("/asset-tags/{asset_id}")
+def update_single_asset_tag(asset_id: str, req: SingleAssetTagUpdateRequest):
+    """Add or remove a single DB tag on an individual asset (updating moment_tags and assets.tags_metadata_json)."""
+    if not _media_mod.MEDIA_DB_PATH or not _media_mod.MEDIA_DB_PATH.exists():
+        return {"ok": False, "error": "Media database unavailable"}
+
+    aid = (asset_id or "").strip()
+    if not aid:
+        return {"ok": False, "error": "asset_id is required"}
+
+    action = (req.action or "add").strip().lower()
+    cat = (req.category or "activity").strip().lower()
+    if cat not in _media_mod._TAG_CAT_DISPLAY:
+        cat = "activity"
+    val = re.sub(r"\s+", " ", (req.tag_value or "").strip())
+    if not val:
+        return {"ok": False, "error": "tag_value is required"}
+
+    try:
+        with _media_mod._planner_db_lock(f"Asset Tag ({action}): {val}"), contextlib.closing(
+            _media_mod._open_rw_media_db(30.0)
+        ) as conn:
+            cur = conn.cursor()
+            _ensure_moment_tag_tables(cur)
+            row = cur.execute("SELECT MomentsAlbumName FROM assets WHERE asset_id = ?", (aid,)).fetchone()
+            if not row:
+                return {"ok": False, "error": f"Asset '{aid}' not found"}
+            mom_name = str(row[0] or "").strip()
+
+            if action == "remove":
+                cur.execute(
+                    "DELETE FROM moment_tags WHERE asset_id = ? AND LOWER(TRIM(tag_value)) = LOWER(?)",
+                    (aid, val),
+                )
+            else:
+                exists = cur.execute(
+                    "SELECT 1 FROM moment_tags WHERE asset_id = ? AND LOWER(TRIM(tag_value)) = LOWER(?) LIMIT 1",
+                    (aid, val),
+                ).fetchone()
+                if not exists:
+                    cur.execute(
+                        """
+                        INSERT INTO moment_tags (moment_name, category, tag_value, include_in_name, source, asset_id, created_at_utc)
+                        VALUES (?, ?, ?, 1, 'asset_preview', ?, datetime('now'))
+                        """,
+                        (mom_name, cat, val, aid),
+                    )
+
+            existing_tags = _media_mod._load_per_asset_tags_map(cur, [aid]).get(aid, [])
+            if action == "remove":
+                active_tags = [
+                    t for t in existing_tags
+                    if str(t.get("tag_value") or "").strip().lower() != val.lower()
+                ]
+            else:
+                active_tags = list(existing_tags)
+                if not any(str(t.get("tag_value") or "").strip().lower() == val.lower() for t in active_tags):
+                    active_tags.append({"category": cat, "tag_value": val, "include_in_name": True})
+
+            _media_mod._persist_single_asset_tags_metadata(cur, aid, mom_name, active_tags, session_id=None)
+            _media_mod._commit_with_retry(conn)
+            updated_tags = _media_mod._load_per_asset_tags_map(cur, [aid]).get(aid, [])
+            return {
+                "ok": True,
+                "asset_id": aid,
+                "action": action,
+                "tags": updated_tags,
+            }
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
 def _backfill_assets_tags_metadata(cur: sqlite3.Cursor) -> int:
     """Populate assets.tags_metadata_json from active moment_tags for assets not yet initialized."""
     rows = cur.execute(
