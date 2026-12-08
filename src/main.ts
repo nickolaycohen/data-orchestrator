@@ -21,6 +21,7 @@ import {
   setupPlannerOverview,
   updateClustersBgSyncStatus
 } from './modules/planner.ts';
+import { createEmptyTaggingState, renderTaggingEngineCard } from './modules/disjointModal.ts';
 import {
   fetchMergeLog,
   setupUtilities,
@@ -43,7 +44,7 @@ document.addEventListener('DOMContentLoaded', () => {
   setupModals();
   setupRefresh();
   setupUtilities();
-  setupMediaCleanup();
+  setupMediaCleanup({ createEmptyTaggingState, renderTaggingEngineCard });
   setupPlannerOverview(fetchExecutorMonitor, fetchMediaMetrics);
 
   document.querySelectorAll<HTMLButtonElement>('.media-timeline-gran-btn').forEach(btn => {

@@ -29,12 +29,81 @@ def get_single_asset_tags(asset_id: str):
             cur = conn.cursor()
             _ensure_moment_tag_tables(cur)
             tags_map = _media_mod._load_per_asset_tags_map(cur, [aid])
+            asset_tags = tags_map.get(aid, [])
             row = cur.execute("SELECT MomentsAlbumName FROM assets WHERE asset_id = ?", (aid,)).fetchone()
+            mom_name = str(row[0] or "").strip() if row else ""
+
+            last_tag_session = None
+            merged_tags = list(asset_tags)
+            if mom_name:
+                row_saved_tags = _fetch_moment_summary_tag_rows(cur, mom_name)
+                cur.execute(
+                    """
+                    SELECT session_id, moment_name, apply_to_folder_name, composed_name, selected_tags_json, asset_count, created_at_utc
+                    FROM moment_tag_sessions
+                    WHERE TRIM(LOWER(moment_name)) = TRIM(LOWER(?))
+                    ORDER BY session_id DESC
+                    LIMIT 1
+                    """,
+                    (mom_name,),
+                )
+                sess_row = cur.fetchone()
+                sess_inc_by_val: dict[str, bool] = {}
+                parsed_sess_tags: list[dict] = []
+                if sess_row and sess_row[4]:
+                    try:
+                        parsed = json.loads(sess_row[4])
+                        if isinstance(parsed, list) and parsed:
+                            parsed_sess_tags = parsed
+                            for st in parsed:
+                                if isinstance(st, dict) and st.get("tag_value"):
+                                    sess_inc_by_val[str(st["tag_value"]).strip().lower()] = bool(st.get("include_in_name", True))
+                    except Exception:
+                        pass
+
+                merged_raw, _ = _merge_tag_lists(asset_tags, row_saved_tags, set())
+                cnt_by_val = {t["tag_value"].lower(): t["tagged_asset_count"] for t in row_saved_tags}
+                row_inc_by_val = {t["tag_value"].lower(): bool(t.get("include_in_name", True)) for t in row_saved_tags}
+                merged_tags = [
+                    {
+                        "category": t["category"],
+                        "tag_value": t["tag_value"],
+                        "include_in_name": row_inc_by_val.get(
+                            t["tag_value"].lower(),
+                            sess_inc_by_val.get(t["tag_value"].lower(), bool(t.get("include_in_name", True))),
+                        ),
+                        "tagged_asset_count": cnt_by_val.get(t["tag_value"].lower(), 1 if asset_tags else 0),
+                    }
+                    for t in merged_raw
+                ]
+                has_named_session = bool(sess_row and bool(sess_row[2]))
+                folder_ref = (sess_row[3] or "").strip() if (sess_row and sess_row[2] and (sess_row[3] or "").strip()) else mom_name
+                merged_tags = _reconcile_include_in_name_with_folder(
+                    merged_tags,
+                    folder_ref or mom_name,
+                    has_named_session=has_named_session,
+                )
+                sess_tags_for_summary: list[dict] = parsed_sess_tags or merged_tags
+                metadata_summary = _media_mod._format_metadata_summary_str(merged_tags)
+                if sess_row:
+                    last_tag_session = {
+                        "session_id": int(sess_row[0]),
+                        "moment_name": sess_row[1],
+                        "apply_to_folder_name": bool(sess_row[2]),
+                        "composed_name": sess_row[3] or "",
+                        "asset_count": int(sess_row[5] or 0),
+                        "created_at_utc": sess_row[6] or "",
+                        "metadata_summary": _media_mod._format_metadata_summary_str(sess_tags_for_summary) or metadata_summary,
+                    }
+
             return {
                 "ok": True,
                 "asset_id": aid,
-                "moment_name": (row[0] or "") if row else "",
-                "tags": tags_map.get(aid, []),
+                "moment_name": mom_name,
+                "tags": merged_tags,
+                "last_tag_session": last_tag_session,
+                "tag_db_counts": _compute_tag_db_counts(cur),
+                "tag_catalog_by_category": _compute_tag_catalog_by_category(cur),
             }
         finally:
             conn.close()
@@ -982,8 +1051,8 @@ def save_moment_tags(req: SaveMomentTagsRequest):
         return {"ok": False, "error": "Media database unavailable"}
 
     m_name = (req.moment_name or "").strip()
-    if not m_name:
-        return {"ok": False, "error": "moment_name is required"}
+    if not m_name and not (req.asset_ids or []):
+        return {"ok": False, "error": "moment_name or asset_ids is required"}
 
 
     clean_tags = _normalize_unique_moment_tags(req.tags or [])
@@ -1009,47 +1078,68 @@ def save_moment_tags(req: SaveMomentTagsRequest):
             cur = conn.cursor()
             _ensure_moment_tag_tables(cur)
 
-            if not clean_aids or req.include_all_moment_assets:
+            if (not clean_aids or req.include_all_moment_assets) and m_name:
                 for aid in _collect_moment_asset_ids(cur, m_name):
                     if aid and aid not in seen_aids:
                         seen_aids.add(aid)
                         clean_aids.append(aid)
 
-            target_ids_for_rows = ["", *clean_aids]
+            target_ids_for_rows = ["", *clean_aids] if m_name else list(clean_aids)
             removed_count = 0
-            if removed_lc:
+            if removed_lc and target_ids_for_rows:
                 ph_rem = ",".join("?" for _ in removed_lc)
                 sorted_rem = sorted(removed_lc)
                 for off in range(0, len(target_ids_for_rows), 400):
                     chunk_ids = target_ids_for_rows[off : off + 400]
                     ph_ids = ",".join("?" for _ in chunk_ids)
-                    cur.execute(
-                        f"""
-                        DELETE FROM moment_tags
-                        WHERE TRIM(LOWER(moment_name)) = TRIM(LOWER(?))
-                          AND asset_id IN ({ph_ids})
-                          AND LOWER(tag_value) IN ({ph_rem})
-                        """,
-                        [m_name, *chunk_ids, *sorted_rem],
-                    )
+                    if m_name:
+                        cur.execute(
+                            f"""
+                            DELETE FROM moment_tags
+                            WHERE TRIM(LOWER(moment_name)) = TRIM(LOWER(?))
+                              AND asset_id IN ({ph_ids})
+                              AND LOWER(tag_value) IN ({ph_rem})
+                            """,
+                            [m_name, *chunk_ids, *sorted_rem],
+                        )
+                    else:
+                        cur.execute(
+                            f"""
+                            DELETE FROM moment_tags
+                            WHERE asset_id IN ({ph_ids})
+                              AND LOWER(tag_value) IN ({ph_rem})
+                            """,
+                            [*chunk_ids, *sorted_rem],
+                        )
                     removed_count += cur.rowcount or 0
 
             existing_by_aid: dict[str, list[dict]] = {}
             all_target_existing: list[dict] = []
-            if req.merge_existing:
+            if req.merge_existing and target_ids_for_rows:
                 for off in range(0, len(target_ids_for_rows), 400):
                     chunk_ids = target_ids_for_rows[off : off + 400]
                     ph_ids = ",".join("?" for _ in chunk_ids)
-                    cur.execute(
-                        f"""
-                        SELECT asset_id, category, tag_value, include_in_name
-                        FROM moment_tags
-                        WHERE TRIM(LOWER(moment_name)) = TRIM(LOWER(?))
-                          AND asset_id IN ({ph_ids})
-                        ORDER BY id ASC
-                        """,
-                        [m_name, *chunk_ids],
-                    )
+                    if m_name:
+                        cur.execute(
+                            f"""
+                            SELECT asset_id, category, tag_value, include_in_name
+                            FROM moment_tags
+                            WHERE TRIM(LOWER(moment_name)) = TRIM(LOWER(?))
+                              AND asset_id IN ({ph_ids})
+                            ORDER BY id ASC
+                            """,
+                            [m_name, *chunk_ids],
+                        )
+                    else:
+                        cur.execute(
+                            f"""
+                            SELECT asset_id, category, tag_value, include_in_name
+                            FROM moment_tags
+                            WHERE asset_id IN ({ph_ids})
+                            ORDER BY id ASC
+                            """,
+                            chunk_ids,
+                        )
                     for row_aid, cat, val, inc in cur.fetchall():
                         item = {
                             "category": (cat or "").strip().lower(),

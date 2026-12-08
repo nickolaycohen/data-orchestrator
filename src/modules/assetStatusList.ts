@@ -1,0 +1,201 @@
+import type { TopRatedAssetStatusItem } from '../types/api.ts';
+import { candidateAssetMeta, escapeHtml } from '../utils/formatters.ts';
+import { openCleanupPreviewModal } from './cleanup.ts';
+
+export type OpenResolveDisjointModalFn = (
+  momentName: string,
+  suggestedTarget?: string,
+  options?: { assetIds?: string[]; isUnassignedCluster?: boolean; isHistoricalMoment?: boolean; isCurateM200?: boolean }
+) => Promise<void>;
+
+export interface RenderAssetStatusListOptions {
+  listEl: HTMLElement;
+  items: TopRatedAssetStatusItem[];
+  emptyMessage: string;
+  groupLabel: string;
+  showFeaturedFolders?: boolean;
+  openResolveDisjointModal?: OpenResolveDisjointModalFn | null;
+  focusGroupingByName?: ((momentName: string) => void) | null;
+}
+
+export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void {
+  const {
+    listEl,
+    items,
+    emptyMessage,
+    groupLabel,
+    showFeaturedFolders = false,
+    openResolveDisjointModal = null,
+    focusGroupingByName = null,
+  } = opts;
+
+  if (!items.length) {
+    listEl.innerHTML = `<div class="text-center text-muted font-mono" style="padding: 1.25rem; font-size: 0.76rem;">${escapeHtml(emptyMessage)}</div>`;
+    return;
+  }
+
+  const groupIds = items.map(x => x.asset_id).filter(Boolean);
+  items.forEach(a => {
+    if (!a.asset_id) return;
+    candidateAssetMeta.set(a.asset_id, {
+      asset_id: a.asset_id,
+      filename: a.original_filename,
+      original_filename: a.original_filename,
+      camera_model: a.device || 'Library',
+      primary_owner: '',
+      month: a.month || (a.date_created_utc || '').slice(0, 7),
+      date_created_utc: a.date_created_utc || '',
+      capture_timestamp: a.date_created_utc || '',
+      file_size_bytes: 0,
+      bytes: 0,
+      file_size_mb: 0,
+      score_normalized: a.score_normalized,
+      score_quartile: '',
+      assigned_moment: a.subevent || a.organizer_moment_name || a.moment_name || '',
+      media_type: /\.(mov|mp4|m4v|avi|mpg)$/i.test(a.original_filename) ? 'video' : 'photo',
+      duration_sec: 0,
+      width: 0,
+      height: 0,
+      fps: 0,
+    });
+  });
+
+  listEl.innerHTML = items
+    .map(a => {
+      const hasSub = Boolean(a.subevent);
+      const hasUmb = Boolean(a.umbrella_event);
+      const eventName = a.organizer_moment_name || a.moment_name || '';
+      const hasEvent = Boolean(eventName);
+
+      const umbPill = hasUmb
+        ? `<button type="button" class="badge badge-xs badge-cyan font-mono btn-asset-status-focus-pill" data-moment-name="${escapeHtml(a.umbrella_event || '')}" title="Filter Unified Groupings Explorer to Umbrella Event '${escapeHtml(a.umbrella_event || '')}'" style="cursor: pointer; border: none;">☂️ ${escapeHtml(a.umbrella_event || '')}</button>`
+        : '';
+      const subPill = hasSub
+        ? `<button type="button" class="badge badge-xs badge-purple font-mono btn-asset-status-focus-pill" data-moment-name="${escapeHtml(a.subevent || '')}" title="Filter Unified Groupings Explorer to Subevent '${escapeHtml(a.subevent || '')}'" style="cursor: pointer; border: none;">🌿 ${escapeHtml(a.subevent || '')}</button>`
+        : '';
+      const evPill =
+        hasEvent && a.moment_name !== a.subevent
+          ? `<button type="button" class="badge badge-xs badge-blue font-mono btn-asset-status-focus-pill" data-moment-name="${escapeHtml(eventName)}" title="Filter Unified Groupings Explorer to Event / Moment '${escapeHtml(eventName)}'" style="cursor: pointer; border: none;">🏷️ ${escapeHtml(eventName)}</button>`
+          : '';
+      const statusPill = a.organizer_moment_status
+        ? `<span class="badge badge-xs ${
+            a.organizer_moment_status.startsWith('M500')
+              ? 'badge-green'
+              : a.organizer_moment_status.startsWith('M400')
+                ? 'badge-purple'
+                : 'badge-amber'
+          } font-mono">${escapeHtml(a.organizer_moment_status)}</span>`
+        : '';
+      const unassignedPill =
+        !hasEvent && !hasSub && !hasUmb
+          ? '<span class="badge badge-xs badge-red font-mono">⚠️ Unassigned</span>'
+          : '';
+      const tagMomentBtn =
+        !hasEvent && !hasSub && !hasUmb && openResolveDisjointModal
+          ? `<button type="button" class="btn btn-xs btn-cyan btn-asset-status-tag-moment" data-asset-id="${escapeHtml(a.asset_id)}" data-filename="${escapeHtml(a.original_filename)}" data-date="${escapeHtml((a.date_created_utc || '').slice(0, 10))}" title="Open Moment Tagging dialog for this asset and nearby unassigned assets" style="padding: 0.1rem 0.45rem; font-size: 0.67rem;">🏷️ Tag Moment</button>`
+          : '';
+      const featuredFolderPills = showFeaturedFolders
+        ? (a.featured_folders || [])
+            .map(fnm => {
+              const isPpl = fnm.toLowerCase().includes('people');
+              return `<span class="badge badge-xs ${isPpl ? 'badge-cyan' : 'badge-blue'} font-mono" title="Featured Folder: ${escapeHtml(fnm)}">${isPpl ? '👥' : '🏛️'} ${escapeHtml(fnm)}</span>`;
+            })
+            .join(' ')
+        : '';
+      const orgFolders = a.media_organizer_folders
+        ? `<span class="font-mono text-muted" style="font-size: 0.67rem;" title="${escapeHtml(a.media_organizer_folders)}">⚡ ${escapeHtml(a.media_organizer_folders)}</span>`
+        : '';
+      const pipelinePill = a.pipeline_version
+        ? a.pipeline_version === 'v1'
+          ? `<span class="badge badge-xs badge-amber font-mono" title="Legacy v1 (All-Media Library) pipeline — needs re-curation &amp; republishing">⚠️ v1 · All-Media</span>`
+          : a.pipeline_version === 'v2'
+            ? `<span class="badge badge-xs badge-blue font-mono" title="v2 (Media Organizer Photos Library) pipeline">📦 v2 · Media Organizer Lib</span>`
+            : `<span class="badge badge-xs badge-green font-mono" title="v3 (Media Organizer DB-first) pipeline">🗄️ v3 · Media Organizer DB</span>`
+        : '';
+      const thirdLineHtml =
+        featuredFolderPills || pipelinePill || orgFolders
+          ? `<div style="margin-top: 0.12rem; display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">${featuredFolderPills}${pipelinePill}${orgFolders}</div>`
+          : '';
+
+      return `
+        <div class="publish-asset-row${hasEvent || hasSub || hasUmb ? ' is-selected' : ' is-unselected-grey'}">
+          <div class="publish-asset-left">
+            <button type="button" class="disjoint-row-thumb-btn btn-asset-status-preview" data-asset-id="${escapeHtml(a.asset_id)}" title="Open Asset Preview" style="width: 40px; height: 40px;">
+              <img src="/api/media/cleanup/thumbnail/${encodeURIComponent(a.asset_id)}" alt="${escapeHtml(a.original_filename)}" loading="lazy" />
+            </button>
+            <div style="min-width: 0; flex: 1;">
+              <div class="font-mono" style="font-size: 0.75rem; font-weight: 600; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                #${a.rank} · ${escapeHtml(a.original_filename)}
+              </div>
+              <div style="display: flex; align-items: center; gap: 0.35rem; margin-top: 0.15rem; flex-wrap: wrap;">
+                <span class="font-mono text-amber" style="font-size: 0.7rem; font-weight: 700;">⭐ ${a.score_normalized.toFixed(4)}</span>
+                <span class="font-mono text-muted" style="font-size: 0.68rem;">${escapeHtml(a.date_created_utc)}</span>
+                ${a.device ? `<span class="badge badge-xs badge-outline font-mono">${escapeHtml(a.device)}</span>` : ''}
+                ${statusPill}
+                ${umbPill}
+                ${subPill}
+                ${evPill}
+                ${unassignedPill}
+                ${tagMomentBtn}
+              </div>
+              ${thirdLineHtml}
+            </div>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  listEl.querySelectorAll<HTMLButtonElement>('.btn-asset-status-preview').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const aid = btn.dataset.assetId || '';
+      if (aid) {
+        openCleanupPreviewModal(aid, {
+          assetIds: groupIds,
+          groupLabel,
+          hideMarkRemoved: true,
+        });
+      }
+    });
+  });
+
+  listEl.querySelectorAll<HTMLButtonElement>('.btn-asset-status-focus-pill').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const mName = btn.dataset.momentName || '';
+      if (mName && focusGroupingByName) {
+        focusGroupingByName(mName);
+      }
+    });
+  });
+
+  listEl.querySelectorAll<HTMLButtonElement>('.btn-asset-status-tag-moment').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const aid = btn.dataset.assetId || '';
+      const fn = btn.dataset.filename || '';
+      const dt = btn.dataset.date || 'Event';
+      if (!aid || !openResolveDisjointModal) return;
+      const origText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '🏷️ Finding nearby...';
+      try {
+        const qs = new URLSearchParams({ asset_id: aid, hours: '24' });
+        const res = await fetch(`/api/media/planner/unassigned-nearby?${qs.toString()}`);
+        const d = await res.json();
+        const assetIds: string[] = Array.isArray(d?.asset_ids) && d.asset_ids.length ? d.asset_ids : [aid];
+        const title = d?.suggested_title || `Unassigned ${dt} (${fn || aid.slice(0, 8)})`;
+        await openResolveDisjointModal(title, '', {
+          assetIds,
+          isUnassignedCluster: true,
+        });
+      } catch {
+        await openResolveDisjointModal(`Unassigned ${dt} (${fn || aid.slice(0, 8)})`, '', {
+          assetIds: [aid],
+          isUnassignedCluster: true,
+        });
+      } finally {
+        btn.disabled = false;
+        if (origText) btn.textContent = origText;
+      }
+    });
+  });
+}

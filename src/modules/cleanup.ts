@@ -76,7 +76,41 @@ function syncSelectedDeviceToScope(): void {
   }
 }
 
-export function setupMediaCleanup(): void {
+export interface MediaCleanupTaggingDeps {
+  createEmptyTaggingState: (
+    mountId: string,
+    titleLabel: string,
+    showCopyFromDisjointBtn: boolean,
+    getSelectedAssetIds: () => string[]
+  ) => any;
+  renderTaggingEngineCard: (state: any) => void;
+}
+
+let previewTaggingDeps: MediaCleanupTaggingDeps | null = null;
+let previewAssetTagState: any = null;
+let cachedPreviewTagCatalog: Record<string, any[]> | null = null;
+
+export function setupMediaCleanup(taggingDeps?: MediaCleanupTaggingDeps): void {
+  if (taggingDeps) {
+    previewTaggingDeps = taggingDeps;
+    previewAssetTagState = taggingDeps.createEmptyTaggingState(
+      'cleanup-preview-tagging-mount',
+      '🏷️ Asset Tagging Engine',
+      false,
+      () => (previewModalAssetId ? [previewModalAssetId] : [])
+    );
+    previewAssetTagState.hideSaveUseBtn = true;
+    previewAssetTagState.saveOnlyLabel = '💾 Save Asset Tags';
+    previewAssetTagState.onTagsChanged = () => {};
+    previewAssetTagState.onSavedTags = (savedTags: MomentTagItem[]) => {
+      if (!previewModalAssetId) return;
+      previewAssetTagsCache.set(previewModalAssetId, savedTags);
+      const meta = candidateAssetMeta.get(previewModalAssetId);
+      if (meta) meta.asset_tags = savedTags;
+      const tagsEl = document.getElementById('cleanup-preview-tags');
+      if (tagsEl) renderPreviewAssetTagChips(tagsEl, savedTags);
+    };
+  }
   // 0a. Family vs. All Owners Scope Toggle
   document.querySelectorAll<HTMLElement>('#cleanup-family-scope-toggle .cleanup-scope-btn').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -316,23 +350,6 @@ export function setupMediaCleanup(): void {
 
   document.getElementById('btn-preview-select-log-top')?.addEventListener('click', () => {
     selectRecommendedLogTopInPreview();
-  });
-
-  const submitPreviewInlineTag = () => {
-    const catSel = document.getElementById('preview-tag-category-select') as HTMLSelectElement | null;
-    const valInp = document.getElementById('preview-tag-value-input') as HTMLInputElement | null;
-    const cat = catSel?.value || 'activity';
-    const val = (valInp?.value || '').trim();
-    if (val) {
-      void mutatePreviewAssetTag('add', cat, val);
-    }
-  };
-  document.getElementById('btn-preview-add-tag')?.addEventListener('click', submitPreviewInlineTag);
-  document.getElementById('preview-tag-value-input')?.addEventListener('keydown', e => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      submitPreviewInlineTag();
-    }
   });
 
   document.getElementById('cleanup-preview-filmstrip')?.addEventListener(
@@ -1876,9 +1893,9 @@ function renderPreviewAssetTagChips(container: HTMLElement, tags: MomentTagItem[
   const chipsHtml = tags
     .map(
       t =>
-        `<span class="badge badge-xs ${previewTagBadgeClass(t.category)} font-mono" style="display: inline-flex; align-items: center; gap: 0.25rem;" title="Category: ${escapeHtml(
+        `<span class="badge badge-xs ${previewTagBadgeClass(t.category)} font-mono" title="Category: ${escapeHtml(
           t.category
-        )}">${escapeHtml(t.category)}: ${escapeHtml(t.tag_value)}<button type="button" class="btn-preview-remove-tag" data-tag-cat="${escapeHtml(t.category)}" data-tag-val="${escapeHtml(t.tag_value)}" title="Remove tag '${escapeHtml(t.tag_value)}'" style="background:none;border:none;color:inherit;cursor:pointer;padding:0 0.1rem;font-size:0.72rem;line-height:1;opacity:0.8;">×</button></span>`
+        )}">${escapeHtml(t.category)}: ${escapeHtml(t.tag_value)}</span>`
     )
     .join('');
   container.innerHTML = chipsHtml;
@@ -1886,72 +1903,11 @@ function renderPreviewAssetTagChips(container: HTMLElement, tags: MomentTagItem[
     compactTagsEl.innerHTML = tags
       .map(
         t =>
-          `<span class="badge badge-xs ${previewTagBadgeClass(t.category)} font-mono" style="font-size: 0.62rem; display: inline-flex; align-items: center; gap: 0.2rem;">🏷️ ${escapeHtml(
+          `<span class="badge badge-xs ${previewTagBadgeClass(t.category)} font-mono" style="font-size: 0.62rem;">🏷️ ${escapeHtml(
             t.tag_value
-          )}<button type="button" class="btn-preview-remove-tag" data-tag-cat="${escapeHtml(t.category)}" data-tag-val="${escapeHtml(t.tag_value)}" title="Remove tag '${escapeHtml(t.tag_value)}'" style="background:none;border:none;color:inherit;cursor:pointer;padding:0 0.08rem;font-size:0.68rem;line-height:1;opacity:0.8;">×</button></span>`
+          )}</span>`
       )
       .join('');
-  }
-  const bindRemoveHandlers = (root: HTMLElement | null) => {
-    root?.querySelectorAll<HTMLButtonElement>('.btn-preview-remove-tag').forEach(btn => {
-      btn.addEventListener('click', e => {
-        e.stopPropagation();
-        const cat = btn.dataset.tagCat || 'activity';
-        const val = btn.dataset.tagVal || '';
-        if (val) void mutatePreviewAssetTag('remove', cat, val);
-      });
-    });
-  };
-  bindRemoveHandlers(container);
-  bindRemoveHandlers(compactTagsEl);
-}
-
-async function mutatePreviewAssetTag(action: 'add' | 'remove', category: string, tagValue: string): Promise<void> {
-  const aid = previewModalAssetId;
-  const val = (tagValue || '').trim();
-  if (!aid || !val) return;
-  const statusEl = document.getElementById('preview-tag-status-note');
-  const addBtn = document.getElementById('btn-preview-add-tag') as HTMLButtonElement | null;
-  const inpEl = document.getElementById('preview-tag-value-input') as HTMLInputElement | null;
-  if (statusEl) {
-    statusEl.textContent = action === 'add' ? 'Saving tag...' : 'Removing tag...';
-    statusEl.style.color = '#94a3b8';
-  }
-  if (addBtn) addBtn.disabled = true;
-  try {
-    const res = await fetch(`/api/media/asset-tags/${encodeURIComponent(aid)}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, category, tag_value: val }),
-    });
-    const data = await res.json();
-    if (!res.ok || !data.ok) {
-      if (statusEl) {
-        statusEl.textContent = `❌ ${data.error || `HTTP ${res.status}`}`;
-        statusEl.style.color = '#fca5a5';
-      }
-      return;
-    }
-    const nextTags: MomentTagItem[] = Array.isArray(data.tags) ? data.tags : [];
-    previewAssetTagsCache.set(aid, nextTags);
-    const meta = candidateAssetMeta.get(aid);
-    if (meta) meta.asset_tags = nextTags;
-    const tagsEl = document.getElementById('cleanup-preview-tags');
-    if (tagsEl && previewModalAssetId === aid) {
-      renderPreviewAssetTagChips(tagsEl, nextTags);
-    }
-    if (action === 'add' && inpEl) inpEl.value = '';
-    if (statusEl) {
-      statusEl.textContent = action === 'add' ? `✅ Added "${val}"` : `🗑️ Removed "${val}"`;
-      statusEl.style.color = '#6ee7b7';
-    }
-  } catch (err: any) {
-    if (statusEl) {
-      statusEl.textContent = `❌ ${err?.message || 'Network error'}`;
-      statusEl.style.color = '#fca5a5';
-    }
-  } finally {
-    if (addBtn) addBtn.disabled = false;
   }
 }
 
@@ -2051,8 +2007,31 @@ function renderCleanupPreviewAsset(assetId: string): void {
 
   const compactTagsEl = document.getElementById('cleanup-preview-compact-tags');
   if (compactTagsEl) compactTagsEl.innerHTML = '';
-  const tagStatusNote = document.getElementById('preview-tag-status-note');
-  if (tagStatusNote) tagStatusNote.textContent = '';
+
+  const syncPreviewTaggingEngine = (
+    tags: MomentTagItem[],
+    momentName?: string,
+    catalog?: Record<string, any[]>,
+    lastSession?: any,
+    tagDbCounts?: Record<string, number>
+  ) => {
+    if (!previewAssetTagState || !previewTaggingDeps || previewModalAssetId !== assetId) return;
+    previewAssetTagState.momentName = (momentName ?? c.assigned_moment ?? '').trim();
+    previewAssetTagState.tags = tags.map(t => ({ ...t }));
+    if (catalog) {
+      cachedPreviewTagCatalog = catalog;
+    }
+    if (cachedPreviewTagCatalog) {
+      previewAssetTagState.tagCatalogByCategory = cachedPreviewTagCatalog;
+    }
+    previewAssetTagState.tagDbCounts = tagDbCounts || {};
+    previewAssetTagState.removedTagValues.clear();
+    previewAssetTagState.saveStatusMsg = '';
+    previewAssetTagState.lastSession = lastSession || null;
+    previewAssetTagState.isQueryOpen = false;
+    previewAssetTagState.queryData = null;
+    previewTaggingDeps.renderTaggingEngineCard(previewAssetTagState);
+  };
 
   const tagsEl = document.getElementById('cleanup-preview-tags');
   if (tagsEl) {
@@ -2063,21 +2042,31 @@ function renderCleanupPreviewAsset(assetId: string): void {
       renderPreviewAssetTagChips(tagsEl, previewAssetTagsCache.get(assetId) || []);
     } else {
       tagsEl.innerHTML = '<span class="text-muted">Loading asset tags...</span>';
-      void fetch(`/api/media/asset-tags/${encodeURIComponent(assetId)}`)
-        .then(r => r.json())
-        .then(data => {
-          const tags: MomentTagItem[] = Array.isArray(data?.tags) ? data.tags : [];
-          previewAssetTagsCache.set(assetId, tags);
-          if (previewModalAssetId === assetId) {
-            renderPreviewAssetTagChips(tagsEl, tags);
-          }
-        })
-        .catch(() => {
-          if (previewModalAssetId === assetId) {
+    }
+    void fetch(`/api/media/asset-tags/${encodeURIComponent(assetId)}`)
+      .then(r => r.json())
+      .then(data => {
+        const tags: MomentTagItem[] = Array.isArray(data?.tags) ? data.tags : [];
+        previewAssetTagsCache.set(assetId, tags);
+        if (previewModalAssetId === assetId) {
+          renderPreviewAssetTagChips(tagsEl, tags);
+          syncPreviewTaggingEngine(
+            tags,
+            data?.moment_name || c.assigned_moment || '',
+            data?.tag_catalog_by_category,
+            data?.last_tag_session || null,
+            data?.tag_db_counts || {}
+          );
+        }
+      })
+      .catch(() => {
+        if (previewModalAssetId === assetId) {
+          if (!previewAssetTagsCache.has(assetId)) {
             tagsEl.innerHTML = '<span class="text-muted">—</span>';
           }
-        });
-    }
+          syncPreviewTaggingEngine(previewAssetTagsCache.get(assetId) || [], c.assigned_moment || '');
+        }
+      });
   }
   syncPreviewSelectionControls();
 }

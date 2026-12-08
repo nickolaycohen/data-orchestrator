@@ -211,6 +211,8 @@ export interface TaggingEngineState {
   isQueryOpen: boolean;
   showCopyFromDisjointBtn: boolean;
   hideSaveUseBtn?: boolean;
+  saveOnlyLabel?: string;
+  onSavedTags?: (savedTags: MomentTagItem[]) => void;
   getSelectedAssetIds: () => string[];
   onTagsChanged: () => void;
   onUseForName: (composedName: string) => void;
@@ -1456,7 +1458,7 @@ export function renderTaggingEngineCard(state: TaggingEngineState): void {
 
   const hideInlineEngineSaves =
     state === sourceTagState && resolveDisjointOpenedFromCuration && resolveDisjointRetagExpanded;
-  const saveOnlyLabel = state.hideSaveUseBtn ? '💾 Save DB Tags (This Batch)' : '💾 Save Tags Only (Keep Name)';
+  const saveOnlyLabel = state.saveOnlyLabel || (state.hideSaveUseBtn ? '💾 Save DB Tags (This Batch)' : '💾 Save Tags Only (Keep Name)');
   const saveOnlyBtnHtml = hideInlineEngineSaves
     ? `<span class="badge badge-xs badge-amber font-mono" title="Use the bottom Retag &amp; Reset Pipeline button to apply modified tags and reset pipeline back to M100">⚠️ Submit below to Retag &amp; Reset Pipeline</span>`
     : `<button type="button" class="btn btn-xs btn-outline btn-engine-save-only" ${state.isSaving ? 'disabled' : ''} title="Record tagging session into media_organizer.db for ONLY this Moment's selected assets without changing folder names">
@@ -1754,9 +1756,9 @@ async function queryDbAssetsForEngineState(
 }
 
 export async function saveMomentTagsForState(state: TaggingEngineState, applyToFolderName: boolean): Promise<void> {
-  if (!state.momentName || state.isSaving) return;
-  const composed = composeMomentNameFromTags(state.tags, state.momentName);
   const assetIds = state.getSelectedAssetIds();
+  if ((!state.momentName && !assetIds.length) || state.isSaving) return;
+  const composed = composeMomentNameFromTags(state.tags, state.momentName);
 
   state.isSaving = true;
   state.saveStatusMsg = `Saving DB tags for "${state.momentName}"...`;
@@ -1801,6 +1803,7 @@ export async function saveMomentTagsForState(state: TaggingEngineState, applyToF
     if (Array.isArray(data.saved_tags)) {
       state.tags = data.saved_tags.map(t => ({ ...t }));
     }
+    state.onSavedTags?.(state.tags);
     state.lastSession = {
       session_id: data.session_id || 0,
       moment_name: state.momentName,
