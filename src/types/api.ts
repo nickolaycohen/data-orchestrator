@@ -680,7 +680,7 @@ export interface DisjointDetailAsset {
 }
 
 export interface MomentTagItem {
-  category: 'activity' | 'location' | 'people' | 'when' | 'family_member';
+  category: 'activity' | 'location' | 'people' | 'when' | 'family_member' | 'featured';
   tag_value: string;
   include_in_name: boolean;
   tagged_asset_count?: number;
@@ -1038,7 +1038,7 @@ export interface UnifiedGroupingItem {
     avg_score: number;
   }>;
   manually_curated?: boolean;
-  pipeline_version?: 'v1' | 'v2' | 'v3' | null;
+  pipeline_version?: 'v1' | 'v2' | 'v3' | 'v4' | null;
   pipeline_label?: string | null;
   curation_matches_log?: boolean;
   curation_mismatch_count?: number;
@@ -1264,7 +1264,7 @@ export interface TopRatedAssetStatusItem {
   curated_album?: string | null;
   organizer_moment_name?: string | null;
   organizer_asset_uuid?: string | null;
-  pipeline_version?: 'v1' | 'v2' | 'v3' | null;
+  pipeline_version?: 'v1' | 'v2' | 'v3' | 'v4' | null;
   pipeline_label?: string | null;
   featured_folders?: string[];
 }

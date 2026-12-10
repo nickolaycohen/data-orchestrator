@@ -3,6 +3,7 @@
 // ==========================================================================
 
 import type { CleanupCandidateAsset, CleanupDevice, CleanupDevicesResponse, MomentTagItem } from '../types/api.ts';
+import { openV4PublishLinksModal } from './assetStatusList.ts';
 import {
   candidateAssetMeta,
   escapeHtml,
@@ -101,7 +102,98 @@ export function setupMediaCleanup(taggingDeps?: MediaCleanupTaggingDeps): void {
     );
     previewAssetTagState.hideSaveUseBtn = true;
     previewAssetTagState.saveOnlyLabel = '💾 Save Asset Tags';
+    previewAssetTagState.isAssetLevel = true;
+    previewAssetTagState.momentTagsLocked = false;
+    previewAssetTagState.republishV4Label = '🚀 Republish v4';
     previewAssetTagState.onTagsChanged = () => {};
+    previewAssetTagState.onRepublishAssetV4 = async () => {
+      if (!previewModalAssetId || previewAssetTagState.isSaving) return;
+      const aid = previewModalAssetId;
+      const mName = (previewAssetTagState.momentName || '').trim();
+      previewAssetTagState.isSaving = true;
+      previewAssetTagState.saveStatusOk = true;
+      previewAssetTagState.saveStatusMsg = '🚀 Saving asset tags & republishing via v4 Pipeline to Apple Photos (Featured)...';
+      taggingDeps.renderTaggingEngineCard(previewAssetTagState);
+      try {
+        // Persist current asset-level Featured tags first
+        const saveRes = await fetch('/api/media/memories/tags/save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            moment_name: mName,
+            tags: (previewAssetTagState.tags || []).map((t: MomentTagItem) => ({
+              category: t.category,
+              tag_value: t.tag_value,
+              include_in_name: t.include_in_name
+            })),
+            asset_ids: [aid],
+            apply_to_folder_name: false,
+            merge_existing: true,
+            removed_tags: Array.from(previewAssetTagState.removedTagValues || []),
+            is_asset_level: true
+          })
+        });
+        const saveData = await saveRes.json();
+        if (!saveRes.ok || !saveData.ok) {
+          previewAssetTagState.saveStatusOk = false;
+          previewAssetTagState.saveStatusMsg = `❌ Failed saving asset tags before v4 republish: ${saveData?.error || `HTTP ${saveRes.status}`}`;
+          return;
+        }
+        previewAssetTagState.removedTagValues?.clear();
+        if (Array.isArray(saveData.saved_tags)) {
+          previewAssetTagState.tags = saveData.saved_tags.map((t: MomentTagItem) => ({ ...t }));
+          previewAssetTagState.onSavedTags?.(previewAssetTagState.tags);
+        }
+
+        const repRes = await fetch('/api/media/memories/v4-publish-single', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            asset_id: aid,
+            mode: 'asset',
+            moment_name: mName || null,
+            sync_to_photos: true
+          })
+        });
+        const repData = await repRes.json();
+        if (!repRes.ok || !repData.ok) {
+          previewAssetTagState.saveStatusOk = false;
+          previewAssetTagState.saveStatusMsg = `❌ v4 Asset Publish failed: ${repData?.error || `HTTP ${repRes.status}`}`;
+          return;
+        }
+        const folderPath = String(repData.folder_path || '').trim() || 'Featured';
+        const warnNote = repData.photos_warning ? ` (⚠️ Photos: ${repData.photos_warning})` : '';
+        previewAssetTagState.saveStatusOk = true;
+        previewAssetTagState.saveStatusMsg = `🚀 Published v4 to ${folderPath}${warnNote}`;
+        const meta = candidateAssetMeta.get(aid);
+        openV4PublishLinksModal({
+          assetId: aid,
+          momentName: repData.moment_name || mName,
+          albumName: repData.album_name || '',
+          mode: 'asset',
+          filename: meta?.original_filename || aid.slice(0, 8),
+          folderPath,
+          diskDir: repData.featured_disk_dir_exists
+            ? repData.featured_disk_dir
+            : repData.pub_rec_dir || repData.curated_dir || '',
+          diskDirExists: Boolean(repData.featured_disk_dir_exists || repData.pub_rec_dir_exists || repData.curated_dir_exists),
+          folderKind: repData.featured_disk_dir_exists
+            ? 'featured'
+            : repData.pub_rec_dir_exists
+              ? 'pub_rec'
+              : 'curated',
+          shutterflyUrl: repData.shutterfly_url || '',
+          youtubeUrl: repData.youtube_url || '',
+          photosWarning: repData.photos_warning || ''
+        });
+      } catch (err: any) {
+        previewAssetTagState.saveStatusOk = false;
+        previewAssetTagState.saveStatusMsg = `❌ Network error during v4 republish: ${err?.message || 'Unknown error'}`;
+      } finally {
+        previewAssetTagState.isSaving = false;
+        taggingDeps.renderTaggingEngineCard(previewAssetTagState);
+      }
+    };
     previewAssetTagState.onSavedTags = (savedTags: MomentTagItem[]) => {
       if (!previewModalAssetId) return;
       previewAssetTagsCache.set(previewModalAssetId, savedTags);
@@ -1878,6 +1970,8 @@ function previewTagBadgeClass(cat: string): string {
       return 'badge-blue';
     case 'location':
       return 'badge-amber';
+    case 'featured':
+      return 'badge-amber';
     default:
       return 'badge-outline';
   }
@@ -2013,10 +2107,14 @@ function renderCleanupPreviewAsset(assetId: string): void {
     momentName?: string,
     catalog?: Record<string, any[]>,
     lastSession?: any,
-    tagDbCounts?: Record<string, number>
+    tagDbCounts?: Record<string, number>,
+    momentIsTagged?: boolean,
+    assetHasPeople?: boolean
   ) => {
     if (!previewAssetTagState || !previewTaggingDeps || previewModalAssetId !== assetId) return;
     previewAssetTagState.momentName = (momentName ?? c.assigned_moment ?? '').trim();
+    previewAssetTagState.momentTagsLocked = Boolean(momentIsTagged ?? lastSession);
+    previewAssetTagState.hasPeopleTags = Boolean(assetHasPeople);
     previewAssetTagState.tags = tags.map(t => ({ ...t }));
     if (catalog) {
       cachedPreviewTagCatalog = catalog;
@@ -2055,7 +2153,9 @@ function renderCleanupPreviewAsset(assetId: string): void {
             data?.moment_name || c.assigned_moment || '',
             data?.tag_catalog_by_category,
             data?.last_tag_session || null,
-            data?.tag_db_counts || {}
+            data?.tag_db_counts || {},
+            Boolean(data?.moment_is_tagged ?? data?.last_tag_session),
+            Boolean(data?.asset_has_people)
           );
         }
       })

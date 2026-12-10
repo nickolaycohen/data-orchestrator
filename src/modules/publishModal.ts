@@ -60,6 +60,7 @@ export function setupPublishModal(initDeps: PublishModalDeps): void {
     () => Array.from(publishSelectedAssetIds)
   );
   publishTagState.hideSaveUseBtn = true;
+  publishTagState.allowFeaturedCategory = true;
   publishTagState.onTagsChanged = () => {
     publishTagsDirty = true;
   };
@@ -888,7 +889,18 @@ export async function openPublishMomentModal(momentName: string): Promise<void> 
             publishTagState.familyPool = tagData.name_suggestion.family_member_pool;
           }
           publishTagState.tags = deps.buildTagListFromSuggestion(tagData.saved_tags, tagData.name_suggestion);
-          publishTagsDirty = false;
+          // Ensure high-rated / published Moment has a Featured asset tag applied for v4 pipeline
+          const hasFeaturedTag = publishTagState.tags.some(t => t.category === 'featured');
+          if (!hasFeaturedTag) {
+            publishTagState.tags.push({
+              category: 'featured',
+              tag_value: 'Featured Photos',
+              include_in_name: false
+            });
+            publishTagsDirty = true;
+          } else {
+            publishTagsDirty = false;
+          }
           deps.renderTaggingEngineCard(publishTagState);
         }
       } catch {
@@ -970,6 +982,21 @@ async function submitPublishMoment(): Promise<void> {
   try {
     if (publishTagsDirty && (publishTagState.tags.length > 0 || publishTagState.removedTagValues.size > 0)) {
       await deps.saveMomentTagsForState(publishTagState, false);
+      const featTags = publishTagState.tags.filter(t => t.category === 'featured');
+      if (featTags.length > 0 && assetIds.length > 0) {
+        await fetch('/api/media/memories/tags/save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            moment_name: publishMomentName,
+            tags: featTags.map(t => ({ category: t.category, tag_value: t.tag_value, include_in_name: false })),
+            asset_ids: assetIds,
+            apply_to_folder_name: false,
+            merge_existing: true,
+            is_asset_level: true
+          })
+        });
+      }
     }
     const res = await fetch('/api/media/memories/publish', {
       method: 'POST',

@@ -364,11 +364,12 @@ def get_all_unified_groupings():
                 ev_col_expr = "COALESCE(event_total_assets, 0)" if "event_total_assets" in cm_cols else "0"
                 hs_col_expr = "COALESCE(has_subevents, 0)" if "has_subevents" in cm_cols else "0"
                 pm_col_expr = "COALESCE(parent_moment_name, '')" if "parent_moment_name" in cm_cols else "''"
-                for m_nm, stg, cur_cnt, tbc_ex, cur_ex, sf_u, yt_u, man_cur, ev_tot, has_sub, par_mom in cur.execute(
+                pv_col_expr = "COALESCE(pipeline_version, '')" if "pipeline_version" in cm_cols else "''"
+                for m_nm, stg, cur_cnt, tbc_ex, cur_ex, sf_u, yt_u, man_cur, ev_tot, has_sub, par_mom, pipe_ver in cur.execute(
                     f"""
                     SELECT moment_name, COALESCE(memory_stage, ''), COALESCE(curated_count, 0),
                            COALESCE(photos_to_be_curated_exists, 0), COALESCE(photos_curated_exists, 0),
-                           {sf_col_expr}, {yt_col_expr}, {mc_col_expr}, {ev_col_expr}, {hs_col_expr}, {pm_col_expr}
+                           {sf_col_expr}, {yt_col_expr}, {mc_col_expr}, {ev_col_expr}, {hs_col_expr}, {pm_col_expr}, {pv_col_expr}
                     FROM curated_moments
                     """
                 ).fetchall():
@@ -396,6 +397,7 @@ def get_all_unified_groupings():
                         "event_total_assets": int(ev_tot or 0),
                         "has_subevents": bool(has_sub),
                         "parent_moment_name": par_mom_clean,
+                        "pipeline_version": str(pipe_ver or "").strip(),
                     }
             except sqlite3.OperationalError:
                 pass
@@ -913,7 +915,15 @@ def get_all_unified_groupings():
 
                 man_cur_flag = bool(curation_matches_log and (cm.get("manually_curated") or (in_org_lib and cur_cnt > 0)))
                 photos_cur_exists = bool(cm.get("curated_exists") or 0)
-                if not in_org_lib and not bool(cm.get("manually_curated")):
+                explicit_pv = str(cm.get("pipeline_version") or "").strip().lower()
+                in_featured_parent = any(
+                    str(p or "").strip().lower() == "featured" or str(p or "").strip().lower().startswith("featured/")
+                    for p in parents_sorted
+                )
+                if explicit_pv == "v4" or in_featured_parent:
+                    pipeline_ver = "v4"
+                    pipeline_lbl = "v4 · Featured DB"
+                elif not in_org_lib and not bool(cm.get("manually_curated")):
                     pipeline_ver = "v1"
                     pipeline_lbl = "v1 · All-Media"
                 elif photos_cur_exists:
@@ -1743,6 +1753,9 @@ def get_top_rated_assets_status(
                 cur = conn.cursor()
                 m._ensure_organizer_library_tables(cur)
                 m._ensure_subevent_schema(cur)
+                cm_cols_tr = {r[1] for r in cur.execute("PRAGMA table_info(curated_moments)").fetchall()}
+                cm_pv_expr = "COALESCE(cm.pipeline_version, '')" if "pipeline_version" in cm_cols_tr else "''"
+                cm_a_pv_expr = "COALESCE(cm_a.pipeline_version, '')" if "pipeline_version" in cm_cols_tr else "''"
                 has_zasset = bool(
                     cur.execute("SELECT 1 FROM sqlite_master WHERE name = 'ZASSET' LIMIT 1").fetchone()
                 )
@@ -1758,6 +1771,8 @@ def get_top_rated_assets_status(
                         MAX(NULLIF(TRIM(cm.parent_moment_name), '')) AS parent_moment_name,
                         MAX(COALESCE(cm.manually_curated, 0)) AS manually_curated,
                         MAX(COALESCE(cm.photos_curated_exists, 0)) AS photos_curated_exists,
+                        MAX({cm_pv_expr}) AS cm_pipeline_version,
+                        MAX(CASE WHEN moa.parent_folder_name = 'Featured' OR moa.parent_folder_name LIKE 'Featured/%' THEN 1 ELSE 0 END) AS in_featured,
                         MAX(CASE WHEN moa.parent_folder_name = 'Published' THEN 1 ELSE 0 END) AS in_published,
                         MAX(CASE WHEN moa.parent_folder_name = 'Curated' THEN 1 ELSE 0 END) AS in_curated,
                         CASE
@@ -1800,8 +1815,11 @@ def get_top_rated_assets_status(
                         om.parent_moment_name,
                         om.manually_curated,
                         om.photos_curated_exists,
-                        CASE moa.parent_folder_name
-                            WHEN 'Published' THEN 1
+                        om.cm_pipeline_version,
+                        om.in_featured,
+                        CASE
+                            WHEN moa.parent_folder_name = 'Featured' OR moa.parent_folder_name LIKE 'Featured/%' THEN 0
+                            WHEN moa.parent_folder_name = 'Published' THEN 1
                             WHEN 'Curated' THEN 2
                             WHEN 'ToBeCurated' THEN 3
                             WHEN 'Moments' THEN 4
@@ -1825,6 +1843,8 @@ def get_top_rated_assets_status(
                         om.parent_moment_name,
                         om.manually_curated,
                         om.photos_curated_exists,
+                        om.cm_pipeline_version,
+                        om.in_featured,
                         7 AS folder_rank
                     FROM assets a
                     JOIN org_moments om ON om.moment_key = LOWER(TRIM(a.MomentsAlbumName))
@@ -1845,7 +1865,9 @@ def get_top_rated_assets_status(
                         umbrella_event,
                         subevent,
                         manually_curated,
-                        photos_curated_exists
+                        photos_curated_exists,
+                        cm_pipeline_version,
+                        in_featured
                     FROM (
                         SELECT
                             c.asset_id,
@@ -1853,6 +1875,8 @@ def get_top_rated_assets_status(
                             c.organizer_moment_status,
                             c.manually_curated,
                             c.photos_curated_exists,
+                            c.cm_pipeline_version,
+                            c.in_featured,
                             MAX(
                                 CASE
                                     WHEN c.is_umbrella = 1 THEN c.organizer_moment_name
@@ -1906,7 +1930,9 @@ def get_top_rated_assets_status(
                     obm.organizer_moment_name,
                     oam.organizer_asset_uuid,
                     COALESCE(obm.photos_curated_exists, cm_a.photos_curated_exists, 0) AS cm_photos_cur_exists,
-                    COALESCE(obm.manually_curated, cm_a.manually_curated, 0) AS cm_manually_curated
+                    COALESCE(obm.manually_curated, cm_a.manually_curated, 0) AS cm_manually_curated,
+                    COALESCE(NULLIF(TRIM(obm.cm_pipeline_version), ''), NULLIF(TRIM({cm_a_pv_expr}), ''), '') AS cm_pipeline_version,
+                    COALESCE(obm.in_featured, 0) AS in_featured
                 FROM ranked_assets_view v
                 LEFT JOIN assets a ON a.asset_id = v.asset_id
                 {zasset_join}
@@ -1928,10 +1954,12 @@ def get_top_rated_assets_status(
                 raw = cur.execute(sql).fetchall()
                 parsed: list[dict] = []
                 for idx_r, r in enumerate(raw, 1):
-                    aid, umb, folders, org_stat, fn, sc, dt_s, mo, dev, mom, sub, cur_alb, org_mom, org_uuid, cm_pce, cm_mc = r
+                    aid, umb, folders, org_stat, fn, sc, dt_s, mo, dev, mom, sub, cur_alb, org_mom, org_uuid, cm_pce, cm_mc, cm_pv, in_feat = r
                     has_any_moment = bool(mom or org_mom or umb or sub)
                     if not has_any_moment:
                         p_ver, p_lbl = None, None
+                    elif str(cm_pv or "").strip().lower() == "v4" or int(in_feat or 0) == 1 or (folders and "Featured/" in str(folders)):
+                        p_ver, p_lbl = "v4", "v4 · Featured DB"
                     elif not org_mom and not int(cm_mc or 0):
                         p_ver, p_lbl = "v1", "v1 · All-Media"
                     elif int(cm_pce or 0) == 1:
@@ -2004,7 +2032,11 @@ def get_top_rated_assets_status(
         elif f_mode == "umbrella_only" and not (has_umb and not has_sub):
             continue
         p_ver = item.get("pipeline_version")
-        if p_mode == "v3" and p_ver != "v3":
+        if p_mode == "v4" and p_ver != "v4":
+            continue
+        elif p_mode == "non_v4" and p_ver == "v4":
+            continue
+        elif p_mode == "v3" and p_ver != "v3":
             continue
         elif p_mode == "non_v3" and p_ver == "v3":
             continue

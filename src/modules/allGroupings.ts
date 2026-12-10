@@ -36,6 +36,7 @@ let allGroupingsSortMode: 'avg_score' | 'qual_avg' | 'count' | 'rank_score' | 'd
 let allGroupingsStatusFilter = 'all';
 let allGroupingsBatchFilter: 'all' | '600_plus' | 'under_600' = 'all';
 let allGroupingsLibraryFilter: 'all' | 'organizer' | 'source_only' = 'all';
+let allGroupingsPipelineFilter: 'all' | 'v4' | 'older' | 'v3' | 'v2' | 'v1' = 'all';
 let allGroupingsSearchQuery = '';
 const expandedUnifiedGroupingIds = new Set<string>();
 const unifiedGroupingAssetsCache = new Map<string, UnifiedGroupingAssetItem[]>();
@@ -118,6 +119,14 @@ export function setupAllGroupingsListeners(initDeps: AllGroupingsDeps): void {
   libSel?.addEventListener('change', () => {
     const v = libSel.value;
     allGroupingsLibraryFilter = v === 'organizer' || v === 'source_only' ? v : 'all';
+    renderAllUnifiedGroupings();
+  });
+
+  const pipeSel = document.getElementById('all-groupings-pipeline-filter') as HTMLSelectElement | null;
+  pipeSel?.addEventListener('change', () => {
+    const v = pipeSel.value;
+    allGroupingsPipelineFilter =
+      v === 'v4' || v === 'older' || v === 'v3' || v === 'v2' || v === 'v1' ? v : 'all';
     renderAllUnifiedGroupings();
   });
 
@@ -968,6 +977,14 @@ export function renderAllUnifiedGroupings(): void {
     if (allGroupingsLibraryFilter === 'source_only' && isFullyCopied) {
       return false;
     }
+    if (allGroupingsPipelineFilter !== 'all') {
+      const pv = g.pipeline_version || '';
+      if (allGroupingsPipelineFilter === 'older') {
+        if (!pv || pv === 'v4') return false;
+      } else if (pv !== allGroupingsPipelineFilter) {
+        return false;
+      }
+    }
     if (allGroupingsSearchQuery) {
       const cachedGrpAssets = unifiedGroupingAssetsCache.get(g.grouping_id) || [];
       const hay = [
@@ -1214,7 +1231,9 @@ export function renderAllUnifiedGroupings(): void {
             ? `<span class="badge badge-xs badge-amber font-mono" title="Published with legacy v1 (All-Media) pipeline — re-curate &amp; republish with the new pipeline">⚠️ v1 · All-Media${isCompletedM500Row ? ' (Re-curate)' : ''}</span>`
             : g.pipeline_version === 'v2'
               ? `<span class="badge badge-xs badge-blue font-mono" title="Curated/Published via v2 (Media Organizer Photos Library)">📦 v2 · Media Organizer Lib</span>`
-              : `<span class="badge badge-xs badge-green font-mono" title="Curated/Published via v3 (Media Organizer DB-first)">🗄️ v3 · Media Organizer DB</span>`
+              : g.pipeline_version === 'v4'
+                ? `<span class="badge badge-xs badge-purple font-mono" title="Published via v4 (Featured DB: Featured/[Moment] &amp; Featured/[Category]/[Event])">🚀 v4 · Featured DB</span>`
+                : `<span class="badge badge-xs badge-green font-mono" title="Curated/Published via v3 (Media Organizer DB-first)">🗄️ v3 · Media Organizer DB</span>`
           : '';
       const mismatchPillHtml =
         !isCuratedRow && !isCompletedM500Row && mismatchCurCnt > 0

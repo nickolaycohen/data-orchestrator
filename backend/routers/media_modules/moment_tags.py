@@ -1,5 +1,6 @@
 """Moment Tags, Tag Catalog, Asset Tags & Disjoint Detail endpoints."""
 
+import contextlib
 import json
 import os
 import re
@@ -96,10 +97,23 @@ def get_single_asset_tags(asset_id: str):
                         "metadata_summary": _media_mod._format_metadata_summary_str(sess_tags_for_summary) or metadata_summary,
                     }
 
+            moment_is_tagged = _is_moment_tagged(cur, mom_name)
+            has_people_tags = any(
+                str(t.get("category") or "").strip().lower() in ("people", "family_member")
+                for t in merged_tags
+            )
+            if not has_people_tags:
+                try:
+                    from .publishing import _asset_has_people_recognized
+                    has_people_tags = _asset_has_people_recognized(cur, aid, mom_name)
+                except Exception:
+                    pass
             return {
                 "ok": True,
                 "asset_id": aid,
                 "moment_name": mom_name,
+                "moment_is_tagged": moment_is_tagged,
+                "asset_has_people": has_people_tags,
                 "tags": merged_tags,
                 "last_tag_session": last_tag_session,
                 "tag_db_counts": _compute_tag_db_counts(cur),
@@ -145,6 +159,12 @@ def update_single_asset_tag(asset_id: str, req: SingleAssetTagUpdateRequest):
             if not row:
                 return {"ok": False, "error": f"Asset '{aid}' not found"}
             mom_name = str(row[0] or "").strip()
+
+            if cat != "featured" and _is_moment_tagged(cur, mom_name):
+                return {
+                    "ok": False,
+                    "error": f"Moment '{mom_name}' is already tagged. Tags applied to Moments can only be changed at the Moment level.",
+                }
 
             if action == "remove":
                 cur.execute(
@@ -387,6 +407,31 @@ class SaveMomentTagsRequest(BaseModel):
     include_all_moment_assets: bool = False
     reset_pipeline: bool = False
     has_subevents: Optional[bool] = None
+    is_asset_level: bool = False
+
+
+def _is_moment_tagged(cur: sqlite3.Cursor, m_name: str) -> bool:
+    """Return True if the given Moment has been tagged at the Moment level (session or summary rows)."""
+    clean_m = (m_name or "").strip()
+    if not clean_m:
+        return False
+    if cur.execute(
+        "SELECT 1 FROM moment_tag_sessions WHERE TRIM(LOWER(moment_name)) = TRIM(LOWER(?)) LIMIT 1",
+        (clean_m,),
+    ).fetchone():
+        return True
+    if cur.execute(
+        """
+        SELECT 1 FROM moment_tags
+        WHERE TRIM(LOWER(moment_name)) = TRIM(LOWER(?))
+          AND asset_id = ''
+          AND LOWER(COALESCE(category, '')) != 'featured'
+        LIMIT 1
+        """,
+        (clean_m,),
+    ).fetchone():
+        return True
+    return False
 
 
 def _moment_membership_where_sql(m_name: str) -> tuple[str, tuple[str, str, str, str, str]]:
@@ -475,6 +520,7 @@ def _fetch_moment_summary_tag_rows(cur: sqlite3.Cursor, m_name: str) -> list[dic
             COUNT(DISTINCT CASE WHEN asset_id != '' THEN asset_id END) AS asset_cnt
         FROM moment_tags
         WHERE TRIM(LOWER(moment_name)) = TRIM(LOWER(?))
+          AND LOWER(COALESCE(category, '')) != 'featured'
         GROUP BY LOWER(tag_value)
         ORDER BY MIN(id) ASC
         """,
@@ -909,7 +955,7 @@ def get_disjoint_moment_detail_post(req: _media_mod.DisjointDetailPostRequest):
     return _get_disjoint_moment_detail_impl(req.moment_name, req.suggested_target, req.asset_ids)
 
 
-_VALID_MOMENT_TAG_CATS = {"activity", "location", "people", "when", "family_member"}
+_VALID_MOMENT_TAG_CATS = {"activity", "location", "people", "when", "family_member", "featured"}
 
 
 def _normalize_unique_moment_tags(items: list) -> list[dict]:
@@ -1078,6 +1124,120 @@ def save_moment_tags(req: SaveMomentTagsRequest):
             cur = conn.cursor()
             _ensure_moment_tag_tables(cur)
 
+            if req.is_asset_level:
+                moment_is_tagged = _is_moment_tagged(cur, m_name)
+                if not clean_aids:
+                    return {"ok": False, "error": "asset_ids is required for asset-level tagging"}
+                feat_removed_lc = removed_lc
+                for off in range(0, len(clean_aids), 400):
+                    chunk_ids = clean_aids[off : off + 400]
+                    ph_ids = ",".join("?" for _ in chunk_ids)
+                    if feat_removed_lc:
+                        ph_rem = ",".join("?" for _ in feat_removed_lc)
+                        sorted_rem = sorted(feat_removed_lc)
+                        if moment_is_tagged:
+                            cur.execute(
+                                f"""
+                                DELETE FROM moment_tags
+                                WHERE asset_id IN ({ph_ids})
+                                  AND LOWER(COALESCE(category, '')) = 'featured'
+                                  AND LOWER(tag_value) IN ({ph_rem})
+                                """,
+                                [*chunk_ids, *sorted_rem],
+                            )
+                        else:
+                            cur.execute(
+                                f"""
+                                DELETE FROM moment_tags
+                                WHERE asset_id IN ({ph_ids})
+                                  AND LOWER(tag_value) IN ({ph_rem})
+                                """,
+                                [*chunk_ids, *sorted_rem],
+                            )
+
+                existing_map = _media_mod._load_per_asset_tags_map(cur, clean_aids)
+                for aid in clean_aids:
+                    existing_aid_tags = existing_map.get(aid, [])
+                    if moment_is_tagged:
+                        kept_non_feat = [
+                            t for t in existing_aid_tags
+                            if str(t.get("category") or "").lower() != "featured"
+                        ]
+                        existing_feat = [
+                            t for t in existing_aid_tags
+                            if str(t.get("category") or "").lower() == "featured"
+                            and str(t.get("tag_value") or "").lower() not in removed_lc
+                        ]
+                        incoming_feat = [t for t in clean_tags if t["category"] == "featured"]
+                        final_feat = (
+                            _merge_tag_lists(existing_feat, incoming_feat, removed_lc)[0]
+                            if req.merge_existing
+                            else incoming_feat
+                        )
+                        aid_tags = kept_non_feat + final_feat
+                        cur.execute(
+                            "DELETE FROM moment_tags WHERE asset_id = ? AND LOWER(COALESCE(category, '')) = 'featured'",
+                            (aid,),
+                        )
+                        for t in final_feat:
+                            cur.execute(
+                                """
+                                INSERT INTO moment_tags (moment_name, asset_id, category, tag_value, include_in_name, session_id, updated_at_utc)
+                                VALUES (?, ?, 'featured', ?, ?, NULL, datetime('now'))
+                                """,
+                                (m_name, aid, t["tag_value"], 1 if t.get("include_in_name") else 0),
+                            )
+                    else:
+                        aid_tags = (
+                            _merge_tag_lists(existing_aid_tags, clean_tags, removed_lc)[0]
+                            if req.merge_existing
+                            else clean_tags
+                        )
+                        cur.execute("DELETE FROM moment_tags WHERE asset_id = ?", (aid,))
+                        for t in aid_tags:
+                            cur.execute(
+                                """
+                                INSERT INTO moment_tags (moment_name, asset_id, category, tag_value, include_in_name, session_id, updated_at_utc)
+                                VALUES (?, ?, ?, ?, ?, NULL, datetime('now'))
+                                """,
+                                (
+                                    m_name,
+                                    aid,
+                                    t["category"],
+                                    t["tag_value"],
+                                    1 if t["include_in_name"] else 0,
+                                ),
+                            )
+                    _media_mod._sync_asset_metadata_json(cur, aid, m_name, aid_tags, session_id=None)
+
+                tag_db_counts = _compute_tag_db_counts(cur)
+                tag_catalog = _compute_tag_catalog_by_category(cur)
+                conn.commit()
+                first_aid = clean_aids[0]
+                first_tags = _media_mod._load_per_asset_tags_map(cur, [first_aid]).get(first_aid, [])
+                saved_asset_feat_cnt = sum(1 for t in first_tags if str(t.get("category") or "").lower() == "featured")
+                if m_name:
+                    row_saved = _fetch_moment_summary_tag_rows(cur, m_name)
+                    first_tags = _merge_tag_lists(first_tags, row_saved, set())[0]
+                return {
+                    "ok": True,
+                    "moment_name": m_name,
+                    "session_id": 0,
+                    "apply_to_folder_name": False,
+                    "composed_name": "",
+                    "tags_saved": saved_asset_feat_cnt if moment_is_tagged else len(first_tags),
+                    "assets_tagged": len(clean_aids),
+                    "removed_count": len(removed_lc),
+                    "saved_tags": first_tags,
+                    "tag_db_counts": tag_db_counts,
+                    "tag_catalog_by_category": tag_catalog,
+                    "metadata_summary": _media_mod._format_metadata_summary_str(first_tags),
+                }
+
+            # Moment-level save: 'featured' category applies ONLY to assets, never to Moment-level tags
+            clean_tags = [t for t in clean_tags if t["category"] != "featured"]
+            incoming_lc = {t["tag_value"].lower() for t in clean_tags}
+
             if (not clean_aids or req.include_all_moment_assets) and m_name:
                 for aid in _collect_moment_asset_ids(cur, m_name):
                     if aid and aid not in seen_aids:
@@ -1198,10 +1358,12 @@ def save_moment_tags(req: SaveMomentTagsRequest):
                 if req.apply_to_folder_name:
                     aid_tags = _reconcile_include_in_name_with_folder(aid_tags, composed or m_name, has_named_session=True)
                 cur.execute(
-                    "DELETE FROM moment_tags WHERE TRIM(LOWER(moment_name)) = TRIM(LOWER(?)) AND asset_id = ?",
+                    "DELETE FROM moment_tags WHERE TRIM(LOWER(moment_name)) = TRIM(LOWER(?)) AND asset_id = ? AND LOWER(COALESCE(category, '')) != 'featured'",
                     (m_name, aid),
                 )
                 for t in aid_tags:
+                    if t["category"] == "featured":
+                        continue
                     cur.execute(
                         """
                         INSERT INTO moment_tags (moment_name, asset_id, category, tag_value, include_in_name, session_id, updated_at_utc)
@@ -1225,6 +1387,7 @@ def save_moment_tags(req: SaveMomentTagsRequest):
                 FROM moment_tags
                 WHERE TRIM(LOWER(moment_name)) = TRIM(LOWER(?))
                   AND asset_id != ''
+                  AND LOWER(COALESCE(category, '')) != 'featured'
                 ORDER BY id ASC
                 """,
                 (m_name,),

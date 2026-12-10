@@ -330,8 +330,16 @@ def get_media_metrics():
                 LEFT JOIN curated_moments cm ON LOWER(TRIM(cm.moment_name)) = LOWER(TRIM(moa.album_name))
                 WHERE COALESCE(moa.library_scope, 'all_media') = 'organizer'
                   AND moa.is_folder = 0
-                  AND moa.parent_folder_name = 'Published'
-                  AND COALESCE(cm.photos_curated_exists, 0) = 0
+                  AND (
+                      moa.parent_folder_name = 'Published'
+                      OR moa.parent_folder_name = 'Featured'
+                      OR moa.parent_folder_name LIKE 'Featured/%'
+                  )
+                  AND (
+                      COALESCE(cm.photos_curated_exists, 0) = 0
+                      OR moa.parent_folder_name = 'Featured'
+                      OR moa.parent_folder_name LIKE 'Featured/%'
+                  )
                   AND moaa.asset_id IS NOT NULL
             )
             SELECT a.month,

@@ -967,6 +967,8 @@
                 </div>
                 <div class="cleanup-filter-group" style="padding: 0.14rem 0.28rem;" title="Filter by publishing pipeline version">
                   <button type="button" class="cleanup-preview-sort-btn top-rated-pipeline-btn active" data-tr-pipeline="all">All Pipelines</button>
+                  <button type="button" class="cleanup-preview-sort-btn top-rated-pipeline-btn" data-tr-pipeline="v4">🚀 v4</button>
+                  <button type="button" class="cleanup-preview-sort-btn top-rated-pipeline-btn" data-tr-pipeline="non_v4">⏳ Older (v1–v3)</button>
                   <button type="button" class="cleanup-preview-sort-btn top-rated-pipeline-btn" data-tr-pipeline="v3">🗄️ v3</button>
                   <button type="button" class="cleanup-preview-sort-btn top-rated-pipeline-btn" data-tr-pipeline="non_v3">⏳ Non-v3</button>
                 </div>
@@ -1133,6 +1135,16 @@
                   <option value="all">📚 All Libraries</option>
                   <option value="organizer">⚡ In Media Organizer Library</option>
                   <option value="source_only">📀 Source Only (Not Yet Copied)</option>
+                </select>
+                <select id="all-groupings-pipeline-filter" class="form-control"
+                  style="width: auto; min-width: 185px; margin-top: 0; padding: 0.25rem 0.5rem; font-size: 0.72rem;"
+                  title="Filter Moments by publishing pipeline version">
+                  <option value="all">🚀 All Pipelines</option>
+                  <option value="v4">🚀 v4 · Featured DB</option>
+                  <option value="older">⏳ Older Pipelines (v1–v3)</option>
+                  <option value="v3">🗄️ v3 · Media Organizer DB</option>
+                  <option value="v2">📦 v2 · Media Organizer Lib</option>
+                  <option value="v1">⚠️ v1 · All-Media</option>
                 </select>
               </div>
               <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
@@ -3446,6 +3458,45 @@
             🗑️ Stage Selected in "🗑️ Prune Queue"
           </button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- v4 Single Asset / Moment Publish Links Modal -->
+  <div id="modal-v4-publish-links" class="modal-backdrop" style="z-index: 12000;">
+    <div class="modal-dialog" style="max-width: 520px; width: 100%;">
+      <div class="modal-header">
+        <div>
+          <h3 id="v4-pub-links-title">🚀 Publish Links</h3>
+          <p class="font-mono text-muted" id="v4-pub-links-subtitle" style="font-size: 0.72rem; margin: 0.18rem 0 0;">
+            Folder created in Apple Photos
+          </p>
+        </div>
+        <button type="button" class="btn btn-icon btn-close-v4-pub-links" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body" style="display: flex; flex-direction: column; gap: 0.75rem;">
+        <div id="v4-pub-links-folder-banner" class="font-mono" style="font-size: 0.74rem; padding: 0.45rem 0.65rem; border-radius: 6px; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.35); color: #a7f3d0;"></div>
+        <div id="v4-pub-links-disk-bar" style="display: none; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.4rem 0.6rem; border-radius: 6px; background: rgba(148, 163, 184, 0.08); border: 1px solid rgba(148, 163, 184, 0.25);">
+          <span id="v4-pub-links-disk-dir" class="font-mono text-muted" style="font-size: 0.7rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">—</span>
+          <button type="button" class="btn btn-xs btn-outline" id="btn-v4-pub-open-folder" style="flex-shrink: 0;">📂 Open Folder</button>
+        </div>
+        <div class="form-group" style="margin-bottom: 0;">
+          <label for="v4-pub-sf-url" class="font-mono" style="font-size: 0.72rem;">Shutterfly Album URL</label>
+          <input type="url" id="v4-pub-sf-url" class="form-control" placeholder="https://www.shutterfly.com/..." autocomplete="off" />
+        </div>
+        <div class="form-group" style="margin-bottom: 0;">
+          <label for="v4-pub-yt-url" class="font-mono" style="font-size: 0.72rem;">YouTube URL (optional)</label>
+          <input type="url" id="v4-pub-yt-url" class="form-control" placeholder="https://www.youtube.com/..." autocomplete="off" />
+        </div>
+        <div class="form-group" style="margin-bottom: 0;">
+          <label for="v4-pub-account" class="font-mono" style="font-size: 0.72rem;">Account</label>
+          <input type="text" id="v4-pub-account" class="form-control" value="nickolay.cohen@gmail.com" autocomplete="off" />
+        </div>
+        <div id="v4-pub-links-status" class="font-mono" style="display: none; font-size: 0.72rem;"></div>
+      </div>
+      <div class="modal-footer" style="justify-content: flex-end; gap: 0.5rem;">
+        <button type="button" class="btn btn-outline btn-close-v4-pub-links">Skip / Close</button>
+        <button type="button" class="btn btn-purple" id="btn-save-v4-pub-links">💾 Save Publishing Links</button>
       </div>
     </div>
   </div>

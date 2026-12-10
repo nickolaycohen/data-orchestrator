@@ -3953,6 +3953,7 @@ def _compose_moment_name_from_tags(tags: list[dict], fallback_name: str = "") ->
             and str(t.get("tag_value") or "").strip()
         ]
 
+    feat = " & ".join(_picked("featured"))
     fam = " & ".join(_picked("family_member"))
     act = " & ".join(_picked("activity"))
     loc_parts = [re.sub(r"\s+", " ", v.replace(",", " ")).strip() for v in _picked("location")]
@@ -3973,9 +3974,10 @@ def _compose_moment_name_from_tags(tags: list[dict], fallback_name: str = "") ->
         parts.append(f"with {ppl}")
     body = " ".join(parts).strip()
     head = f"{fam} — {body}" if (fam and body) else (fam or body)
-    if not head:
-        return when or fallback_name
-    return f"{head} - {when}" if when else head
+    base_name = when if not head else (f"{head} - {when}" if when else head)
+    if feat:
+        return f"{feat} — {base_name}" if base_name else feat
+    return base_name or fallback_name
 
 
 def _build_moment_name_suggestion(
@@ -4156,13 +4158,14 @@ def _dedup_moment_tags_table(cur: sqlite3.Cursor) -> int:
 
 
 _TAG_CAT_DISPLAY = {
+    "featured": "Featured",
     "activity": "Activity",
     "location": "Location",
     "people": "People",
     "when": "When",
     "family_member": "Family Member",
 }
-_TAG_CAT_ORDER = ("activity", "location", "people", "when", "family_member")
+_TAG_CAT_ORDER = ("featured", "activity", "location", "people", "when", "family_member")
 
 
 def _build_tag_metadata_struct(

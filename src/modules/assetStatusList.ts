@@ -1,6 +1,7 @@
 import type { TopRatedAssetStatusItem } from '../types/api.ts';
 import { candidateAssetMeta, escapeHtml } from '../utils/formatters.ts';
 import { openCleanupPreviewModal } from './cleanup.ts';
+import { openCuratedFolderForPublish, openPublishMomentModal } from './publishModal.ts';
 
 export type OpenResolveDisjointModalFn = (
   momentName: string,
@@ -110,7 +111,9 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
           ? `<span class="badge badge-xs badge-amber font-mono" title="Legacy v1 (All-Media Library) pipeline — needs re-curation &amp; republishing">⚠️ v1 · All-Media</span>`
           : a.pipeline_version === 'v2'
             ? `<span class="badge badge-xs badge-blue font-mono" title="v2 (Media Organizer Photos Library) pipeline">📦 v2 · Media Organizer Lib</span>`
-            : `<span class="badge badge-xs badge-green font-mono" title="v3 (Media Organizer DB-first) pipeline">🗄️ v3 · Media Organizer DB</span>`
+            : a.pipeline_version === 'v4'
+              ? `<span class="badge badge-xs badge-purple font-mono" title="v4 (Featured DB: Featured/[Moment] &amp; Featured/[Category]/[Event]) pipeline">🚀 v4 · Featured DB</span>`
+              : `<span class="badge badge-xs badge-green font-mono" title="v3 (Media Organizer DB-first) pipeline">🗄️ v3 · Media Organizer DB</span>`
         : '';
       const thirdLineHtml =
         featuredFolderPills || pipelinePill || orgFolders
@@ -118,8 +121,8 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
           : '';
 
       return `
-        <div class="publish-asset-row${hasEvent || hasSub || hasUmb ? ' is-selected' : ' is-unselected-grey'}">
-          <div class="publish-asset-left">
+        <div class="publish-asset-row${hasEvent || hasSub || hasUmb ? ' is-selected' : ' is-unselected-grey'}" style="justify-content: space-between; gap: 0.65rem;">
+          <div class="publish-asset-left" style="min-width: 0; flex: 1;">
             <button type="button" class="disjoint-row-thumb-btn btn-asset-status-preview" data-asset-id="${escapeHtml(a.asset_id)}" title="Open Asset Preview" style="width: 40px; height: 40px;">
               <img src="/api/media/cleanup/thumbnail/${encodeURIComponent(a.asset_id)}" alt="${escapeHtml(a.original_filename)}" loading="lazy" />
             </button>
@@ -140,6 +143,10 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
               </div>
               ${thirdLineHtml}
             </div>
+          </div>
+          <div style="display: flex; align-items: center; gap: 0.35rem; flex-shrink: 0;">
+            <button type="button" class="btn btn-xs btn-purple btn-asset-status-publish-v4" data-mode="asset" data-asset-id="${escapeHtml(a.asset_id)}" data-moment-name="${escapeHtml(a.organizer_moment_name || a.moment_name || '')}" data-filename="${escapeHtml(a.original_filename)}" title="Create Featured/[Featured Category] folder in Apple Photos and prompt for publishing links" style="padding: 0.18rem 0.48rem; font-size: 0.68rem;">🌟 Asset Publish</button>
+            <button type="button" class="btn btn-xs btn-cyan btn-asset-status-publish-v4" data-mode="moment" data-asset-id="${escapeHtml(a.asset_id)}" data-moment-name="${escapeHtml(a.organizer_moment_name || a.moment_name || '')}" data-filename="${escapeHtml(a.original_filename)}" title="Create Featured/[Moment Name] folder in Apple Photos and prompt for publishing links" style="padding: 0.18rem 0.48rem; font-size: 0.68rem;">📢 Moment Publish</button>
           </div>
         </div>
       `;
@@ -198,4 +205,154 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
       }
     });
   });
+
+  listEl.querySelectorAll<HTMLButtonElement>('.btn-asset-status-publish-v4').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const aid = btn.dataset.assetId || '';
+      const mode = (btn.dataset.mode === 'moment' ? 'moment' : 'asset') as 'asset' | 'moment';
+      const mName = (btn.dataset.momentName || '').trim();
+      const fn = btn.dataset.filename || aid.slice(0, 8);
+      if (!aid) return;
+      if (mode === 'asset') {
+        openCleanupPreviewModal(aid, {
+          assetIds: groupIds,
+          groupLabel,
+          hideMarkRemoved: true,
+        });
+        return;
+      }
+      if (!mName) {
+        alert(`"${fn}" is not assigned to a Moment yet. Tag a Moment first.`);
+        return;
+      }
+      void openPublishMomentModal(mName);
+    });
+  });
+}
+
+export interface V4PublishLinksCtx {
+  assetId: string;
+  momentName: string;
+  albumName?: string;
+  mode: 'asset' | 'moment';
+  filename: string;
+  folderPath: string;
+  diskDir?: string;
+  diskDirExists?: boolean;
+  folderKind?: 'pub_rec' | 'curated' | 'featured';
+  shutterflyUrl: string;
+  youtubeUrl: string;
+  photosWarning: string;
+}
+
+let activeV4PubLinksCtx: V4PublishLinksCtx | null = null;
+let v4PubLinksModalBound = false;
+
+export function openV4PublishLinksModal(ctx: V4PublishLinksCtx): void {
+  activeV4PubLinksCtx = ctx;
+  const modal = document.getElementById('modal-v4-publish-links');
+  const titleEl = document.getElementById('v4-pub-links-title');
+  const subEl = document.getElementById('v4-pub-links-subtitle');
+  const bannerEl = document.getElementById('v4-pub-links-folder-banner');
+  const diskBarEl = document.getElementById('v4-pub-links-disk-bar');
+  const diskDirEl = document.getElementById('v4-pub-links-disk-dir');
+  const openFolderBtn = document.getElementById('btn-v4-pub-open-folder') as HTMLButtonElement | null;
+  const sfInp = document.getElementById('v4-pub-sf-url') as HTMLInputElement | null;
+  const ytInp = document.getElementById('v4-pub-yt-url') as HTMLInputElement | null;
+  const statusEl = document.getElementById('v4-pub-links-status');
+
+  if (titleEl) {
+    titleEl.textContent = ctx.mode === 'asset' ? '🌟 Asset Publish — Publishing Links' : '📢 Moment Publish — Publishing Links';
+  }
+  if (subEl) {
+    subEl.textContent = `${ctx.filename}${ctx.momentName ? ` · ${ctx.momentName}` : ''}`;
+  }
+  if (bannerEl) {
+    const warn = ctx.photosWarning ? ` (⚠️ Photos: ${ctx.photosWarning})` : '';
+    bannerEl.textContent = `📁 Photos Folder Created: ${ctx.folderPath}${warn}`;
+  }
+  if (diskBarEl && diskDirEl) {
+    if (ctx.diskDir) {
+      diskBarEl.style.display = 'flex';
+      diskDirEl.textContent = ctx.diskDir;
+      if (openFolderBtn) openFolderBtn.disabled = !ctx.diskDirExists;
+    } else {
+      diskBarEl.style.display = 'none';
+    }
+  }
+  if (sfInp) sfInp.value = ctx.shutterflyUrl || '';
+  if (ytInp) ytInp.value = ctx.youtubeUrl || '';
+  if (statusEl) {
+    statusEl.style.display = 'none';
+    statusEl.textContent = '';
+  }
+
+  if (!v4PubLinksModalBound) {
+    v4PubLinksModalBound = true;
+    document.getElementById('btn-v4-pub-open-folder')?.addEventListener('click', () => {
+      if (!activeV4PubLinksCtx) return;
+      const fKind = activeV4PubLinksCtx.folderKind || 'pub_rec';
+      const targetName = fKind === 'featured' ? (activeV4PubLinksCtx.albumName || '') : activeV4PubLinksCtx.momentName;
+      if (!targetName) return;
+      void openCuratedFolderForPublish(targetName, fKind as any);
+    });
+    document.querySelectorAll<HTMLElement>('.btn-close-v4-pub-links').forEach(b => {
+      b.addEventListener('click', () => {
+        modal?.classList.remove('open');
+      });
+    });
+    modal?.addEventListener('click', e => {
+      if ((e.target as HTMLElement)?.id === 'modal-v4-publish-links') {
+        modal.classList.remove('open');
+      }
+    });
+    document.getElementById('btn-save-v4-pub-links')?.addEventListener('click', async () => {
+      if (!activeV4PubLinksCtx) return;
+      const saveBtn = document.getElementById('btn-save-v4-pub-links') as HTMLButtonElement | null;
+      const stEl = document.getElementById('v4-pub-links-status');
+      const sf = (document.getElementById('v4-pub-sf-url') as HTMLInputElement | null)?.value.trim() || '';
+      const yt = (document.getElementById('v4-pub-yt-url') as HTMLInputElement | null)?.value.trim() || '';
+      const acc = (document.getElementById('v4-pub-account') as HTMLInputElement | null)?.value.trim() || 'nickolay.cohen@gmail.com';
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.textContent = 'Saving...';
+      }
+      try {
+        const res = await fetch('/api/media/memories/v4-publish-links', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            asset_id: activeV4PubLinksCtx.assetId,
+            moment_name: activeV4PubLinksCtx.momentName || null,
+            shutterfly_url: sf || null,
+            youtube_url: yt || null,
+            account: acc,
+          }),
+        });
+        const d = await res.json();
+        if (!res.ok || !d?.ok) {
+          if (stEl) {
+            stEl.style.display = 'block';
+            stEl.className = 'font-mono text-red';
+            stEl.textContent = `❌ ${d?.error || `HTTP ${res.status}`}`;
+          }
+          return;
+        }
+        modal?.classList.remove('open');
+      } catch (err: any) {
+        if (stEl) {
+          stEl.style.display = 'block';
+          stEl.className = 'font-mono text-red';
+          stEl.textContent = `❌ ${err?.message || 'Network error'}`;
+        }
+      } finally {
+        if (saveBtn) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = '💾 Save Publishing Links';
+        }
+      }
+    });
+  }
+
+  modal?.classList.add('open');
 }

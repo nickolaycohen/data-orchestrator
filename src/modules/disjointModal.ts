@@ -212,6 +212,12 @@ export interface TaggingEngineState {
   showCopyFromDisjointBtn: boolean;
   hideSaveUseBtn?: boolean;
   saveOnlyLabel?: string;
+  isAssetLevel?: boolean;
+  momentTagsLocked?: boolean;
+  allowFeaturedCategory?: boolean;
+  hasPeopleTags?: boolean;
+  republishV4Label?: string;
+  onRepublishAssetV4?: () => Promise<void>;
   onSavedTags?: (savedTags: MomentTagItem[]) => void;
   getSelectedAssetIds: () => string[];
   onTagsChanged: () => void;
@@ -829,6 +835,7 @@ export function composeMomentNameFromTags(tags: MomentTagItem[], fallbackName: s
   const picked = (cat: MomentTagItem['category']): string[] =>
     tags.filter(t => t.category === cat && t.include_in_name).map(t => t.tag_value);
 
+  const feat = picked('featured').join(' & ');
   const fam = picked('family_member').join(' & ');
   const act = picked('activity').join(' & ');
   const loc = picked('location')
@@ -851,8 +858,11 @@ export function composeMomentNameFromTags(tags: MomentTagItem[], fallbackName: s
   if (ppl) parts.push(`with ${ppl}`);
   const body = parts.join(' ').trim();
   const head = fam && body ? `${fam} — ${body}` : fam || body;
-  if (!head) return when || fallbackName;
-  return when ? `${head} - ${when}` : head;
+  const baseName = !head ? when : when ? `${head} - ${when}` : head;
+  if (feat) {
+    return baseName ? `${feat} — ${baseName}` : feat;
+  }
+  return baseName || fallbackName;
 }
 
 export function buildTagListFromSuggestion(
@@ -1210,9 +1220,11 @@ export function addTagToEngineState(
   rawValue: string,
   includeInName?: boolean
 ): void {
+  if (state.isAssetLevel && state.momentTagsLocked && category !== 'featured') return;
+  if (!state.isAssetLevel && !state.allowFeaturedCategory && category === 'featured') return;
   const clean = rawValue.replace(/\s+/g, ' ').trim();
   if (!clean) return;
-  const effInclude = includeInName !== undefined ? includeInName : category !== 'family_member';
+  const effInclude = includeInName !== undefined ? includeInName : (category !== 'family_member' && category !== 'featured');
   const existing = state.tags.find(t => t.tag_value.toLowerCase() === clean.toLowerCase());
   if (existing) {
     const catNames: Record<MomentTagItem['category'], string> = {
@@ -1220,7 +1232,8 @@ export function addTagToEngineState(
       location: 'Location',
       people: 'People',
       when: 'When',
-      family_member: 'Family Member'
+      family_member: 'Family Member',
+      featured: 'Featured'
     };
     const existingCatLabel = catNames[existing.category] || existing.category;
     state.saveStatusOk = false;
@@ -1245,6 +1258,7 @@ export function addTagToEngineState(
 
 function formatUnifiedMetadataSummary(tags: MomentTagItem[]): string {
   const order: Array<{ key: MomentTagItem['category']; label: string }> = [
+    { key: 'featured', label: 'Featured' },
     { key: 'activity', label: 'Activity' },
     { key: 'location', label: 'Location' },
     { key: 'people', label: 'People' },
@@ -1320,13 +1334,29 @@ export function renderTaggingEngineCard(state: TaggingEngineState): void {
   const mountEl = document.getElementById(state.mountId);
   if (!mountEl) return;
 
-  const cats: Array<{ key: MomentTagItem['category']; label: string; placeholder: string; optional?: boolean }> = [
-    { key: 'activity', label: 'Activity', placeholder: '+ add activity' },
-    { key: 'location', label: 'Location', placeholder: '+ add location' },
-    { key: 'people', label: 'People', placeholder: '+ add person' },
-    { key: 'when', label: 'When', placeholder: '+ add when' },
-    { key: 'family_member', label: 'Family Member', placeholder: '+ add family', optional: true }
-  ];
+  const hasPeopleOrFamily = Boolean(
+    state.isAssetLevel &&
+      (state.hasPeopleTags || state.tags.some(t => t.category === 'people' || t.category === 'family_member'))
+  );
+  const showFeaturedCat = Boolean((state.isAssetLevel && !hasPeopleOrFamily) || state.allowFeaturedCategory);
+  const cats: Array<{ key: MomentTagItem['category']; label: string; placeholder: string; optional?: boolean }> = hasPeopleOrFamily
+    ? [
+        { key: 'family_member', label: 'Family Member', placeholder: '+ add family', optional: true },
+        { key: 'people', label: 'People', placeholder: '+ add person' },
+        { key: 'activity', label: 'Activity', placeholder: '+ add activity' },
+        { key: 'location', label: 'Location', placeholder: '+ add location' },
+        { key: 'when', label: 'When', placeholder: '+ add when' }
+      ]
+    : [
+        ...(showFeaturedCat
+          ? [{ key: 'featured' as const, label: '🌟 Featured (Asset)', placeholder: '+ add featured category', optional: true }]
+          : []),
+        { key: 'activity', label: 'Activity', placeholder: '+ add activity' },
+        { key: 'location', label: 'Location', placeholder: '+ add location' },
+        { key: 'people', label: 'People', placeholder: '+ add person' },
+        { key: 'when', label: 'When', placeholder: '+ add when' },
+        { key: 'family_member', label: 'Family Member', placeholder: '+ add family', optional: true }
+      ];
 
   const sessBadgeClass = state.lastSession ? 'badge-green' : 'badge-outline';
   const sessMetaSummary = state.lastSession
@@ -1338,10 +1368,16 @@ export function renderTaggingEngineCard(state: TaggingEngineState): void {
       : `✓ Session #${state.lastSession.session_id} · DB only (${state.lastSession.created_at_utc.slice(0, 10)})${sessMetaSummary ? ` · ${sessMetaSummary}` : ''}`
     : 'Not tagged yet (auto-suggested)';
 
-  const composed = composeMomentNameFromTags(state.tags, state.momentName);
+  const composed = composeMomentNameFromTags(
+    hasPeopleOrFamily
+      ? state.tags.filter(t => t.category !== 'people' && t.category !== 'family_member' && t.category !== 'featured')
+      : state.tags,
+    state.momentName
+  );
 
   const colsHtml = cats
     .map(c => {
+      const isCatLocked = Boolean(state.isAssetLevel && state.momentTagsLocked && c.key !== 'featured');
       const catTags = state.tags.filter(t => t.category === c.key);
       const pillsHtml = !catTags.length
         ? `<span class="text-muted font-mono" style="font-size: 0.64rem; opacity: 0.7;">${c.optional ? 'Optional' : 'No tags'}</span>`
@@ -1357,20 +1393,23 @@ export function renderTaggingEngineCard(state: TaggingEngineState): void {
             const dbBadge = dbCount > 0 ? `<span class="tag-pill-db-count">DB</span>` : '';
             const queryKey = `${c.key}:${tag.tag_value.toLowerCase()}`;
             const isActive = state.activeQueriedTagKey === queryKey;
+            const lockOrRemoveHtml = isCatLocked
+              ? `<span class="font-mono text-muted" style="font-size: 0.6rem; padding-right: 0.22rem;" title="Moment is already tagged — change Moment tags at the Moment level">🔒</span>`
+              : `<button type="button" class="tag-pill-remove-btn" data-cat="${c.key}" data-val="${escapeHtml(tag.tag_value)}" aria-label="Remove tag" title="Remove tag">×</button>`;
             return `
                 <span class="tag-pill-card${tag.include_in_name ? ' included' : ''}${isActive ? ' active-query' : ''}">
-                  <input type="checkbox" class="tag-pill-check" data-cat="${c.key}" data-val="${escapeHtml(tag.tag_value)}" ${tag.include_in_name ? 'checked' : ''} title="Include '${escapeHtml(tag.tag_value)}' when composing folder name" />
+                  <input type="checkbox" class="tag-pill-check" data-cat="${c.key}" data-val="${escapeHtml(tag.tag_value)}" ${tag.include_in_name ? 'checked' : ''} ${isCatLocked ? 'disabled' : ''} title="${isCatLocked ? 'Locked at Moment level' : `Include '${escapeHtml(tag.tag_value)}' when composing folder name`}" />
                   <button type="button" class="tag-pill-query-btn" data-cat="${c.key}" data-val="${escapeHtml(tag.tag_value)}" title="${escapeHtml(dbTitle)}">
                     <span>${escapeHtml(tag.tag_value)}</span>${dbBadge}
                   </button>
-                  <button type="button" class="tag-pill-remove-btn" data-cat="${c.key}" data-val="${escapeHtml(tag.tag_value)}" aria-label="Remove tag" title="Remove tag">×</button>
+                  ${lockOrRemoveHtml}
                 </span>
               `;
           })
           .join('');
 
       let extraHtml = '';
-      if (c.key === 'family_member') {
+      if (c.key === 'family_member' && !isCatLocked) {
         const presentAllTags = new Set(state.tags.map(t => t.tag_value.toLowerCase()));
         const remaining = state.familyPool.filter(f => !presentAllTags.has(f.toLowerCase()));
         extraHtml = `<div class="disjoint-mini-chips">${remaining
@@ -1381,22 +1420,27 @@ export function renderTaggingEngineCard(state: TaggingEngineState): void {
           .join('')}</div>`;
       }
 
-      const labelHtml = c.optional
-        ? `<label class="font-mono text-muted" style="font-size: 0.66rem; display: flex; align-items: center; justify-content: space-between; gap: 0.25rem; margin-bottom: 0.25rem;"><span>${c.label}</span><span style="font-size: 0.57rem; opacity: 0.78;">opt · DB only</span></label>`
-        : `<label class="font-mono text-muted" style="font-size: 0.66rem; display: block; margin-bottom: 0.25rem;">${c.label}</label>`;
+      const labelHtml = isCatLocked
+        ? `<label class="font-mono text-muted" style="font-size: 0.66rem; display: flex; align-items: center; justify-content: space-between; gap: 0.25rem; margin-bottom: 0.25rem;"><span>${c.label}</span><span style="font-size: 0.57rem; color: #fbbf24;" title="Tags applied to Moments can only be changed at the Moment level">🔒 Moment</span></label>`
+        : c.optional
+          ? `<label class="font-mono text-muted" style="font-size: 0.66rem; display: flex; align-items: center; justify-content: space-between; gap: 0.25rem; margin-bottom: 0.25rem;"><span>${c.label}</span><span style="font-size: 0.57rem; opacity: 0.78;">opt · DB only</span></label>`
+          : `<label class="font-mono text-muted" style="font-size: 0.66rem; display: block; margin-bottom: 0.25rem;">${c.label}</label>`;
 
       const catCatalog = state.tagCatalogByCategory[c.key] || [];
+      const addRowHtml = isCatLocked
+        ? `<div class="font-mono text-muted" style="font-size: 0.6rem; opacity: 0.75; padding-top: 0.15rem;">Locked at Moment level</div>`
+        : `<div class="tag-add-row">
+            <input type="text" class="form-control tag-add-input tag-engine-add-input" data-cat="${c.key}" placeholder="${c.placeholder}" autocomplete="off" />
+            <button type="button" class="btn btn-xs btn-outline tag-category-dropdown-toggle" data-cat="${c.key}" title="Show all applied tags in ${c.label} (${catCatalog.length})" aria-label="Show applied ${c.label} tags">▾</button>
+            <button type="button" class="btn btn-xs btn-outline tag-engine-add-btn" data-cat="${c.key}">+</button>
+            <div class="tag-category-dropdown-menu" data-cat="${c.key}"></div>
+          </div>`;
       return `
         <div class="tag-category-col${c.optional ? ' tag-category-optional' : ''}">
           ${labelHtml}
           <div class="tag-pills-list">${pillsHtml}</div>
           ${extraHtml}
-          <div class="tag-add-row">
-            <input type="text" class="form-control tag-add-input tag-engine-add-input" data-cat="${c.key}" placeholder="${c.placeholder}" autocomplete="off" />
-            <button type="button" class="btn btn-xs btn-outline tag-category-dropdown-toggle" data-cat="${c.key}" title="Show all applied tags in ${c.label} (${catCatalog.length})" aria-label="Show applied ${c.label} tags">▾</button>
-            <button type="button" class="btn btn-xs btn-outline tag-engine-add-btn" data-cat="${c.key}">+</button>
-            <div class="tag-category-dropdown-menu" data-cat="${c.key}"></div>
-          </div>
+          ${addRowHtml}
         </div>
       `;
     })
@@ -1471,6 +1515,13 @@ export function renderTaggingEngineCard(state: TaggingEngineState): void {
             ✨ Save Tags &amp; Use for Name
           </button>`;
 
+  const republishV4BtnHtml =
+    state.isAssetLevel && state.onRepublishAssetV4
+      ? `<button type="button" class="btn btn-xs btn-purple btn-engine-republish-v4" ${state.isSaving ? 'disabled' : ''} title="Publish/Republish this selected asset using the v4 Pipeline into Apple Photos under Featured/[Category] (or Featured/[Moment] for People/Family assets) and prompt for publishing links">
+            ${state.republishV4Label || '🚀 Republish v4'}
+          </button>`
+      : '';
+
   mountEl.innerHTML = `
     <div class="disjoint-suggestion-box">
       <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;">
@@ -1481,12 +1532,26 @@ export function renderTaggingEngineCard(state: TaggingEngineState): void {
         <div style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap;">
           ${copyBtnHtml}
           ${saveOnlyBtnHtml}
+          ${republishV4BtnHtml}
           ${saveUseBtnHtml}
         </div>
       </div>
       <div class="disjoint-suggested-headline">
         <span class="font-mono text-muted" style="font-size: 0.66rem; font-weight: 400; display: block; margin-bottom: 0.12rem;">Picked Tags (✓) → Flat Folder Name Preview · Click any pill text to query DB assets already tagged</span>
         <span>${escapeHtml(composed || '—')}</span>
+        ${state.isAssetLevel
+          ? (() => {
+              const selFeat =
+                state.tags.find(t => t.category === 'featured' && t.include_in_name) ||
+                state.tags.find(t => t.category === 'featured');
+              const v4Target = hasPeopleOrFamily
+                ? `Featured/${state.momentName || '—'}`
+                : selFeat
+                  ? `Featured/${selFeat.tag_value}`
+                  : 'Featured/(add a Featured tag)';
+              return `<div class="font-mono" style="font-size: 0.72rem; margin-top: 0.25rem; color: #c4b5fd;">🚀 v4 Photos Folder to Create: <strong>${escapeHtml(v4Target)}</strong></div>`;
+            })()
+          : ''}
       </div>
       <div class="disjoint-paradigm-grid">${colsHtml}</div>
       ${saveStatusHtml}
@@ -1654,6 +1719,9 @@ export function renderTaggingEngineCard(state: TaggingEngineState): void {
   mountEl.querySelector('.btn-engine-save-only')?.addEventListener('click', () => {
     void saveMomentTagsForState(state, false);
   });
+  mountEl.querySelector('.btn-engine-republish-v4')?.addEventListener('click', () => {
+    if (state.onRepublishAssetV4) void state.onRepublishAssetV4();
+  });
   mountEl.querySelector('.btn-engine-save-use')?.addEventListener('click', () => {
     void saveMomentTagsForState(state, true);
   });
@@ -1781,7 +1849,8 @@ export async function saveMomentTagsForState(state: TaggingEngineState, applyToF
         composed_name: applyToFolderName ? composed : null,
         merge_existing: true,
         removed_tags: Array.from(state.removedTagValues),
-        include_all_moment_assets: state === sourceTagState && resolveDisjointIsHistoricalMoment
+        include_all_moment_assets: state === sourceTagState && resolveDisjointIsHistoricalMoment,
+        is_asset_level: Boolean(state.isAssetLevel)
       })
     });
     const rawText = await res.text();
@@ -1804,15 +1873,22 @@ export async function saveMomentTagsForState(state: TaggingEngineState, applyToF
       state.tags = data.saved_tags.map(t => ({ ...t }));
     }
     state.onSavedTags?.(state.tags);
-    state.lastSession = {
-      session_id: data.session_id || 0,
-      moment_name: state.momentName,
-      apply_to_folder_name: applyToFolderName,
-      composed_name: applyToFolderName ? composed : '',
-      asset_count: data.assets_tagged ?? assetIds.length,
-      created_at_utc: data.created_at_utc || '',
-      metadata_summary: data.metadata_summary || formatUnifiedMetadataSummary(state.tags)
-    };
+    if (!state.isAssetLevel || (data.session_id && data.session_id > 0) || !state.lastSession) {
+      state.lastSession = {
+        session_id: data.session_id || 0,
+        moment_name: state.momentName,
+        apply_to_folder_name: applyToFolderName,
+        composed_name: applyToFolderName ? composed : '',
+        asset_count: data.assets_tagged ?? assetIds.length,
+        created_at_utc: data.created_at_utc || '',
+        metadata_summary: data.metadata_summary || formatUnifiedMetadataSummary(state.tags)
+      };
+    } else if (state.lastSession) {
+      state.lastSession = {
+        ...state.lastSession,
+        metadata_summary: data.metadata_summary || formatUnifiedMetadataSummary(state.tags)
+      };
+    }
     if (state === candidateTagState && state.momentName) {
       candidateTagsCache.set(state.momentName, {
         tags: state.tags.map(t => ({ ...t })),
@@ -1849,9 +1925,11 @@ export async function saveMomentTagsForState(state: TaggingEngineState, applyToF
     deps.refreshMediaMetrics();
     const mergedNote = (data.merged_existing_count ?? 0) > 0 ? ` · merged ${data.merged_existing_count} existing DB tag(s)` : '';
     state.saveStatusOk = true;
-    state.saveStatusMsg = applyToFolderName
-      ? `✅ Session #${data.session_id}: ${data.tags_saved} tag(s) saved for ${data.assets_tagged} "${state.momentName}" asset(s)${mergedNote} & applied "${updatedComposed || composed}" to Target.`
-      : `✅ Session #${data.session_id}: ${data.tags_saved} tag(s) saved in DB for "${state.momentName}" (${data.assets_tagged} asset(s)${mergedNote}, folder name unchanged).`;
+    state.saveStatusMsg = state.isAssetLevel && !data.session_id
+      ? `✅ ${data.tags_saved ?? state.tags.length} asset tag(s) saved in DB for "${state.momentName}" (${data.assets_tagged ?? assetIds.length} asset(s), folder name unchanged).`
+      : applyToFolderName
+        ? `✅ Session #${data.session_id}: ${data.tags_saved} tag(s) saved for ${data.assets_tagged} "${state.momentName}" asset(s)${mergedNote} & applied "${updatedComposed || composed}" to Target.`
+        : `✅ Session #${data.session_id}: ${data.tags_saved} tag(s) saved in DB for "${state.momentName}" (${data.assets_tagged} asset(s)${mergedNote}, folder name unchanged).`;
   } catch (err: any) {
     state.saveStatusOk = false;
     state.saveStatusMsg = `❌ Network error saving tags: ${err?.message || 'Unknown error'}`;
