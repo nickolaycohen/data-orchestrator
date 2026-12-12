@@ -482,7 +482,7 @@ def _sync_publishing_recommendation_for_moment(
                 SELECT 1 FROM media_organizer_albums
                 WHERE is_folder = 0
                   AND COALESCE(library_scope, 'all_media') = 'organizer'
-                  AND LOWER(COALESCE(parent_folder_name, '')) IN ('curated', 'published')
+                  AND LOWER(COALESCE(parent_folder_name, '')) IN ('curated', 'published', 'featured')
                   AND TRIM(LOWER(album_name)) = TRIM(LOWER(?))
                 LIMIT 1
                 """,
@@ -511,10 +511,35 @@ def _sync_publishing_recommendation_for_moment(
             "expected_files": [],
         }
 
+    feat_src_dir = _get_published_lacie_dir().parent / "Featured" / moment_name
+    cand_src_dirs: list[Path] = [feat_src_dir, src_dir, pub_src_dir]
+    batch_aids = [aid for aid, _fn, _sc in top_batch if aid]
+    if batch_aids:
+        ph = ",".join("?" for _ in batch_aids)
+        try:
+            src_mom_rows = cur.execute(
+                f"""
+                SELECT DISTINCT TRIM(COALESCE(curated_album, '')), TRIM(COALESCE(MomentsAlbumName, ''))
+                FROM assets
+                WHERE asset_id IN ({ph})
+                """,
+                batch_aids,
+            ).fetchall()
+            for ca, ma in src_mom_rows:
+                for src_m in (ca, ma):
+                    if src_m and src_m.lower() != moment_name.strip().lower():
+                        cand_src_dirs.extend([
+                            _m.CURATED_LACIE_DIR / src_m,
+                            _get_published_lacie_dir() / src_m,
+                            _m.PUBLISHING_RECOMMENDATION_DIR / src_m,
+                        ])
+        except sqlite3.OperationalError:
+            pass
+
     base_to_files: dict[str, list[str]] = {}
     file_to_src_path: dict[str, Path] = {}
-    for cand_src in (src_dir, pub_src_dir):
-        if cand_src.exists() and cand_src.is_dir():
+    for cand_src in cand_src_dirs:
+        if _safe_is_dir(cand_src):
             try:
                 for entry in os.listdir(cand_src):
                     if not entry.startswith(".") and (cand_src / entry).is_file():
@@ -526,10 +551,30 @@ def _sync_publishing_recommendation_for_moment(
                 pass
 
     proposed_files: list[str] = []
-    for _aid, fn, _sc in top_batch:
+    missing_items: list[tuple[str, str]] = []
+    for aid, fn, _sc in top_batch:
+        matched_entries: list[str] = []
         if fn:
             b = os.path.splitext(fn)[0].lower()
-            proposed_files.extend(base_to_files.get(b, []))
+            matched_entries = base_to_files.get(b, [])
+        if matched_entries:
+            proposed_files.extend(matched_entries)
+        elif aid:
+            missing_items.append((aid, fn or ""))
+
+    if missing_items and hasattr(_m, "_resolve_source_originals_map"):
+        orig_map = _m._resolve_source_originals_map(cur, [aid for aid, _ in missing_items])
+        for aid, fn in missing_items:
+            resolved = orig_map.get(aid)
+            if not resolved:
+                continue
+            orig_path, orig_fn = resolved
+            dst_name = orig_fn or fn or orig_path.name
+            if dst_name:
+                if dst_name not in file_to_src_path:
+                    file_to_src_path[dst_name] = orig_path
+                    base_to_files.setdefault(os.path.splitext(dst_name)[0].lower(), []).append(dst_name)
+                proposed_files.append(dst_name)
 
     cur.execute(
         "SELECT filename FROM publications WHERE TRIM(moment_name) = TRIM(?)",

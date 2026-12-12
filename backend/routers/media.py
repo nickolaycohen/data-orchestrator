@@ -1500,9 +1500,18 @@ router.include_router(_cleanup_router)
 from backend.routers.media_modules.all_groupings import router as _all_groupings_router
 
 router.include_router(_all_groupings_router)
+from backend.routers.media_modules.top_rated_assets import router as _top_rated_assets_router
+
+router.include_router(_top_rated_assets_router)
 from backend.routers.media_modules.publishing import router as _publishing_router
 
 router.include_router(_publishing_router)
+from backend.routers.media_modules.v4_publishing import router as _v4_publishing_router
+
+router.include_router(_v4_publishing_router)
+from backend.routers.media_modules.sharing_contacts import router as _sharing_contacts_router
+
+router.include_router(_sharing_contacts_router)
 from backend.routers.media_modules.executor_metrics import router as _executor_metrics_router
 
 router.include_router(_executor_metrics_router)
