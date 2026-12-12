@@ -49,6 +49,7 @@ import type {
 } from '../types/api.ts';
 import { candidateAssetMeta, escapeHtml, formatBytes, formatDuration } from '../utils/formatters.ts';
 import { openCleanupPreviewModal } from './cleanup.ts';
+import { fetchPeopleDirectory, isPeopleDirectoryLoaded, setupPeopleDirectory } from './peopleDirectory.ts';
 import { openSplitSubeventsModal, setupSplitSubeventsModal } from './splitSubeventsModal.ts';
 import { clearPublishTagsDirty, closePublishMomentModal, getPublishTagState, openPublishMomentModal, setupPublishModal } from './publishModal.ts';
 import {
@@ -77,7 +78,7 @@ let plannerOverviewData: PlannerOverviewResponse | null = null;
 type PlannerModeTarget = 'b' | 'm' | 'all';
 const activePlannerFetchByMode: Partial<Record<PlannerModeTarget, Promise<void>>> = {};
 const pendingPlannerRefreshByMode: Partial<Record<PlannerModeTarget, boolean>> = {};
-let activePlannerModeView: 'b' | 'm' | 'g' | 'c' = 'b';
+let activePlannerModeView: 'b' | 'm' | 'g' | 'c' | 'p' = 'b';
 let modeBLoaded = false;
 let modeMLoaded = false;
 let foldersLoaded = false;
@@ -131,10 +132,10 @@ let latestBgSyncStateInfo: {
 const POST_APPLE_RELOAD_STORAGE_KEY = 'agy_post_apple_reload_state';
 const ACTIVE_PLANNER_MODE_STORAGE_KEY = 'agy_active_planner_mode_view';
 
-function loadSavedPlannerModeView(): 'b' | 'm' | 'g' | 'c' {
+function loadSavedPlannerModeView(): 'b' | 'm' | 'g' | 'c' | 'p' {
   try {
     const v = window.localStorage.getItem(ACTIVE_PLANNER_MODE_STORAGE_KEY);
-    if (v === 'm' || v === 'g' || v === 'c' || v === 'b') return v;
+    if (v === 'm' || v === 'g' || v === 'c' || v === 'p' || v === 'b') return v;
   } catch {
     // ignore storage errors
   }
@@ -538,7 +539,7 @@ export function updateClustersBgSyncStatus(bg: {
   renderClustersSyncUI();
 }
 
-function applyPlannerModeView(view: 'b' | 'm' | 'g' | 'c'): void {
+function applyPlannerModeView(view: 'b' | 'm' | 'g' | 'c' | 'p'): void {
   activePlannerModeView = view;
   try {
     window.localStorage.setItem(ACTIVE_PLANNER_MODE_STORAGE_KEY, view);
@@ -557,6 +558,7 @@ function applyPlannerModeView(view: 'b' | 'm' | 'g' | 'c'): void {
   const cardTopRated = document.getElementById('top-rated-assets-card');
   const cardHistFeat = document.getElementById('historical-featured-card');
   const cardC = document.getElementById('media-cleanup-card');
+  const cardP = document.getElementById('people-directory-card');
   const cardPub = document.getElementById('published-memories-card');
   const cardFolders = document.getElementById('mode-m-folders-block');
 
@@ -575,6 +577,7 @@ function applyPlannerModeView(view: 'b' | 'm' | 'g' | 'c'): void {
     if (cardTopRated) cardTopRated.style.display = 'none';
     if (cardHistFeat) cardHistFeat.style.display = 'none';
     if (cardC) cardC.style.display = 'none';
+    if (cardP) cardP.style.display = 'none';
     if (cardPub) cardPub.style.display = 'none';
     if (cardFolders) cardFolders.style.display = 'none';
     if (!modeBLoaded) {
@@ -591,6 +594,7 @@ function applyPlannerModeView(view: 'b' | 'm' | 'g' | 'c'): void {
     if (cardTopRated) cardTopRated.style.display = 'none';
     if (cardHistFeat) cardHistFeat.style.display = 'none';
     if (cardC) cardC.style.display = 'none';
+    if (cardP) cardP.style.display = 'none';
     if (cardPub) cardPub.style.display = 'block';
     if (cardFolders) cardFolders.style.display = 'block';
     if (!modeMLoaded) {
@@ -605,6 +609,7 @@ function applyPlannerModeView(view: 'b' | 'm' | 'g' | 'c'): void {
     if (cardB) cardB.style.display = 'none';
     if (cardM) cardM.style.display = 'none';
     if (cardC) cardC.style.display = 'none';
+    if (cardP) cardP.style.display = 'none';
     if (cardPub) cardPub.style.display = 'none';
     if (cardFolders) cardFolders.style.display = 'none';
     if (cardTopRated) cardTopRated.style.display = 'block';
@@ -624,8 +629,27 @@ function applyPlannerModeView(view: 'b' | 'm' | 'g' | 'c'): void {
     if (cardHistFeat) cardHistFeat.style.display = 'none';
     if (cardPub) cardPub.style.display = 'none';
     if (cardFolders) cardFolders.style.display = 'none';
+    if (cardP) cardP.style.display = 'none';
     if (cardC) {
       cardC.style.display = 'block';
+    }
+  } else if (view === 'p') {
+    closeIntakeDedupModal();
+    closeCreateMomentModal();
+    closePublishMomentModal();
+    closeResolveDisjointModal();
+    if (grid) grid.style.display = 'none';
+    if (cardB) cardB.style.display = 'none';
+    if (cardM) cardM.style.display = 'none';
+    if (cardG) cardG.style.display = 'none';
+    if (cardTopRated) cardTopRated.style.display = 'none';
+    if (cardHistFeat) cardHistFeat.style.display = 'none';
+    if (cardPub) cardPub.style.display = 'none';
+    if (cardFolders) cardFolders.style.display = 'none';
+    if (cardC) cardC.style.display = 'none';
+    if (cardP) cardP.style.display = 'block';
+    if (!isPeopleDirectoryLoaded()) {
+      void fetchPeopleDirectory(false);
     }
   }
 }
@@ -634,10 +658,12 @@ export function setupPlannerOverview(onRefreshExecutor?: () => void, onRefreshMe
   plannerRefreshExecutorCb = onRefreshExecutor;
   plannerRefreshMediaMetricsCb = onRefreshMediaMetrics;
 
-  // Mode view tabs ([B] | [M] | [G] | [C])
+  setupPeopleDirectory();
+
+  // Mode view tabs ([B] | [M] | [G] | [C] | [P])
   document.querySelectorAll<HTMLElement>('.planner-mode-tab').forEach(tab => {
     tab.addEventListener('click', () => {
-      const view = (tab.dataset.modeView as 'b' | 'm' | 'g' | 'c') || 'b';
+      const view = (tab.dataset.modeView as 'b' | 'm' | 'g' | 'c' | 'p') || 'b';
       applyPlannerModeView(view);
     });
   });

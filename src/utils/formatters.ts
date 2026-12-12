@@ -88,6 +88,41 @@ export function cleanPath(p?: string | null): string {
   return str;
 }
 
+/** Render an animated progress bar + xxx/xxxx (xx%) counter inside a loading pane and return a cleanup function. */
+export function renderPaneLoadingProgress(el: HTMLElement | null, message: string, totalEstimate = 100): () => void {
+  if (!el) return () => {};
+  const startMs = Date.now();
+  const total = Math.max(1, Math.round(totalEstimate || 100));
+  const uid = `pane-prog-${Math.random().toString(36).slice(2, 9)}`;
+  el.innerHTML = `
+    <div id="${uid}" style="padding: 1.5rem 1rem; display: flex; flex-direction: column; align-items: center; gap: 0.55rem;">
+      <div class="font-mono text-muted" style="font-size: 0.78rem; display: flex; align-items: center; gap: 0.45rem;">
+        <div class="spinner-sm" style="display: inline-block;"></div>
+        <span>${escapeHtml(message)}</span>
+        <span data-prog-counts style="color: #a78bfa;">0 / ${total.toLocaleString()} (0%)</span>
+      </div>
+      <div style="width: 100%; max-width: 360px; height: 6px; border-radius: 999px; background: rgba(148, 163, 184, 0.16); overflow: hidden;">
+        <div data-prog-bar style="width: 5%; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #6366f1, #a855f7, #06b6d4); transition: width 220ms ease;"></div>
+      </div>
+    </div>
+  `;
+  const timer = window.setInterval(() => {
+    const root = document.getElementById(uid);
+    if (!root) {
+      window.clearInterval(timer);
+      return;
+    }
+    const elapsedSec = (Date.now() - startMs) / 1000;
+    const pct = Math.min(95, 5 + 90 * (1 - Math.exp(-elapsedSec / 6)));
+    const done = Math.min(total, Math.max(1, Math.round((pct / 100) * total)));
+    const barEl = root.querySelector<HTMLElement>('[data-prog-bar]');
+    const cntEl = root.querySelector<HTMLElement>('[data-prog-counts]');
+    if (barEl) barEl.style.width = `${pct.toFixed(1)}%`;
+    if (cntEl) cntEl.textContent = `${done.toLocaleString()} / ${total.toLocaleString()} (${Math.round(pct)}%)`;
+  }, 150);
+  return () => window.clearInterval(timer);
+}
+
 // Attach paste and blur sanitizers to text inputs to automatically strip Finder quotes
 export function attachPathSanitizer(inputEl: HTMLInputElement | null, onSanitized: (() => void) | null = null): void {
   if (!inputEl) return;

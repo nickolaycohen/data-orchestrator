@@ -1040,6 +1040,7 @@ export interface UnifiedGroupingItem {
   manually_curated?: boolean;
   pipeline_version?: 'v1' | 'v2' | 'v3' | 'v4' | null;
   featured_kind?: 'asset' | 'moment' | 'both' | null;
+  shared_with?: string[];
   pipeline_label?: string | null;
   curation_matches_log?: boolean;
   curation_mismatch_count?: number;
@@ -1267,6 +1268,7 @@ export interface TopRatedAssetStatusItem {
   organizer_asset_uuid?: string | null;
   pipeline_version?: 'v1' | 'v2' | 'v3' | 'v4' | null;
   featured_kind?: 'asset' | 'moment' | 'both' | null;
+  shared_with?: string[];
   pipeline_label?: string | null;
   featured_folders?: string[];
 }

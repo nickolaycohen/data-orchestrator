@@ -1,5 +1,5 @@
 import type { TopRatedAssetsResponse } from '../types/api.ts';
-import { escapeHtml } from '../utils/formatters.ts';
+import { escapeHtml, renderPaneLoadingProgress } from '../utils/formatters.ts';
 import { renderAssetStatusList, type OpenResolveDisjointModalFn } from './assetStatusList.ts';
 
 let topRatedExpanded = false;
@@ -111,10 +111,10 @@ export async function fetchTopRatedAssets(refresh = false): Promise<void> {
   const totalBadge = document.getElementById('top-rated-badge-total');
   const visPill = document.getElementById('top-rated-visible-pill');
   isFetchingTopRated = true;
+  let stopProg = () => {};
   if (listEl) {
     if (!lastTopRatedData) {
-      listEl.innerHTML =
-        '<div class="text-center text-muted font-mono" style="padding: 1.5rem; font-size: 0.76rem;">Querying ranked assets &amp; organizer assignments...</div>';
+      stopProg = renderPaneLoadingProgress(listEl, 'Querying ranked assets & organizer assignments...', 98399);
     } else {
       listEl.style.transition = 'opacity 120ms ease';
       listEl.style.opacity = '0.42';
@@ -154,6 +154,7 @@ export async function fetchTopRatedAssets(refresh = false): Promise<void> {
       listEl.innerHTML = `<div class="text-center text-red font-mono" style="padding: 1.25rem;">❌ Network error: ${escapeHtml(err?.message || 'Unknown error')}</div>`;
     }
   } finally {
+    stopProg();
     if (topRatedAbortCtrl === ctrl) {
       isFetchingTopRated = false;
       if (listEl) {

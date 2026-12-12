@@ -5,9 +5,10 @@ import type {
   UnifiedGroupingAssetItem,
   UnifiedGroupingItem,
 } from '../types/api.ts';
-import { candidateAssetMeta, escapeHtml, formatBytes, formatDuration } from '../utils/formatters.ts';
+import { candidateAssetMeta, escapeHtml, formatBytes, formatDuration, renderPaneLoadingProgress } from '../utils/formatters.ts';
 import { openCleanupPreviewModal } from './cleanup.ts';
 import { setupPruneOrganizerModal } from './pruneOrganizerModal.ts';
+import { openShareMomentModal } from './publishModal.ts';
 import { openSplitSubeventsModal, removeSplitUmbrellaAlbum } from './splitSubeventsModal.ts';
 import { setupTopRatedAssetsPane } from './topRatedAssetsPane.ts';
 import { setupHistoricalFeaturedPane } from './historicalFeaturedPane.ts';
@@ -37,6 +38,7 @@ let allGroupingsStatusFilter = 'all';
 let allGroupingsBatchFilter: 'all' | '600_plus' | 'under_600' = 'all';
 let allGroupingsLibraryFilter: 'all' | 'organizer' | 'source_only' = 'all';
 let allGroupingsPipelineFilter: 'all' | 'v4' | 'older' | 'v3' | 'v2' | 'v1' = 'all';
+let allGroupingsFeaturedKindFilter: 'all' | 'asset' | 'moment' = 'all';
 let allGroupingsSearchQuery = '';
 const expandedUnifiedGroupingIds = new Set<string>();
 const unifiedGroupingAssetsCache = new Map<string, UnifiedGroupingAssetItem[]>();
@@ -128,6 +130,17 @@ export function setupAllGroupingsListeners(initDeps: AllGroupingsDeps): void {
     allGroupingsPipelineFilter =
       v === 'v4' || v === 'older' || v === 'v3' || v === 'v2' || v === 'v1' ? v : 'all';
     renderAllUnifiedGroupings();
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('.all-groupings-featured-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const k = btn.dataset.featuredKind;
+      allGroupingsFeaturedKindFilter = k === 'asset' || k === 'moment' ? k : 'all';
+      document.querySelectorAll<HTMLButtonElement>('.all-groupings-featured-btn').forEach(b => {
+        b.classList.toggle('active', (b.dataset.featuredKind || 'all') === allGroupingsFeaturedKindFilter);
+      });
+      renderAllUnifiedGroupings();
+    });
   });
 
   document.getElementById('btn-activate-organizer-library')?.addEventListener('click', async () => {
@@ -264,10 +277,10 @@ export async function fetchAllUnifiedGroupings(force = false): Promise<void> {
   const totalBadge = document.getElementById('all-groupings-badge-total');
   isFetchingAllGroupings = true;
   if (totalBadge) totalBadge.textContent = 'Loading...';
-  if (listEl && !allGroupingsData) {
-    listEl.innerHTML =
-      '<div class="text-center text-muted font-mono" style="padding: 1.5rem; font-size: 0.78rem;"><div class="spinner-sm" style="display: inline-block; margin-right: 0.45rem;"></div>Loading unified groupings across all Moment &amp; Batch statuses...</div>';
-  }
+  const stopProg =
+    listEl && !allGroupingsData
+      ? renderPaneLoadingProgress(listEl, 'Loading unified groupings across all Moment & Batch statuses...', 610)
+      : () => {};
 
   try {
     const res = await fetch('/api/media/planner/all-groupings');
@@ -319,6 +332,7 @@ export async function fetchAllUnifiedGroupings(force = false): Promise<void> {
       listEl.innerHTML = `<div class="text-red font-mono" style="padding: 1rem;">❌ Network error loading groupings: ${escapeHtml(err?.message || 'Unknown error')}</div>`;
     }
   } finally {
+    stopProg();
     isFetchingAllGroupings = false;
   }
 }
@@ -985,6 +999,12 @@ export function renderAllUnifiedGroupings(): void {
         return false;
       }
     }
+    if (allGroupingsFeaturedKindFilter !== 'all') {
+      const fk = g.featured_kind || '';
+      if (fk !== allGroupingsFeaturedKindFilter && fk !== 'both') {
+        return false;
+      }
+    }
     if (allGroupingsSearchQuery) {
       const cachedGrpAssets = unifiedGroupingAssetsCache.get(g.grouping_id) || [];
       const hay = [
@@ -1193,13 +1213,15 @@ export function renderAllUnifiedGroupings(): void {
         ? `<span class="badge badge-xs badge-cyan font-mono" title="${escapeHtml(
             `Umbrella Multi-Day / Composite Event — locked from advancing to Curation/Publishing directly.\nClick '🌿 Split Subevents' to curate Subevents individually (${childSubs.length} Subevent(s) created · ${unsplitCntRow}/${g.total_assets} assets unsplit).`
           )}">🗂️ Umbrella · Subevents (${childSubs.length})</span>`
-        : isCuratedRow
-          ? `<span class="badge badge-xs badge-blue font-mono" title="${escapeHtml(
-              `${g.total_assets} total asset(s) in this Moment · ${g.curated_count} curated keeper(s) matching logarithmic target round(ln(${evTot})) = ${expCurCnt} (ln(${evTot}) = ${expCurLn.toFixed(2)})`
-            )}">✅ Curated: ${g.curated_count} / ${g.total_assets} (🎯 ln ${evTot}=${expCurCnt})</span>`
-          : `<span class="badge badge-xs badge-purple font-mono" title="${escapeHtml(
-              `Expected curated count = round(ln(${evTot})) = ${expCurCnt} (ln(${evTot}) = ${expCurLn.toFixed(2)})`
-            )}">🎯 Exp Cur: ${expCurCnt} (ln ${evTot})</span>`;
+        : g.featured_kind === 'asset'
+          ? `<span class="badge badge-xs badge-purple font-mono" title="Asset Featured Category — Logarithmic Curation Rule does not apply (${g.total_assets} featured asset(s))">🌟 Featured Assets: ${g.total_assets}</span>`
+          : isCuratedRow
+            ? `<span class="badge badge-xs badge-blue font-mono" title="${escapeHtml(
+                `${g.total_assets} total asset(s) in this Moment · ${g.curated_count} curated keeper(s) matching logarithmic target round(ln(${evTot})) = ${expCurCnt} (ln(${evTot}) = ${expCurLn.toFixed(2)})`
+              )}">✅ Curated: ${g.curated_count} / ${g.total_assets} (🎯 ln ${evTot}=${expCurCnt})</span>`
+            : `<span class="badge badge-xs badge-purple font-mono" title="${escapeHtml(
+                `Expected curated count = round(ln(${evTot})) = ${expCurCnt} (ln(${evTot}) = ${expCurLn.toFixed(2)})`
+              )}">🎯 Exp Cur: ${expCurCnt} (ln ${evTot})</span>`;
       const subeventLineagePillHtml = g.parent_moment_name
         ? `<button type="button" class="badge badge-xs badge-cyan font-mono pub-badge-link btn-ugrp-open-parent-subevents" data-parent-moment="${escapeHtml(g.parent_moment_name)}" title="${escapeHtml(
             `Subevent split from Umbrella Event '${g.parent_moment_name}' — click to view all sibling Subevents & remaining subgroupings`
@@ -1379,6 +1401,19 @@ export function renderAllUnifiedGroupings(): void {
                  <button type="button" class="btn btn-xs btn-outline btn-ugrp-row-action" data-action="curate" data-grouping-id="${escapeHtml(g.grouping_id)}" title="Adjust manual curation (or expand Retag to reset pipeline)">🎨 Curate</button>`
               : `${dedupRowBtnHtml}
                  <button type="button" class="btn btn-xs btn-purple btn-ugrp-row-action" data-action="curate" data-grouping-id="${escapeHtml(g.grouping_id)}" title="Manually curate ${expCurCnt} keepers (ln ${evTot}) into Curated &amp; Ready to Publish">🎨 Curate (${expCurCnt})</button>`;
+      const deleteMomentBtnHtml =
+        g.kind === 'moment' && !g.is_deduped_group && g.in_organizer_library
+          ? ` <button type="button" class="btn btn-xs btn-icon btn-red btn-ugrp-row-action" data-action="delete_moment" data-grouping-id="${escapeHtml(g.grouping_id)}" title="Delete '${escapeHtml(g.name)}' from Media Organizer Photos Library &amp; DB">🗑️</button>`
+          : '';
+      const sharedList = g.shared_with || [];
+      const shareMomentBtnHtml =
+        g.kind === 'moment' && (isCompletedM500Row || g.published_count > 0 || g.pipeline_version === 'v4')
+          ? ` <button type="button" class="btn btn-xs ${sharedList.length ? 'btn-green' : 'btn-outline'} btn-ugrp-row-action" data-action="share" data-grouping-id="${escapeHtml(g.grouping_id)}" title="${escapeHtml(
+              sharedList.length
+                ? `Shared with: ${sharedList.join(', ')} (click to edit)`
+                : 'Share Moment — first suggested with participants in the Moment and optionally other subjects'
+            )}">🤝 ${sharedList.length ? `Shared (${sharedList.length})` : 'Share'}</button>`
+          : '';
 
       let matchedAssetPillHtml = '';
       if (allGroupingsSearchQuery) {
@@ -1472,7 +1507,7 @@ export function renderAllUnifiedGroupings(): void {
                 ${thumbsHtml}
                 ${extraThumbCnt > 0 ? `<span class="badge badge-xs badge-outline font-mono">+${extraThumbCnt}</span>` : ''}
               </div>
-              ${quickActionHtml}
+              ${quickActionHtml}${shareMomentBtnHtml}${deleteMomentBtnHtml}
             </div>
           </div>
           ${pubUrlEditorHtml}
@@ -1593,6 +1628,13 @@ export function renderAllUnifiedGroupings(): void {
         void openSplitSubeventsModal(g.name);
       } else if (act === 'remove_umbrella_album') {
         void removeSplitUmbrellaAlbum(g.name, btn);
+      } else if (act === 'delete_moment') {
+        void deleteOrganizerMomentGrouping(g, btn);
+      } else if (act === 'share') {
+        void openShareMomentModal(g.name, updated => {
+          g.shared_with = updated;
+          renderAllUnifiedGroupings();
+        });
       } else if (act === 'curate') {
         if (g.kind === 'unassigned' || !g.is_tagged || g.has_subevents) {
           return;
@@ -1727,5 +1769,44 @@ export function renderAllUnifiedGroupings(): void {
       }
     });
   });
+}
+
+async function deleteOrganizerMomentGrouping(g: UnifiedGroupingItem, btn: HTMLButtonElement): Promise<void> {
+  const mName = (g.name || '').trim();
+  if (!mName) return;
+  if (
+    !window.confirm(
+      `Delete "${mName}" from Media Organizer Photos Library and DB?\n\n(Underlying assets in All-Media are NOT deleted — only the '${mName}' album, DB moment tags/stage, and its links.)`
+    )
+  ) {
+    return;
+  }
+  const typedConfirm = window.prompt(
+    `Double confirmation required.\n\nType DELETE (or "${mName}") to permanently remove "${mName}" from Media Organizer & DB:`
+  );
+  if (!typedConfirm || (typedConfirm.trim().toUpperCase() !== 'DELETE' && typedConfirm.trim().toLowerCase() !== mName.toLowerCase())) {
+    return;
+  }
+  const origText = btn.textContent || '🗑️';
+  btn.disabled = true;
+  btn.textContent = '⏳';
+  try {
+    const res = await fetch('/api/media/memories/delete-organizer-moment', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ moment_name: mName, sync_to_photos: true })
+    });
+    const out = await res.json();
+    if (!res.ok || !out.ok) {
+      alert(`Failed to delete "${mName}": ${out.error || `HTTP ${res.status}`}`);
+      return;
+    }
+    await fetchAllUnifiedGroupings(true);
+  } catch (err: any) {
+    alert(`Network error deleting "${mName}": ${err?.message || 'Unknown error'}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = origText;
+  }
 }
 

@@ -1056,13 +1056,22 @@ async function submitPublishMoment(): Promise<void> {
           ? ` · Pub. Rec folder updated (+${syncInfo.copied ?? 0} copied, -${syncInfo.removed ?? 0} removed)`
           : '';
       statusEl.style.display = 'flex';
+      statusEl.style.alignItems = 'center';
+      statusEl.style.justifyContent = 'space-between';
+      statusEl.style.gap = '0.5rem';
+      statusEl.style.flexWrap = 'wrap';
+      const targetShareName = data.moment_name || publishMomentName;
       statusEl.innerHTML = `
         <span class="text-green">
           ✅ Recorded <strong>${data.inserted_count ?? 0}</strong> asset(s) for
-          <code>${escapeHtml(data.moment_name || publishMomentName)}</code>
+          <code>${escapeHtml(targetShareName)}</code>
           (Stage: <strong>${escapeHtml(data.new_stage || 'M450')}</strong> · Total Published: ${data.total_published ?? 0}/${data.curated_total ?? 0}${escapeHtml(moveNote)}${escapeHtml(skipNote)}${escapeHtml(syncSuffix)}${escapeHtml(moveWarn)}).
         </span>
+        <button type="button" class="btn btn-xs btn-purple" id="btn-publish-next-share">🤝 Next: Share Moment</button>
       `;
+      document.getElementById('btn-publish-next-share')?.addEventListener('click', () => {
+        void openShareMomentModal(targetShareName);
+      });
     }
     succeeded = true;
   } catch (err: any) {
@@ -1084,4 +1093,251 @@ export function getPublishTagState(): PublishTagState | null {
 
 export function clearPublishTagsDirty(): void {
   publishTagsDirty = false;
+}
+
+let shareMomentName = '';
+let shareParticipants: string[] = [];
+let shareOthers: string[] = [];
+let shareSelectedSet = new Set<string>();
+let shareContactChannels: Record<string, { email?: string; phone?: string; whatsapp?: string; other_channel?: string }> = {};
+let shareLinkUrl = '';
+let shareCooldownBlocked = false;
+let shareOnSavedCb: ((sharedWith: string[]) => void) | null = null;
+let shareModalBound = false;
+
+function formatShareChipLabel(name: string): string {
+  const ch = shareContactChannels[name.toLowerCase()];
+  if (ch?.email) return `${name} (${ch.email})`;
+  return name;
+}
+
+function renderShareMomentChips(): void {
+  const partEl = document.getElementById('share-moment-participants');
+  const otherEl = document.getElementById('share-moment-others');
+
+  const isSelected = (name: string) =>
+    Array.from(shareSelectedSet).some(s => s.toLowerCase() === name.toLowerCase());
+  const toggleName = (name: string) => {
+    const existing = Array.from(shareSelectedSet).find(s => s.toLowerCase() === name.toLowerCase());
+    if (existing) shareSelectedSet.delete(existing);
+    else shareSelectedSet.add(name);
+    renderShareMomentChips();
+  };
+
+  if (partEl) {
+    partEl.innerHTML = !shareParticipants.length
+      ? '<span class="text-muted font-mono" style="font-size: 0.7rem;">No participants tagged or recognized in this Moment yet.</span>'
+      : shareParticipants
+          .map(
+            p =>
+              `<button type="button" class="disjoint-target-chip${isSelected(p) ? ' active' : ' suggested'} btn-share-chip" data-name="${escapeHtml(p)}">${isSelected(p) ? '✓ ' : '+ '}${escapeHtml(formatShareChipLabel(p))}</button>`
+          )
+          .join('');
+  }
+
+  const customSelected = Array.from(shareSelectedSet).filter(
+    s =>
+      !shareParticipants.some(p => p.toLowerCase() === s.toLowerCase()) &&
+      !shareOthers.some(o => o.toLowerCase() === s.toLowerCase())
+  );
+  const allOtherChips = [...shareOthers, ...customSelected];
+  if (otherEl) {
+    otherEl.innerHTML = !allOtherChips.length
+      ? '<span class="text-muted font-mono" style="font-size: 0.7rem;">No additional subjects found — add one below.</span>'
+      : allOtherChips
+          .map(
+            o =>
+              `<button type="button" class="disjoint-target-chip${isSelected(o) ? ' active' : ''} btn-share-chip" data-name="${escapeHtml(o)}">${isSelected(o) ? '✓ ' : '+ '}${escapeHtml(formatShareChipLabel(o))}</button>`
+          )
+          .join('');
+  }
+
+  document.querySelectorAll<HTMLButtonElement>('#modal-share-moment .btn-share-chip').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const nm = btn.dataset.name || '';
+      if (nm) toggleName(nm);
+    });
+  });
+}
+
+export async function openShareMomentModal(
+  momentName: string,
+  onSaved?: (sharedWith: string[]) => void
+): Promise<void> {
+  shareMomentName = (momentName || '').trim();
+  shareOnSavedCb = onSaved || null;
+  if (!shareMomentName) return;
+
+  const modal = document.getElementById('modal-share-moment');
+  const titleEl = document.getElementById('share-moment-title');
+  const linkBar = document.getElementById('share-moment-link-bar');
+  const linkText = document.getElementById('share-moment-link-text');
+  const statusEl = document.getElementById('share-moment-status');
+  const customInp = document.getElementById('share-moment-custom-input') as HTMLInputElement | null;
+
+  if (titleEl) titleEl.textContent = `🤝 Share Moment: ${shareMomentName}`;
+  if (statusEl) {
+    statusEl.style.display = 'none';
+    statusEl.textContent = '';
+  }
+  if (customInp) customInp.value = '';
+
+  if (!shareModalBound) {
+    shareModalBound = true;
+    document.querySelectorAll<HTMLElement>('.btn-close-share-moment').forEach(b => {
+      b.addEventListener('click', () => modal?.classList.remove('open'));
+    });
+    modal?.addEventListener('click', e => {
+      if ((e.target as HTMLElement)?.id === 'modal-share-moment') {
+        modal.classList.remove('open');
+      }
+    });
+    const addCustom = () => {
+      const val = (customInp?.value || '').replace(/\s+/g, ' ').trim();
+      if (!val) return;
+      if (!Array.from(shareSelectedSet).some(s => s.toLowerCase() === val.toLowerCase())) {
+        shareSelectedSet.add(val);
+      }
+      if (customInp) customInp.value = '';
+      renderShareMomentChips();
+    };
+    document.getElementById('btn-add-share-custom')?.addEventListener('click', addCustom);
+    customInp?.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        addCustom();
+      }
+    });
+    document.getElementById('btn-copy-share-link')?.addEventListener('click', async () => {
+      const msg = shareLinkUrl ? `${shareMomentName}: ${shareLinkUrl}` : shareMomentName;
+      try {
+        await navigator.clipboard.writeText(msg);
+        const btn = document.getElementById('btn-copy-share-link');
+        if (btn) {
+          btn.textContent = '✓ Copied';
+          setTimeout(() => {
+            btn.textContent = '📋 Copy Share Text';
+          }, 1500);
+        }
+      } catch {
+        // Clipboard permission unavailable
+      }
+    });
+    const submitShare = async (sendNotif: boolean, forceSend = false) => {
+      const saveBtn = document.getElementById('btn-save-share-moment') as HTMLButtonElement | null;
+      const sendBtn = document.getElementById('btn-send-share-notification') as HTMLButtonElement | null;
+      const msgInp = document.getElementById('share-moment-message') as HTMLTextAreaElement | null;
+      if (saveBtn) saveBtn.disabled = true;
+      if (sendBtn) sendBtn.disabled = true;
+      try {
+        const res = await fetch('/api/media/memories/share', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            moment_name: shareMomentName,
+            shared_with: Array.from(shareSelectedSet),
+            send_notification: sendNotif,
+            force_send: forceSend,
+            message: (msgInp?.value || '').trim()
+          })
+        });
+        const d = await res.json();
+        if (!res.ok || !d?.ok) {
+          if (statusEl) {
+            statusEl.style.display = 'block';
+            statusEl.className = 'font-mono text-red';
+            statusEl.textContent = `❌ ${d?.error || `HTTP ${res.status}`}`;
+          }
+          return;
+        }
+        shareOnSavedCb?.(d.shared_with || Array.from(shareSelectedSet));
+        if (sendNotif) {
+          const emails: string[] = Array.isArray(d.notified_emails) ? d.notified_emails : [];
+          const missing: string[] = Array.isArray(d.missing_channels) ? d.missing_channels : [];
+          if (d.mail_error || (!emails.length && missing.length)) {
+            if (statusEl) {
+              statusEl.style.display = 'block';
+              statusEl.className = 'font-mono text-amber';
+              const parts: string[] = ['✅ Saved recipients'];
+              if (emails.length) parts.push(`📧 Drafted email to: ${emails.join(', ')}`);
+              if (missing.length) parts.push(`⚠️ No email in [P] Contacts for: ${missing.join(', ')}`);
+              if (d.mail_error) parts.push(`⚠️ Mail.app: ${d.mail_error}`);
+              statusEl.textContent = parts.join(' · ');
+            }
+            return;
+          }
+        }
+        modal?.classList.remove('open');
+      } catch (err: any) {
+        if (statusEl) {
+          statusEl.style.display = 'block';
+          statusEl.className = 'font-mono text-red';
+          statusEl.textContent = `❌ ${err?.message || 'Network error'}`;
+        }
+      } finally {
+        if (saveBtn) saveBtn.disabled = false;
+        if (sendBtn) sendBtn.disabled = false;
+      }
+    };
+    document.getElementById('btn-save-share-moment')?.addEventListener('click', () => void submitShare(false));
+    document.getElementById('btn-send-share-notification')?.addEventListener('click', e => {
+      const force = Boolean(e.ctrlKey || e.metaKey);
+      if (shareCooldownBlocked && !force) return;
+      void submitShare(true, force);
+    });
+  }
+
+  modal?.classList.add('open');
+
+  try {
+    const res = await fetch(`/api/media/memories/share-suggestions?moment_name=${encodeURIComponent(shareMomentName)}`);
+    const data = await res.json();
+    shareParticipants = Array.isArray(data?.participants) ? data.participants : [];
+    shareOthers = Array.isArray(data?.other_subjects) ? data.other_subjects : [];
+    shareContactChannels = data?.contact_channels && typeof data.contact_channels === 'object' ? data.contact_channels : {};
+    const existingShared: string[] = Array.isArray(data?.shared_with) ? data.shared_with : [];
+    // First suggestion: if not shared yet, pre-select participants in the Moment
+    shareSelectedSet = new Set(existingShared.length ? existingShared : shareParticipants);
+    shareLinkUrl = (data?.shutterfly_url || data?.youtube_url || '').trim();
+    const msgInp = document.getElementById('share-moment-message') as HTMLTextAreaElement | null;
+    if (msgInp) {
+      const lines = [`Hi! Here are the photos from "${shareMomentName}":`];
+      if (data?.shutterfly_url) lines.push(`Shutterfly: ${data.shutterfly_url}`);
+      if (data?.youtube_url) lines.push(`YouTube: ${data.youtube_url}`);
+      msgInp.value = lines.join('\n');
+    }
+    if (linkBar && linkText) {
+      if (shareLinkUrl) {
+        linkBar.style.display = 'flex';
+        linkText.textContent = shareLinkUrl;
+      } else {
+        linkBar.style.display = 'none';
+      }
+    }
+    shareCooldownBlocked = Boolean(data?.recent_share_blocked);
+    const sendBtnInit = document.getElementById('btn-send-share-notification') as HTMLButtonElement | null;
+    if (sendBtnInit) {
+      sendBtnInit.disabled = false;
+      sendBtnInit.style.opacity = shareCooldownBlocked ? '0.45' : '';
+      sendBtnInit.classList.toggle('btn-purple', !shareCooldownBlocked);
+      sendBtnInit.classList.toggle('btn-outline', shareCooldownBlocked);
+      sendBtnInit.title = shareCooldownBlocked
+        ? `Already shared on ${(data?.last_shared_at_utc || '').slice(0, 10)} — Ctrl+Click to override and send anyway`
+        : 'Save recipients and send email notification';
+    }
+    if (statusEl && shareCooldownBlocked) {
+      const sentDt = (data?.last_shared_at_utc || '').slice(0, 10);
+      const daysRem = data?.days_until_next_share ?? 30;
+      const prevEmails: string[] = Array.isArray(data?.recent_share_emails) ? data.recent_share_emails : [];
+      statusEl.style.display = 'block';
+      statusEl.className = 'font-mono text-amber';
+      statusEl.textContent = `⏳ Already shared on ${sentDt}${prevEmails.length ? ` (${prevEmails.join(', ')})` : ''} — email submit greyed out for ${daysRem} more day(s) (Ctrl+Click to send anyway).`;
+    }
+    renderShareMomentChips();
+  } catch {
+    shareParticipants = [];
+    shareOthers = [];
+    shareSelectedSet = new Set();
+    renderShareMomentChips();
+  }
 }

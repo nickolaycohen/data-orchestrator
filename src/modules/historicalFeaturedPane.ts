@@ -1,5 +1,5 @@
 import type { TopRatedAssetsResponse } from '../types/api.ts';
-import { escapeHtml } from '../utils/formatters.ts';
+import { escapeHtml, renderPaneLoadingProgress } from '../utils/formatters.ts';
 import { renderAssetStatusList, type OpenResolveDisjointModalFn } from './assetStatusList.ts';
 
 let histFeatExpanded = false;
@@ -90,10 +90,10 @@ export async function fetchHistoricalFeaturedAssets(refresh = false): Promise<vo
   const totalBadge = document.getElementById('historical-featured-badge-total');
   const visPill = document.getElementById('historical-featured-visible-pill');
 
+  let stopProg = () => {};
   if (listEl) {
     if (!lastHistFeatData) {
-      listEl.innerHTML =
-        '<div class="text-center text-muted font-mono" style="padding: 1.5rem; font-size: 0.76rem;">Loading Historical Featured Photos &amp; Event status...</div>';
+      stopProg = renderPaneLoadingProgress(listEl, 'Loading Historical Featured Photos & Event status...', 1500);
     } else {
       listEl.style.transition = 'opacity 120ms ease';
       listEl.style.opacity = '0.42';
@@ -130,6 +130,7 @@ export async function fetchHistoricalFeaturedAssets(refresh = false): Promise<vo
       listEl.innerHTML = `<div class="text-center text-red font-mono" style="padding: 1.25rem;">❌ Network error: ${escapeHtml(err?.message || 'Unknown error')}</div>`;
     }
   } finally {
+    stopProg();
     if (histFeatAbortCtrl === ctrl) {
       if (listEl) {
         listEl.style.opacity = '';

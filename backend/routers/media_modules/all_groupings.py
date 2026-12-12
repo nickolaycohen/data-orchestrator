@@ -374,11 +374,12 @@ def get_all_unified_groupings():
                 hs_col_expr = "COALESCE(has_subevents, 0)" if "has_subevents" in cm_cols else "0"
                 pm_col_expr = "COALESCE(parent_moment_name, '')" if "parent_moment_name" in cm_cols else "''"
                 pv_col_expr = "COALESCE(pipeline_version, '')" if "pipeline_version" in cm_cols else "''"
-                for m_nm, stg, cur_cnt, tbc_ex, cur_ex, sf_u, yt_u, man_cur, ev_tot, has_sub, par_mom, pipe_ver in cur.execute(
+                sw_col_expr = "COALESCE(shared_with_json, '')" if "shared_with_json" in cm_cols else "''"
+                for m_nm, stg, cur_cnt, tbc_ex, cur_ex, sf_u, yt_u, man_cur, ev_tot, has_sub, par_mom, pipe_ver, sw_json in cur.execute(
                     f"""
                     SELECT moment_name, COALESCE(memory_stage, ''), COALESCE(curated_count, 0),
                            COALESCE(photos_to_be_curated_exists, 0), COALESCE(photos_curated_exists, 0),
-                           {sf_col_expr}, {yt_col_expr}, {mc_col_expr}, {ev_col_expr}, {hs_col_expr}, {pm_col_expr}, {pv_col_expr}
+                           {sf_col_expr}, {yt_col_expr}, {mc_col_expr}, {ev_col_expr}, {hs_col_expr}, {pm_col_expr}, {pv_col_expr}, {sw_col_expr}
                     FROM curated_moments
                     """
                 ).fetchall():
@@ -407,6 +408,7 @@ def get_all_unified_groupings():
                         "has_subevents": bool(has_sub),
                         "parent_moment_name": par_mom_clean,
                         "pipeline_version": str(pipe_ver or "").strip(),
+                        "shared_with": [str(x).strip() for x in (json.loads(sw_json) if sw_json else []) if str(x).strip()],
                     }
             except sqlite3.OperationalError:
                 pass
@@ -670,10 +672,17 @@ def get_all_unified_groupings():
                     key=lambda x: (0 if x["all_migrated"] else 1, -x["matched_count"], x["full_path"].lower()),
                 )
 
+                parents_sorted = sorted(album_parents_by_lc.get(lc, set()))
+                in_featured_parent = any(
+                    str(p or "").strip().lower() == "featured" or str(p or "").strip().lower().startswith("featured/")
+                    for p in parents_sorted
+                )
+                is_asset_featured_cat = bool(in_featured_parent and lc in featured_cat_names_lc)
+
                 # Never inflate a Child Subevent's pool (or a Moment with an explicit event_total_assets) with its Parent Event's
                 # All-Media folders (nor double-count overlapping All-Media Moments/Curated/ToBeCurated albums).
                 cm_ev_tot = int(cm.get("event_total_assets") or 0)
-                if parent_moment_grp or cm_ev_tot > 0:
+                if parent_moment_grp or cm_ev_tot > 0 or is_asset_featured_cat:
                     inferred_src_tot = 0
                 else:
                     inferred_distinct_aids: set[str] = set()
@@ -692,31 +701,41 @@ def get_all_unified_groupings():
                         ):
                             inferred_distinct_aids.update(am_aids_set)
                     inferred_src_tot = len(inferred_distinct_aids)
-                raw_am_tot = 0 if parent_moment_grp else len(raw_all_media_moment_aids_by_lc.get(lc, set()))
-                event_total_cnt = max(
-                    len(own_active_aids),
-                    cm_ev_tot,
-                    inferred_src_tot,
-                    raw_am_tot,
+                raw_am_tot = 0 if (parent_moment_grp or is_asset_featured_cat) else len(raw_all_media_moment_aids_by_lc.get(lc, set()))
+                event_total_cnt = (
+                    len(own_active_aids)
+                    if is_asset_featured_cat
+                    else max(
+                        len(own_active_aids),
+                        cm_ev_tot,
+                        inferred_src_tot,
+                        raw_am_tot,
+                    )
                 )
-                exp_cur_cnt, exp_cur_ln = m._compute_expected_curated_stats(event_total_cnt)
-
-                # Evaluate whether curated items strictly match logarithmic expectation ln(N)
-                if in_org_lib:
-                    candidate_cur_set = org_cur_set
-                    org_non_cur_set = {
-                        aid
-                        for aid in (
-                            org_album_aids_by_lc.get(lc, set())
-                            - org_cur_set
-                            - org_hr_aids_by_lc.get(lc, set())
-                        )
-                        if aid in asset_info_map
-                    }
-                    has_uncurated_active = bool(org_non_cur_set)
-                else:
-                    candidate_cur_set = legacy_cur_set if raw_stage not in ("M100", "M200") else set()
+                if is_asset_featured_cat:
+                    # Asset Featured categories bypass the Logarithmic Curation Rule
+                    exp_cur_cnt, exp_cur_ln = len(own_active_aids), 0.0
+                    candidate_cur_set = set(own_active_aids)
                     has_uncurated_active = False
+                else:
+                    exp_cur_cnt, exp_cur_ln = m._compute_expected_curated_stats(event_total_cnt)
+
+                    # Evaluate whether curated items strictly match logarithmic expectation ln(N)
+                    if in_org_lib:
+                        candidate_cur_set = org_cur_set
+                        org_non_cur_set = {
+                            aid
+                            for aid in (
+                                org_album_aids_by_lc.get(lc, set())
+                                - org_cur_set
+                                - org_hr_aids_by_lc.get(lc, set())
+                            )
+                            if aid in asset_info_map
+                        }
+                        has_uncurated_active = bool(org_non_cur_set)
+                    else:
+                        candidate_cur_set = legacy_cur_set if raw_stage not in ("M100", "M200") else set()
+                        has_uncurated_active = False
 
                 candidate_cur_cnt = len(candidate_cur_set)
                 prior_cur_cnt = max(
@@ -725,10 +744,14 @@ def get_all_unified_groupings():
                     int(cm.get("curated_count") or 0),
                 )
                 curation_matches_log = (
-                    not has_subevents_grp
-                    and candidate_cur_cnt > 0
-                    and candidate_cur_cnt == exp_cur_cnt
-                    and not has_uncurated_active
+                    True
+                    if is_asset_featured_cat
+                    else (
+                        not has_subevents_grp
+                        and candidate_cur_cnt > 0
+                        and candidate_cur_cnt == exp_cur_cnt
+                        and not has_uncurated_active
+                    )
                 )
 
                 # Keep ALL active assets belonging to this Moment in valid_members so total_assets, score range,
@@ -825,10 +848,6 @@ def get_all_unified_groupings():
                 last_pub_raw = "" if is_new_pipeline_unpub else last_pub_by_lc.get(lc, "")
                 pub_local_str = last_pub_raw[:10] if last_pub_raw else ""
 
-                in_featured_parent = any(
-                    str(p or "").strip().lower() == "featured" or str(p or "").strip().lower().startswith("featured/")
-                    for p in parents_sorted
-                )
                 is_historical_m500 = (
                     raw_stage == "M500"
                     and pub_cnt > 0
@@ -849,7 +868,7 @@ def get_all_unified_groupings():
                         if child_lcs_for_grp
                         else "Contains Subevents (Split Before Curating)"
                     )
-                elif is_historical_m500 or (in_featured_parent and pub_cnt > 0) or (curation_matches_log and pub_cnt >= candidate_cur_cnt and pub_cnt > 0):
+                elif is_historical_m500 or (in_featured_parent and not is_asset_featured_cat and pub_cnt > 0) or (curation_matches_log and pub_cnt >= candidate_cur_cnt and pub_cnt > 0):
                     cur_cnt = max(candidate_cur_cnt, pub_cnt)
                     curation_mismatch_cnt = 0
                     m_status = "M500"
@@ -1036,6 +1055,7 @@ def get_all_unified_groupings():
                         "pipeline_version": pipeline_ver,
                         "pipeline_label": pipeline_lbl,
                         "featured_kind": featured_kind,
+                        "shared_with": cm.get("shared_with") or [],
                         "curation_matches_log": curation_matches_log,
                         "curation_mismatch_count": curation_mismatch_cnt,
                         "can_publish_str": can_pub_str,
