@@ -1,7 +1,7 @@
 import type { TopRatedAssetStatusItem } from '../types/api.ts';
 import { candidateAssetMeta, escapeHtml } from '../utils/formatters.ts';
 import { openCleanupPreviewModal } from './cleanup.ts';
-import { openCuratedFolderForPublish, openPublishMomentModal } from './publishModal.ts';
+import { openCuratedFolderForPublish } from './publishModal.ts';
 
 export type OpenResolveDisjointModalFn = (
   momentName: string,
@@ -112,12 +112,20 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
           : a.pipeline_version === 'v2'
             ? `<span class="badge badge-xs badge-blue font-mono" title="v2 (Media Organizer Photos Library) pipeline">📦 v2 · Media Organizer Lib</span>`
             : a.pipeline_version === 'v4'
-              ? `<span class="badge badge-xs badge-purple font-mono" title="v4 (Featured DB: Featured/[Moment] &amp; Featured/[Category]/[Event]) pipeline">🚀 v4 · Featured DB</span>`
+              ? `<span class="badge badge-xs badge-purple font-mono" title="v4 (Featured DB) pipeline">🚀 v4 · Featured DB</span>`
               : `<span class="badge badge-xs badge-green font-mono" title="v3 (Media Organizer DB-first) pipeline">🗄️ v3 · Media Organizer DB</span>`
         : '';
+      const featuredKindPill =
+        a.featured_kind === 'both'
+          ? `<span class="badge badge-xs badge-purple font-mono" title="Featured via Asset Publish (Featured/[Category])">🌟 Asset Featured</span> <span class="badge badge-xs badge-cyan font-mono" title="Featured via Moment Publish (Featured/[Moment])">🏛️ Moment Featured</span>`
+          : a.featured_kind === 'asset'
+            ? `<span class="badge badge-xs badge-purple font-mono" title="Featured via Asset Publish (Featured/[Category])">🌟 Asset Featured</span>`
+            : a.featured_kind === 'moment'
+              ? `<span class="badge badge-xs badge-cyan font-mono" title="Featured via Moment Publish (Featured/[Moment])">🏛️ Moment Featured</span>`
+              : '';
       const thirdLineHtml =
-        featuredFolderPills || pipelinePill || orgFolders
-          ? `<div style="margin-top: 0.12rem; display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">${featuredFolderPills}${pipelinePill}${orgFolders}</div>`
+        featuredFolderPills || pipelinePill || featuredKindPill || orgFolders
+          ? `<div style="margin-top: 0.12rem; display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">${featuredFolderPills}${pipelinePill}${featuredKindPill}${orgFolders}</div>`
           : '';
 
       return `
@@ -145,8 +153,7 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
             </div>
           </div>
           <div style="display: flex; align-items: center; gap: 0.35rem; flex-shrink: 0;">
-            <button type="button" class="btn btn-xs btn-purple btn-asset-status-publish-v4" data-mode="asset" data-asset-id="${escapeHtml(a.asset_id)}" data-moment-name="${escapeHtml(a.organizer_moment_name || a.moment_name || '')}" data-filename="${escapeHtml(a.original_filename)}" title="Create Featured/[Featured Category] folder in Apple Photos and prompt for publishing links" style="padding: 0.18rem 0.48rem; font-size: 0.68rem;">🌟 Asset Publish</button>
-            <button type="button" class="btn btn-xs btn-cyan btn-asset-status-publish-v4" data-mode="moment" data-asset-id="${escapeHtml(a.asset_id)}" data-moment-name="${escapeHtml(a.organizer_moment_name || a.moment_name || '')}" data-filename="${escapeHtml(a.original_filename)}" title="Create Featured/[Moment Name] folder in Apple Photos and prompt for publishing links" style="padding: 0.18rem 0.48rem; font-size: 0.68rem;">📢 Moment Publish</button>
+            <button type="button" class="btn btn-xs btn-purple btn-asset-status-publish-v4" data-mode="asset" data-asset-id="${escapeHtml(a.asset_id)}" data-moment-name="${escapeHtml(a.organizer_moment_name || a.moment_name || '')}" data-filename="${escapeHtml(a.original_filename)}" title="Open Asset Preview &amp; Tagging to confirm Featured tag and publish to Featured/[Category]" style="padding: 0.18rem 0.48rem; font-size: 0.68rem;">🌟 Asset Publish</button>
           </div>
         </div>
       `;
@@ -209,23 +216,12 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
   listEl.querySelectorAll<HTMLButtonElement>('.btn-asset-status-publish-v4').forEach(btn => {
     btn.addEventListener('click', () => {
       const aid = btn.dataset.assetId || '';
-      const mode = (btn.dataset.mode === 'moment' ? 'moment' : 'asset') as 'asset' | 'moment';
-      const mName = (btn.dataset.momentName || '').trim();
-      const fn = btn.dataset.filename || aid.slice(0, 8);
       if (!aid) return;
-      if (mode === 'asset') {
-        openCleanupPreviewModal(aid, {
-          assetIds: groupIds,
-          groupLabel,
-          hideMarkRemoved: true,
-        });
-        return;
-      }
-      if (!mName) {
-        alert(`"${fn}" is not assigned to a Moment yet. Tag a Moment first.`);
-        return;
-      }
-      void openPublishMomentModal(mName);
+      openCleanupPreviewModal(aid, {
+        assetIds: groupIds,
+        groupLabel,
+        hideMarkRemoved: true,
+      });
     });
   });
 }

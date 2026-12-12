@@ -1232,7 +1232,13 @@ export function renderAllUnifiedGroupings(): void {
             : g.pipeline_version === 'v2'
               ? `<span class="badge badge-xs badge-blue font-mono" title="Curated/Published via v2 (Media Organizer Photos Library)">📦 v2 · Media Organizer Lib</span>`
               : g.pipeline_version === 'v4'
-                ? `<span class="badge badge-xs badge-purple font-mono" title="Published via v4 (Featured DB: Featured/[Moment] &amp; Featured/[Category]/[Event])">🚀 v4 · Featured DB</span>`
+                ? `<span class="badge badge-xs badge-purple font-mono" title="Published via v4 (Featured DB)">🚀 v4 · Featured DB</span>${
+                    g.featured_kind === 'asset'
+                      ? ` <span class="badge badge-xs badge-purple font-mono" title="Asset Featured (Featured/[Category])">🌟 Asset Featured</span>`
+                      : g.featured_kind === 'moment'
+                        ? ` <span class="badge badge-xs badge-cyan font-mono" title="Moment Featured (Featured/[Moment])">🏛️ Moment Featured</span>`
+                        : ''
+                  }`
                 : `<span class="badge badge-xs badge-green font-mono" title="Curated/Published via v3 (Media Organizer DB-first)">🗄️ v3 · Media Organizer DB</span>`
           : '';
       const mismatchPillHtml =

@@ -68,13 +68,17 @@ def get_moment_publish_info(moment_name: str):
                     ),
                 }
             unpublished_rows = [(aid, fn, sc) for aid, fn, sc, is_pub in rows if not is_pub]
+            is_republish_all = not unpublished_rows and bool(rows)
+            queue_rows = [(aid, fn, sc) for aid, fn, sc, _is_pub in rows] if is_republish_all else unpublished_rows
 
             moment_dir = m.CURATED_LACIE_DIR / m_name
             pub_moment_dir = m._get_published_lacie_dir() / m_name
+            feat_moment_dir = m._get_published_lacie_dir().parent / "Featured" / m_name
             dir_exists = m._safe_is_dir(moment_dir)
             pub_dir_exists = m._safe_is_dir(pub_moment_dir)
+            feat_dir_exists = m._safe_is_dir(feat_moment_dir)
             local_by_base: dict[str, list[str]] = {}
-            for scan_d in (moment_dir, pub_moment_dir):
+            for scan_d in (moment_dir, pub_moment_dir, feat_moment_dir):
                 if m._safe_is_dir(scan_d):
                     try:
                         for entry in os.listdir(scan_d):
@@ -85,10 +89,28 @@ def get_moment_publish_info(moment_name: str):
                     except Exception:
                         pass
 
-            assets_out = m._enrich_publish_queue_assets(cur, m_name, unpublished_rows, local_by_base)
+            assets_out = m._enrich_publish_queue_assets(cur, m_name, queue_rows, local_by_base)
 
             pub_rec_dir = m.PUBLISHING_RECOMMENDATION_DIR / m_name
-            effective_src_dir = pub_moment_dir if (pub_dir_exists and not dir_exists) else moment_dir
+            if is_republish_all and m._safe_path_exists(m.PUBLISHING_RECOMMENDATION_DIR.parent):
+                try:
+                    pub_rec_dir.mkdir(parents=True, exist_ok=True)
+                    for scan_d in (feat_moment_dir, pub_moment_dir, moment_dir):
+                        if m._safe_is_dir(scan_d):
+                            for entry in os.listdir(scan_d):
+                                if entry.startswith("."):
+                                    continue
+                                sp = scan_d / entry
+                                if sp.is_file():
+                                    dp = pub_rec_dir / entry
+                                    if not dp.exists():
+                                        shutil.copy2(sp, dp)
+                except Exception:
+                    pass
+            effective_src_dir = (
+                feat_moment_dir if feat_dir_exists
+                else (pub_moment_dir if (pub_dir_exists and not dir_exists) else moment_dir)
+            )
             return {
                 "ok": True,
                 "moment_name": m_name,
@@ -103,11 +125,11 @@ def get_moment_publish_info(moment_name: str):
                 "curated_count": curated_total,
                 "published_count": len(moment_pub_aids),
                 "unpublished_count": len(unpublished_rows),
-                "target_batch_size": min(9, len(unpublished_rows)),
+                "target_batch_size": min(9, len(queue_rows)),
                 "curated_dir": str(effective_src_dir),
-                "curated_dir_exists": dir_exists or pub_dir_exists,
-                "published_dir": str(pub_moment_dir),
-                "published_dir_exists": pub_dir_exists,
+                "curated_dir_exists": dir_exists or pub_dir_exists or feat_dir_exists,
+                "published_dir": str(feat_moment_dir if feat_dir_exists else pub_moment_dir),
+                "published_dir_exists": pub_dir_exists or feat_dir_exists,
                 "pub_rec_dir": str(pub_rec_dir),
                 "pub_rec_dir_exists": m._safe_is_dir(pub_rec_dir),
                 "pub_rec_sync": sync_res,
@@ -556,46 +578,26 @@ def republish_single_asset_v4(req: RepublishAssetV4Request):
             m_name = (req.moment_name or str(row[0] or "")).strip()
             orig_fn = str(row[1] or "").strip()
 
-            has_people = _asset_has_people_recognized(cur, aid, m_name)
             created_paths: list[str] = []
             photos_warnings: list[str] = []
-            eff_cats: list[str] = []
+            sel_rows = cur.execute(
+                """
+                SELECT DISTINCT TRIM(tag_value)
+                FROM moment_tags
+                WHERE asset_id = ?
+                  AND LOWER(COALESCE(category, '')) = 'featured'
+                  AND COALESCE(include_in_name, 0) = 1
+                  AND TRIM(COALESCE(tag_value, '')) != ''
+                ORDER BY id ASC
+                """,
+                (aid,),
+            ).fetchall()
+            eff_cats = [str(r[0]).strip() for r in sel_rows if r and r[0]]
 
-            if has_people and m_name:
-                # For People/Family assets: do not use Featured category; republish under Featured/[Event Name]
-                fp_ev = _sync_or_upsert_featured_album(cur, m_name, [aid], req.sync_to_photos, photos_warnings)
-                if fp_ev:
-                    created_paths.append(fp_ev)
-            else:
-                # Non-people asset: create Featured folders only for selected (include_in_name = 1) Featured tags, max 2 folders total
-                sel_rows = cur.execute(
-                    """
-                    SELECT DISTINCT TRIM(tag_value)
-                    FROM moment_tags
-                    WHERE asset_id = ?
-                      AND LOWER(COALESCE(category, '')) = 'featured'
-                      AND COALESCE(include_in_name, 0) = 1
-                      AND TRIM(COALESCE(tag_value, '')) != ''
-                    ORDER BY id ASC
-                    """,
-                    (aid,),
-                ).fetchall()
-                eff_cats = [str(r[0]).strip() for r in sel_rows if r and r[0]]
-
-                for fc in eff_cats[:1]:
-                    fp_cat = _sync_or_upsert_featured_album(cur, fc, [aid], req.sync_to_photos, photos_warnings)
-                    if fp_cat:
-                        created_paths.append(fp_cat)
-
-            if m_name:
-                cur.execute(
-                    """
-                    UPDATE curated_moments
-                    SET pipeline_version = 'v4'
-                    WHERE TRIM(LOWER(moment_name)) = TRIM(LOWER(?))
-                    """,
-                    (m_name,),
-                )
+            for fc in eff_cats[:1]:
+                fp_cat = _sync_or_upsert_featured_album(cur, fc, [aid], req.sync_to_photos, photos_warnings)
+                if fp_cat:
+                    created_paths.append(fp_cat)
 
             m._commit_with_retry(conn)
             try:
@@ -692,7 +694,7 @@ def publish_single_v4(req: PublishSingleV4Request):
             photos_warnings: list[str] = []
             fp = _sync_or_upsert_featured_album(cur, target_album, [aid], req.sync_to_photos, photos_warnings)
 
-            if m_name:
+            if m_name and mode == "moment":
                 cur.execute(
                     """
                     UPDATE curated_moments
@@ -975,12 +977,12 @@ def _move_published_moment_to_published_folder(
     curated_album_removed = not bool(clean_rem_ids)
 
     if clean_pub_ids:
-        # Sync published assets into Media Organizer.photoslibrary / Published / <m_name> (creates 'Published' folder if absent)
-        # and remove Curated/<m_name> (plus ToBeCurated/<m_name> if any), leaving Highrated assets/<m_name> untouched!
-        del_scoped = [f"Curated:::{m_name}", f"ToBeCurated:::{m_name}"]
+        # v4 Pipeline: Migrate Moment to Media Organizer / Featured / <m_name>
+        # and delete any existing Published/<m_name>, Curated/<m_name>, ToBeCurated/<m_name> in Photos & DB.
+        del_scoped = [f"Published:::{m_name}", f"Curated:::{m_name}", f"ToBeCurated:::{m_name}"]
         sync_pub = m._sync_assets_to_organizer_library(
             cur,
-            "Published",
+            "Featured",
             m_name,
             clean_pub_ids,
             allow_existing=True,
@@ -990,25 +992,11 @@ def _move_published_moment_to_published_folder(
         )
         if not sync_pub.get("ok"):
             photos_warning = sync_pub.get("error")
-            # Still maintain local organizer album state if this Moment already lived in Media Organizer
-            had_org = bool(
-                cur.execute(
-                    """
-                    SELECT 1 FROM media_organizer_albums
-                    WHERE is_folder = 0
-                      AND COALESCE(library_scope, 'all_media') = 'organizer'
-                      AND TRIM(LOWER(album_name)) = TRIM(LOWER(?))
-                    LIMIT 1
-                    """,
-                    (m_name,),
-                ).fetchone()
-            )
-            if had_org:
-                _, target_album_path = m._upsert_organizer_album_in_db(cur, "Published", m_name, clean_pub_ids)
+            _, target_album_path = m._upsert_organizer_album_in_db(cur, "Featured", m_name, clean_pub_ids, replace_members=True)
         else:
-            target_album_path = sync_pub.get("full_path") or target_album_path
+            target_album_path = sync_pub.get("full_path") or f"Featured/{m_name}"
 
-        # Remove superseded 'organizer'-scoped Curated / ToBeCurated rows in media_organizer.db
+        # Remove superseded 'organizer'-scoped Published / Curated / ToBeCurated rows in media_organizer.db
         old_cur_pks = [
             int(r[0])
             for r in cur.execute(
@@ -1017,7 +1005,7 @@ def _move_published_moment_to_published_folder(
                 WHERE is_folder = 0
                   AND COALESCE(library_scope, 'all_media') = 'organizer'
                   AND TRIM(LOWER(album_name)) = TRIM(LOWER(?))
-                  AND LOWER(COALESCE(parent_folder_name, '')) IN ('curated', 'tobecurated')
+                  AND LOWER(COALESCE(parent_folder_name, '')) IN ('published', 'curated', 'tobecurated')
                 """,
                 (m_name,),
             ).fetchall()
@@ -1058,48 +1046,78 @@ def _move_published_moment_to_published_folder(
         except sqlite3.OperationalError:
             pass
 
-    # Move exported files on LaCie from Curated/<m_name> -> Published/<m_name>
+    # Move exported files on LaCie from Curated/<m_name> & Published/<m_name> -> Featured/<m_name>
+    # and ensure Publishing Recommendation/<m_name> has all published assets staged for Shutterfly
     pub_lacie_root = m._get_published_lacie_dir()
     src_cur_dir = m.CURATED_LACIE_DIR / m_name
-    dst_pub_dir = pub_lacie_root / m_name
+    old_pub_dir = pub_lacie_root / m_name
+    dst_pub_dir = pub_lacie_root.parent / "Featured" / m_name
+    pub_rec_dir = m.PUBLISHING_RECOMMENDATION_DIR / m_name
     lacie_moved_files = 0
     lacie_curated_removed = False
     pub_basenames = {os.path.splitext(fn)[0].lower() for fn in (published_filenames or []) if fn}
 
-    if src_cur_dir.is_dir() or m.CURATED_LACIE_DIR.exists() or pub_lacie_root.exists():
+    if src_cur_dir.is_dir() or old_pub_dir.is_dir() or m.CURATED_LACIE_DIR.exists() or pub_lacie_root.exists():
         try:
-            pub_lacie_root.mkdir(parents=True, exist_ok=True)
-            if src_cur_dir.is_dir():
+            dst_pub_dir.parent.mkdir(parents=True, exist_ok=True)
+            for scan_dir, is_cur in ((src_cur_dir, True), (old_pub_dir, False)):
+                if not scan_dir.is_dir():
+                    continue
                 dst_pub_dir.mkdir(parents=True, exist_ok=True)
-                for entry in list(os.listdir(src_cur_dir)):
+                for entry in list(os.listdir(scan_dir)):
                     if entry.startswith("."):
                         continue
-                    sf_p = src_cur_dir / entry
+                    sf_p = scan_dir / entry
                     if not sf_p.is_file():
                         continue
                     b_lc = os.path.splitext(entry)[0].lower()
-                    if (not clean_rem_ids) or (b_lc in pub_basenames):
+                    if (not is_cur) or (not clean_rem_ids) or (b_lc in pub_basenames):
                         df_p = dst_pub_dir / entry
                         if df_p.exists():
                             sf_p.unlink()
                         else:
                             shutil.move(str(sf_p), str(df_p))
                         lacie_moved_files += 1
-                rem_entries = [e for e in os.listdir(src_cur_dir) if not e.startswith(".")]
-                if not clean_rem_ids or not rem_entries:
-                    shutil.rmtree(src_cur_dir, ignore_errors=True)
-                    lacie_curated_removed = True
-            elif clean_pub_ids:
-                # Fallback if Curated/<m_name> had not been exported yet: copy originals directly from read-only All-Media to Published/<m_name>
-                src_origs = m._resolve_source_originals_map(cur, clean_pub_ids)
-                if src_origs:
-                    dst_pub_dir.mkdir(parents=True, exist_ok=True)
-                    for _aid, (src_f, orig_fn) in src_origs.items():
-                        safe_fn = os.path.basename(orig_fn) or src_f.name
-                        df_p = dst_pub_dir / safe_fn
-                        if not df_p.exists():
-                            shutil.copy2(src_f, df_p)
-                            lacie_moved_files += 1
+                rem_entries = [e for e in os.listdir(scan_dir) if not e.startswith(".")]
+                if not rem_entries or (is_cur and not clean_rem_ids):
+                    shutil.rmtree(scan_dir, ignore_errors=True)
+                    if is_cur:
+                        lacie_curated_removed = True
+            if clean_pub_ids:
+                # Fallback if not yet exported: copy originals from read-only All-Media to Featured/<m_name>
+                existing_bases = (
+                    {os.path.splitext(e)[0].lower() for e in os.listdir(dst_pub_dir) if not e.startswith(".")}
+                    if dst_pub_dir.is_dir()
+                    else set()
+                )
+                missing_ids = [
+                    aid for aid in clean_pub_ids
+                    if not any(
+                        os.path.splitext(fn)[0].lower() in existing_bases
+                        for fn in (published_filenames or [])
+                    )
+                ]
+                if not dst_pub_dir.is_dir() or missing_ids:
+                    src_origs = m._resolve_source_originals_map(cur, clean_pub_ids)
+                    if src_origs:
+                        dst_pub_dir.mkdir(parents=True, exist_ok=True)
+                        for _aid, (src_f, orig_fn) in src_origs.items():
+                            safe_fn = os.path.basename(orig_fn) or src_f.name
+                            df_p = dst_pub_dir / safe_fn
+                            if not df_p.exists():
+                                shutil.copy2(src_f, df_p)
+                                lacie_moved_files += 1
+            # Stage assets into Publishing Recommendation/<m_name> so Shutterfly upload has all files ready
+            if dst_pub_dir.is_dir() and m.PUBLISHING_RECOMMENDATION_DIR.parent.exists():
+                pub_rec_dir.mkdir(parents=True, exist_ok=True)
+                for entry in os.listdir(dst_pub_dir):
+                    if entry.startswith("."):
+                        continue
+                    sp = dst_pub_dir / entry
+                    if sp.is_file():
+                        rp = pub_rec_dir / entry
+                        if not rp.exists():
+                            shutil.copy2(sp, rp)
         except Exception:
             pass
 
@@ -1442,7 +1460,15 @@ def publish_moment_assets(req: m.PublishMomentRequest):
                 )
 
             m._commit_with_retry(conn)
-            pub_rec_sync = m._sync_publishing_recommendation_for_moment(cur, m_name)
+            pub_rec_sync = (
+                m._sync_publishing_recommendation_for_moment(cur, m_name)
+                if remaining_curated_ids
+                else {
+                    "synced": True,
+                    "pub_rec_dir": str(m.PUBLISHING_RECOMMENDATION_DIR / m_name),
+                    "pub_rec_dir_exists": m._safe_is_dir(m.PUBLISHING_RECOMMENDATION_DIR / m_name),
+                }
+            )
             m._finish_photos_upload_progress(ok=True, message=f"Published '{m_name}' ({len(pub_rows)} recorded).")
             return {
                 "ok": True,

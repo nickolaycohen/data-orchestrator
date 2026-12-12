@@ -1334,29 +1334,17 @@ export function renderTaggingEngineCard(state: TaggingEngineState): void {
   const mountEl = document.getElementById(state.mountId);
   if (!mountEl) return;
 
-  const hasPeopleOrFamily = Boolean(
-    state.isAssetLevel &&
-      (state.hasPeopleTags || state.tags.some(t => t.category === 'people' || t.category === 'family_member'))
-  );
-  const showFeaturedCat = Boolean((state.isAssetLevel && !hasPeopleOrFamily) || state.allowFeaturedCategory);
-  const cats: Array<{ key: MomentTagItem['category']; label: string; placeholder: string; optional?: boolean }> = hasPeopleOrFamily
-    ? [
-        { key: 'family_member', label: 'Family Member', placeholder: '+ add family', optional: true },
-        { key: 'people', label: 'People', placeholder: '+ add person' },
-        { key: 'activity', label: 'Activity', placeholder: '+ add activity' },
-        { key: 'location', label: 'Location', placeholder: '+ add location' },
-        { key: 'when', label: 'When', placeholder: '+ add when' }
-      ]
-    : [
-        ...(showFeaturedCat
-          ? [{ key: 'featured' as const, label: '🌟 Featured (Asset)', placeholder: '+ add featured category', optional: true }]
-          : []),
-        { key: 'activity', label: 'Activity', placeholder: '+ add activity' },
-        { key: 'location', label: 'Location', placeholder: '+ add location' },
-        { key: 'people', label: 'People', placeholder: '+ add person' },
-        { key: 'when', label: 'When', placeholder: '+ add when' },
-        { key: 'family_member', label: 'Family Member', placeholder: '+ add family', optional: true }
-      ];
+  const showFeaturedCat = Boolean(state.isAssetLevel || state.allowFeaturedCategory);
+  const cats: Array<{ key: MomentTagItem['category']; label: string; placeholder: string; optional?: boolean }> = [
+    ...(showFeaturedCat
+      ? [{ key: 'featured' as const, label: '🌟 Featured (Asset)', placeholder: '+ add featured category', optional: true }]
+      : []),
+    { key: 'activity', label: 'Activity', placeholder: '+ add activity' },
+    { key: 'location', label: 'Location', placeholder: '+ add location' },
+    { key: 'people', label: 'People', placeholder: '+ add person' },
+    { key: 'when', label: 'When', placeholder: '+ add when' },
+    { key: 'family_member', label: 'Family Member', placeholder: '+ add family', optional: true }
+  ];
 
   const sessBadgeClass = state.lastSession ? 'badge-green' : 'badge-outline';
   const sessMetaSummary = state.lastSession
@@ -1368,12 +1356,7 @@ export function renderTaggingEngineCard(state: TaggingEngineState): void {
       : `✓ Session #${state.lastSession.session_id} · DB only (${state.lastSession.created_at_utc.slice(0, 10)})${sessMetaSummary ? ` · ${sessMetaSummary}` : ''}`
     : 'Not tagged yet (auto-suggested)';
 
-  const composed = composeMomentNameFromTags(
-    hasPeopleOrFamily
-      ? state.tags.filter(t => t.category !== 'people' && t.category !== 'family_member' && t.category !== 'featured')
-      : state.tags,
-    state.momentName
-  );
+  const composed = composeMomentNameFromTags(state.tags, state.momentName);
 
   const colsHtml = cats
     .map(c => {
@@ -1544,11 +1527,9 @@ export function renderTaggingEngineCard(state: TaggingEngineState): void {
               const selFeat =
                 state.tags.find(t => t.category === 'featured' && t.include_in_name) ||
                 state.tags.find(t => t.category === 'featured');
-              const v4Target = hasPeopleOrFamily
-                ? `Featured/${state.momentName || '—'}`
-                : selFeat
-                  ? `Featured/${selFeat.tag_value}`
-                  : 'Featured/(add a Featured tag)';
+              const v4Target = selFeat
+                ? `Featured/${selFeat.tag_value}`
+                : 'Featured/(add a Featured tag)';
               return `<div class="font-mono" style="font-size: 0.72rem; margin-top: 0.25rem; color: #c4b5fd;">🚀 v4 Photos Folder to Create: <strong>${escapeHtml(v4Target)}</strong></div>`;
             })()
           : ''}

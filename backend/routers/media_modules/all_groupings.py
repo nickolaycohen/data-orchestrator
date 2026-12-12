@@ -351,6 +351,15 @@ def get_all_unified_groupings():
                     pass
 
             # 4. Curated moments stage, URLs, Subevent hierarchy & Publications
+            featured_cat_names_lc: set[str] = set()
+            try:
+                for (ft_val,) in cur.execute(
+                    "SELECT DISTINCT LOWER(TRIM(tag_value)) FROM moment_tags WHERE LOWER(COALESCE(category, '')) = 'featured' AND TRIM(COALESCE(tag_value, '')) != ''"
+                ).fetchall():
+                    if ft_val:
+                        featured_cat_names_lc.add(str(ft_val).strip().lower())
+            except sqlite3.OperationalError:
+                pass
             cm_by_lc: dict[str, dict] = {}
             deleted_lc: set[str] = set()
             child_subevent_lcs_by_parent_lc: dict[str, list[str]] = {}
@@ -816,6 +825,10 @@ def get_all_unified_groupings():
                 last_pub_raw = "" if is_new_pipeline_unpub else last_pub_by_lc.get(lc, "")
                 pub_local_str = last_pub_raw[:10] if last_pub_raw else ""
 
+                in_featured_parent = any(
+                    str(p or "").strip().lower() == "featured" or str(p or "").strip().lower().startswith("featured/")
+                    for p in parents_sorted
+                )
                 is_historical_m500 = (
                     raw_stage == "M500"
                     and pub_cnt > 0
@@ -836,7 +849,7 @@ def get_all_unified_groupings():
                         if child_lcs_for_grp
                         else "Contains Subevents (Split Before Curating)"
                     )
-                elif is_historical_m500 or (curation_matches_log and pub_cnt >= candidate_cur_cnt and pub_cnt > 0):
+                elif is_historical_m500 or (in_featured_parent and pub_cnt > 0) or (curation_matches_log and pub_cnt >= candidate_cur_cnt and pub_cnt > 0):
                     cur_cnt = max(candidate_cur_cnt, pub_cnt)
                     curation_mismatch_cnt = 0
                     m_status = "M500"
@@ -916,22 +929,26 @@ def get_all_unified_groupings():
                 man_cur_flag = bool(curation_matches_log and (cm.get("manually_curated") or (in_org_lib and cur_cnt > 0)))
                 photos_cur_exists = bool(cm.get("curated_exists") or 0)
                 explicit_pv = str(cm.get("pipeline_version") or "").strip().lower()
-                in_featured_parent = any(
-                    str(p or "").strip().lower() == "featured" or str(p or "").strip().lower().startswith("featured/")
-                    for p in parents_sorted
-                )
                 if explicit_pv == "v4" or in_featured_parent:
                     pipeline_ver = "v4"
                     pipeline_lbl = "v4 · Featured DB"
+                    featured_kind = (
+                        "asset"
+                        if (in_featured_parent and lc in featured_cat_names_lc)
+                        else ("moment" if in_featured_parent else None)
+                    )
                 elif not in_org_lib and not bool(cm.get("manually_curated")):
                     pipeline_ver = "v1"
                     pipeline_lbl = "v1 · All-Media"
+                    featured_kind = None
                 elif photos_cur_exists:
                     pipeline_ver = "v2"
                     pipeline_lbl = "v2 · Media Organizer Lib"
+                    featured_kind = None
                 else:
                     pipeline_ver = "v3"
                     pipeline_lbl = "v3 · Media Organizer DB"
+                    featured_kind = None
                 if m_status == "M500" and pipeline_ver == "v1":
                     by_status_counts["M500_v1"] = by_status_counts.get("M500_v1", 0) + 1
 
@@ -1018,6 +1035,7 @@ def get_all_unified_groupings():
                         "manually_curated": man_cur_flag,
                         "pipeline_version": pipeline_ver,
                         "pipeline_label": pipeline_lbl,
+                        "featured_kind": featured_kind,
                         "curation_matches_log": curation_matches_log,
                         "curation_mismatch_count": curation_mismatch_cnt,
                         "can_publish_str": can_pub_str,
@@ -1952,13 +1970,44 @@ def get_top_rated_assets_status(
                 ORDER BY v.score_normalized DESC, v.date_created_utc ASC
                 """
                 raw = cur.execute(sql).fetchall()
+                tr_feat_cat_lc: set[str] = set()
+                try:
+                    for (ft_val,) in cur.execute(
+                        "SELECT DISTINCT LOWER(TRIM(tag_value)) FROM moment_tags WHERE LOWER(COALESCE(category, '')) = 'featured' AND TRIM(COALESCE(tag_value, '')) != ''"
+                    ).fetchall():
+                        if ft_val:
+                            tr_feat_cat_lc.add(str(ft_val).strip().lower())
+                except sqlite3.OperationalError:
+                    pass
                 parsed: list[dict] = []
                 for idx_r, r in enumerate(raw, 1):
                     aid, umb, folders, org_stat, fn, sc, dt_s, mo, dev, mom, sub, cur_alb, org_mom, org_uuid, cm_pce, cm_mc, cm_pv, in_feat = r
                     has_any_moment = bool(mom or org_mom or umb or sub)
+                    feat_parts = [
+                        part.strip()
+                        for part in str(folders or "").split("|")
+                        if part.strip().startswith("Featured/") or part.strip() == "Featured"
+                    ]
+                    asset_in_featured = bool(feat_parts)
+                    has_asset_feat = False
+                    has_moment_feat = False
+                    for fp_part in feat_parts:
+                        if fp_part.startswith("Featured/"):
+                            sub_alb = fp_part[len("Featured/"):].strip().lower()
+                            if sub_alb in tr_feat_cat_lc:
+                                has_asset_feat = True
+                            else:
+                                has_moment_feat = True
+                        else:
+                            has_moment_feat = True
+                    f_kind = (
+                        "both"
+                        if (has_asset_feat and has_moment_feat)
+                        else ("asset" if has_asset_feat else ("moment" if has_moment_feat else None))
+                    )
                     if not has_any_moment:
                         p_ver, p_lbl = None, None
-                    elif str(cm_pv or "").strip().lower() == "v4" or int(in_feat or 0) == 1 or (folders and "Featured/" in str(folders)):
+                    elif asset_in_featured:
                         p_ver, p_lbl = "v4", "v4 · Featured DB"
                     elif not org_mom and not int(cm_mc or 0):
                         p_ver, p_lbl = "v1", "v1 · All-Media"
@@ -1985,6 +2034,7 @@ def get_top_rated_assets_status(
                             "organizer_asset_uuid": str(org_uuid).strip() if org_uuid else None,
                             "pipeline_version": p_ver,
                             "pipeline_label": p_lbl,
+                            "featured_kind": f_kind,
                         }
                     )
                 cached_rows = parsed
