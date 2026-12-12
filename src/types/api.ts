@@ -1280,6 +1280,7 @@ export interface TopRatedAssetStatusItem {
   shared_with?: string[];
   pipeline_label?: string | null;
   featured_folders?: string[];
+  asset_featured_tags?: string[];
 }
 
 export interface TopRatedAssetsResponse {

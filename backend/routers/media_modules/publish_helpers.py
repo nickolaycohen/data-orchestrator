@@ -222,6 +222,41 @@ class SyncPublishingRecRequest(BaseModel):
     moment_name: Optional[str] = None
 
 
+def _is_asset_featured_category(cur: sqlite3.Cursor, moment_name: str) -> bool:
+    """Return True when moment_name is an organizer Featured/[Category] album matching a category='featured' tag."""
+    m_clean = (moment_name or "").strip()
+    if not m_clean:
+        return False
+    try:
+        has_feat_alb = cur.execute(
+            """
+            SELECT 1
+            FROM media_organizer_albums
+            WHERE is_folder = 0
+              AND COALESCE(library_scope, 'all_media') = 'organizer'
+              AND (parent_folder_name = 'Featured' OR parent_folder_name LIKE 'Featured/%')
+              AND TRIM(LOWER(album_name)) = TRIM(LOWER(?))
+            LIMIT 1
+            """,
+            (m_clean,),
+        ).fetchone()
+        if not has_feat_alb:
+            return False
+        has_feat_tag = cur.execute(
+            """
+            SELECT 1
+            FROM moment_tags
+            WHERE LOWER(COALESCE(category, '')) = 'featured'
+              AND TRIM(LOWER(tag_value)) = TRIM(LOWER(?))
+            LIMIT 1
+            """,
+            (m_clean,),
+        ).fetchone()
+        return bool(has_feat_tag)
+    except sqlite3.OperationalError:
+        return False
+
+
 def _get_curated_asset_rows_for_moment(cur: sqlite3.Cursor, moment_name: str):
     """Return curated assets (asset_id, original_filename, score_normalized, is_published) for a Moment."""
     cur.execute(
@@ -245,7 +280,10 @@ def _get_curated_asset_rows_for_moment(cur: sqlite3.Cursor, moment_name: str):
             JOIN media_organizer_albums moa ON moa.album_pk = moaa.album_pk
             WHERE moa.is_folder = 0
               AND COALESCE(moa.library_scope, 'all_media') = 'organizer'
-              AND LOWER(COALESCE(moa.parent_folder_name, '')) IN ('curated', 'published')
+              AND (
+                  LOWER(COALESCE(moa.parent_folder_name, '')) IN ('curated', 'published', 'featured')
+                  OR moa.parent_folder_name LIKE 'Featured/%'
+              )
               AND TRIM(LOWER(moa.album_name)) = TRIM(LOWER(?))
             """,
             (moment_name,),
@@ -266,7 +304,8 @@ def _get_curated_asset_rows_for_moment(cur: sqlite3.Cursor, moment_name: str):
           AND (
               moa.full_path LIKE 'Media Organizer on LaCie/Curated/%'
               OR moa.full_path LIKE 'Media Organizer on LaCie/Published/%'
-              OR LOWER(COALESCE(moa.parent_folder_name, '')) IN ('curated', 'published')
+              OR LOWER(COALESCE(moa.parent_folder_name, '')) IN ('curated', 'published', 'featured')
+              OR moa.parent_folder_name LIKE 'Featured/%'
           )
         """,
         (moment_name,),
@@ -361,7 +400,10 @@ def _get_curated_asset_rows_for_moment(cur: sqlite3.Cursor, moment_name: str):
                        FROM media_organizer_album_assets moaa
                        JOIN media_organizer_albums moa ON moa.album_pk = moaa.album_pk
                        WHERE moa.is_folder = 0
-                         AND LOWER(COALESCE(moa.parent_folder_name, '')) IN ('curated', 'published')
+                         AND (
+                             LOWER(COALESCE(moa.parent_folder_name, '')) IN ('curated', 'published', 'featured')
+                             OR moa.parent_folder_name LIKE 'Featured/%'
+                         )
                          AND TRIM(LOWER(moa.album_name)) = TRIM(LOWER(?))
                    )
                 """,

@@ -57,10 +57,11 @@ def get_moment_publish_info(moment_name: str):
 
             rows, moment_pub_aids = m._get_curated_asset_rows_for_moment(cur, m_name)
             curated_total = len(rows)
+            is_asset_featured_cat = m._is_asset_featured_category(cur, m_name)
             event_pool_tot = m._compute_moment_event_pool_count(cur, m_name, fallback_min=curated_total)
             exp_cur_cnt, exp_cur_ln = m._compute_expected_curated_stats(event_pool_tot)
             is_completed_m500 = curated_total > 0 and len(moment_pub_aids) >= curated_total
-            if curated_total != exp_cur_cnt and not is_completed_m500:
+            if not is_asset_featured_cat and curated_total != exp_cur_cnt and not is_completed_m500:
                 return {
                     "ok": False,
                     "error": (
@@ -179,10 +180,11 @@ def curate_publish_batch_action(req: m.CuratePublishBatchRequest):
 
             rows, moment_pub_aids = m._get_curated_asset_rows_for_moment(cur, m_name)
             curated_total = len(rows)
+            is_asset_featured_cat = m._is_asset_featured_category(cur, m_name)
             event_pool_tot = m._compute_moment_event_pool_count(cur, m_name, fallback_min=curated_total)
             exp_cur_cnt, exp_cur_ln = m._compute_expected_curated_stats(event_pool_tot)
             is_completed_m500 = curated_total > 0 and len(moment_pub_aids) >= curated_total
-            if curated_total != exp_cur_cnt and not is_completed_m500:
+            if not is_asset_featured_cat and curated_total != exp_cur_cnt and not is_completed_m500:
                 return {
                     "ok": False,
                     "error": (

@@ -939,6 +939,9 @@ def get_all_unified_groupings():
                     elif raw_stage == "M400" or fs_curated_exists:
                         m_status = "M400"
                         st_detail = "Curated & Exported"
+                    elif is_asset_featured_cat:
+                        m_status = "M400"
+                        st_detail = "Featured Asset (Ready to Publish)"
                     else:
                         m_status = "M300"
                         st_detail = "Curated (Needs Export)"
@@ -2088,12 +2091,17 @@ def get_top_rated_assets_status(
                 """
                 raw = cur.execute(sql).fetchall()
                 tr_feat_cat_lc: set[str] = set()
+                asset_feat_tags_by_aid: dict[str, list[str]] = {}
                 try:
-                    for (ft_val,) in cur.execute(
-                        "SELECT DISTINCT LOWER(TRIM(tag_value)) FROM moment_tags WHERE LOWER(COALESCE(category, '')) = 'featured' AND TRIM(COALESCE(tag_value, '')) != ''"
+                    for ft_aid, ft_val in cur.execute(
+                        "SELECT TRIM(COALESCE(asset_id, '')), TRIM(tag_value) FROM moment_tags WHERE LOWER(COALESCE(category, '')) = 'featured' AND TRIM(COALESCE(tag_value, '')) != ''"
                     ).fetchall():
                         if ft_val:
                             tr_feat_cat_lc.add(str(ft_val).strip().lower())
+                            if ft_aid:
+                                lst = asset_feat_tags_by_aid.setdefault(str(ft_aid), [])
+                                if str(ft_val) not in lst:
+                                    lst.append(str(ft_val))
                 except sqlite3.OperationalError:
                     pass
                 parsed: list[dict] = []
@@ -2152,6 +2160,7 @@ def get_top_rated_assets_status(
                             "pipeline_version": p_ver,
                             "pipeline_label": p_lbl,
                             "featured_kind": f_kind,
+                            "asset_featured_tags": asset_feat_tags_by_aid.get(str(aid or ""), []),
                         }
                     )
                 cached_rows = parsed

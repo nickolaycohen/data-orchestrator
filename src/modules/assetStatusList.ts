@@ -17,6 +17,7 @@ export interface RenderAssetStatusListOptions {
   showFeaturedFolders?: boolean;
   openResolveDisjointModal?: OpenResolveDisjointModalFn | null;
   focusGroupingByName?: ((momentName: string) => void) | null;
+  onRefresh?: (() => void) | null;
 }
 
 export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void {
@@ -28,6 +29,7 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
     showFeaturedFolders = false,
     openResolveDisjointModal = null,
     focusGroupingByName = null,
+    onRefresh = null,
   } = opts;
 
   if (!items.length) {
@@ -68,14 +70,32 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
       const eventName = a.organizer_moment_name || a.moment_name || '';
       const hasEvent = Boolean(eventName);
 
+      const folderEntries = (a.media_organizer_folders || '')
+        .split('|')
+        .map(s => s.trim())
+        .filter(Boolean);
+      const curatedFolderMatch = folderEntries.find(entry => /^Curated\/.+/i.test(entry));
+      const curatedMomentFromFolder = curatedFolderMatch ? curatedFolderMatch.replace(/^Curated\//i, '').trim() : '';
+      const curatedAlbumTrimmed = (a.curated_album || '').trim();
+      const isInCuratedMoment = Boolean(curatedMomentFromFolder || curatedAlbumTrimmed);
+      const targetCuratedMoment =
+        curatedMomentFromFolder || curatedAlbumTrimmed || a.subevent || a.organizer_moment_name || a.moment_name || '';
+      const movedTargetLc = isInCuratedMoment && targetCuratedMoment ? targetCuratedMoment.toLowerCase() : '';
+      const isTargetSubevent = Boolean(
+        movedTargetLc && hasSub && (a.subevent || '').trim().toLowerCase() === movedTargetLc
+      );
+
       const umbPill = hasUmb
         ? `<button type="button" class="badge badge-xs badge-cyan font-mono btn-asset-status-focus-pill" data-moment-name="${escapeHtml(a.umbrella_event || '')}" title="Filter Unified Groupings Explorer to Umbrella Event '${escapeHtml(a.umbrella_event || '')}'" style="cursor: pointer; border: none;">☂️ ${escapeHtml(a.umbrella_event || '')}</button>`
         : '';
-      const subPill = hasSub
-        ? `<button type="button" class="badge badge-xs badge-purple font-mono btn-asset-status-focus-pill" data-moment-name="${escapeHtml(a.subevent || '')}" title="Filter Unified Groupings Explorer to Subevent '${escapeHtml(a.subevent || '')}'" style="cursor: pointer; border: none;">🌿 ${escapeHtml(a.subevent || '')}</button>`
-        : '';
+      const subPill =
+        hasSub && (!movedTargetLc || (a.subevent || '').trim().toLowerCase() !== movedTargetLc)
+          ? `<button type="button" class="badge badge-xs badge-purple font-mono btn-asset-status-focus-pill" data-moment-name="${escapeHtml(a.subevent || '')}" title="Filter Unified Groupings Explorer to Subevent '${escapeHtml(a.subevent || '')}'" style="cursor: pointer; border: none;">🌿 ${escapeHtml(a.subevent || '')}</button>`
+          : '';
       const evPill =
-        hasEvent && a.moment_name !== a.subevent
+        hasEvent &&
+        a.moment_name !== a.subevent &&
+        (!movedTargetLc || eventName.trim().toLowerCase() !== movedTargetLc)
           ? `<button type="button" class="badge badge-xs badge-blue font-mono btn-asset-status-focus-pill" data-moment-name="${escapeHtml(eventName)}" title="Filter Unified Groupings Explorer to Event / Moment '${escapeHtml(eventName)}'" style="cursor: pointer; border: none;">🏷️ ${escapeHtml(eventName)}</button>`
           : '';
       const statusPill = a.organizer_moment_status
@@ -123,10 +143,21 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
             : a.featured_kind === 'moment'
               ? `<span class="badge badge-xs badge-cyan font-mono" title="Featured via Moment Publish (Featured/[Moment])">🏛️ Moment Featured</span>`
               : '';
+      const assetFeaturedTagPills = (a.asset_featured_tags || [])
+        .map(
+          t =>
+            `<button type="button" class="badge badge-xs badge-purple font-mono btn-asset-status-focus-pill" data-moment-name="${escapeHtml(t)}" title="Featured Asset Tag '${escapeHtml(t)}' — click to open in Unified Groupings Explorer to publish" style="cursor: pointer; border: none;">🌟 ${escapeHtml(t)}</button>`
+        )
+        .join(' ');
       const thirdLineHtml =
-        featuredFolderPills || pipelinePill || featuredKindPill || orgFolders
-          ? `<div style="margin-top: 0.12rem; display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">${featuredFolderPills}${pipelinePill}${featuredKindPill}${orgFolders}</div>`
+        featuredFolderPills || pipelinePill || featuredKindPill || assetFeaturedTagPills || orgFolders
+          ? `<div style="margin-top: 0.12rem; display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">${featuredFolderPills}${pipelinePill}${featuredKindPill}${assetFeaturedTagPills}${orgFolders}</div>`
           : '';
+
+      const rightActionHtml =
+        isInCuratedMoment && targetCuratedMoment
+          ? `<button type="button" class="badge badge-xs ${isTargetSubevent ? 'badge-purple' : 'badge-blue'} font-mono btn-asset-status-focus-pill" data-moment-name="${escapeHtml(targetCuratedMoment)}" title="Included in Curated assets for '${escapeHtml(targetCuratedMoment)}' — Asset Publishing disabled. Click to jump to this Moment in Unified Groupings Explorer to Feature the Moment instead." style="cursor: pointer; border: none;">${isTargetSubevent ? '🌿' : '🏷️'} ${escapeHtml(targetCuratedMoment)}</button>`
+          : `<button type="button" class="btn btn-xs btn-purple btn-asset-status-publish-v4" data-mode="asset" data-asset-id="${escapeHtml(a.asset_id)}" data-moment-name="${escapeHtml(a.organizer_moment_name || a.moment_name || '')}" data-filename="${escapeHtml(a.original_filename)}" title="Open Asset Preview &amp; Tagging to confirm Featured tag and publish to Featured/[Category]" style="padding: 0.18rem 0.48rem; font-size: 0.68rem;">🌟 Asset Publish</button>`;
 
       return `
         <div class="publish-asset-row${hasEvent || hasSub || hasUmb ? ' is-selected' : ' is-unselected-grey'}" style="justify-content: space-between; gap: 0.65rem;">
@@ -153,7 +184,7 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
             </div>
           </div>
           <div style="display: flex; align-items: center; gap: 0.35rem; flex-shrink: 0;">
-            <button type="button" class="btn btn-xs btn-purple btn-asset-status-publish-v4" data-mode="asset" data-asset-id="${escapeHtml(a.asset_id)}" data-moment-name="${escapeHtml(a.organizer_moment_name || a.moment_name || '')}" data-filename="${escapeHtml(a.original_filename)}" title="Open Asset Preview &amp; Tagging to confirm Featured tag and publish to Featured/[Category]" style="padding: 0.18rem 0.48rem; font-size: 0.68rem;">🌟 Asset Publish</button>
+            ${rightActionHtml}
           </div>
         </div>
       `;
@@ -168,6 +199,9 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
           assetIds: groupIds,
           groupLabel,
           hideMarkRemoved: true,
+          onClose: (mutated) => {
+            if (mutated && onRefresh) onRefresh();
+          },
         });
       }
     });
@@ -221,6 +255,9 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
         assetIds: groupIds,
         groupLabel,
         hideMarkRemoved: true,
+        onClose: (mutated) => {
+          if (mutated && onRefresh) onRefresh();
+        },
       });
     });
   });

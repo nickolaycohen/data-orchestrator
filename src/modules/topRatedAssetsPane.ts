@@ -16,6 +16,7 @@ let lastTopRatedData: TopRatedAssetsResponse | null = null;
 let topRatedOpenResolveDisjointModal: OpenResolveDisjointModalFn | null = null;
 
 let topRatedFocusGroupingByName: ((momentName: string) => void) | null = null;
+let topRatedOnRefreshGroupings: (() => Promise<void> | void) | null = null;
 
 export function setupTopRatedAssetsPane(
   openResolveDisjointModal?: (
@@ -23,10 +24,12 @@ export function setupTopRatedAssetsPane(
     suggestedTarget?: string,
     options?: { assetIds?: string[]; isUnassignedCluster?: boolean; isHistoricalMoment?: boolean; isCurateM200?: boolean }
   ) => Promise<void>,
-  focusUnifiedGroupingByName?: (momentName: string) => void
+  focusUnifiedGroupingByName?: (momentName: string) => void,
+  onRefreshGroupings?: (() => Promise<void> | void) | null
 ): void {
   topRatedOpenResolveDisjointModal = openResolveDisjointModal || null;
   topRatedFocusGroupingByName = focusUnifiedGroupingByName || null;
+  topRatedOnRefreshGroupings = onRefreshGroupings || null;
   const toggleBtn = document.getElementById('btn-toggle-top-rated-pane') as HTMLButtonElement | null;
   const refreshBtn = document.getElementById('btn-refresh-top-rated') as HTMLButtonElement | null;
   const limitSel = document.getElementById('top-rated-limit-select') as HTMLSelectElement | null;
@@ -202,5 +205,10 @@ function renderTopRatedAssets(data: TopRatedAssetsResponse): void {
     groupLabel: 'Top Rated Assets',
     openResolveDisjointModal: topRatedOpenResolveDisjointModal,
     focusGroupingByName: topRatedFocusGroupingByName,
+    onRefresh: () => {
+      void fetchTopRatedAssets(true).then(() => {
+        if (topRatedOnRefreshGroupings) void topRatedOnRefreshGroupings();
+      });
+    },
   });
 }

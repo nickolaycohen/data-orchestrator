@@ -173,8 +173,16 @@ export function setupAllGroupingsListeners(initDeps: AllGroupingsDeps): void {
   });
 
   setupPruneOrganizerModal(() => void fetchAllUnifiedGroupings(true));
-  setupTopRatedAssetsPane(deps.openResolveDisjointModal, focusUnifiedGroupingByName);
-  setupHistoricalFeaturedPane(deps.openResolveDisjointModal, focusUnifiedGroupingByName);
+  setupTopRatedAssetsPane(
+    deps.openResolveDisjointModal,
+    focusUnifiedGroupingByName,
+    () => fetchAllUnifiedGroupings(true)
+  );
+  setupHistoricalFeaturedPane(
+    deps.openResolveDisjointModal,
+    focusUnifiedGroupingByName,
+    () => fetchAllUnifiedGroupings(true)
+  );
 
   const searchInp = document.getElementById('all-groupings-search') as HTMLInputElement | null;
   searchInp?.addEventListener('input', () => {
@@ -468,11 +476,19 @@ function renderExpandedGroupingBodyHtml(g: UnifiedGroupingItem, assets: UnifiedG
            <button type="button" class="btn btn-xs btn-cyan btn-ugrp-tag-merge" data-grouping-id="${escapeHtml(g.grouping_id)}" title="Open Moment Tagging (Step 1: Tagging &amp; Moment Creation · Step 2: Merge Event Assets)">🏷️ Moment Tagging</button>
            ${lockedCurateExpBtn}`
       : isCuratedExp && pendingPubExp > 0
-        ? `<button type="button" class="btn btn-xs ${g.published_count > 0 ? 'btn-purple' : 'btn-green'} btn-ugrp-publish" data-grouping-id="${escapeHtml(g.grouping_id)}" title="Review & publish curated batch (Step 2B)">🚀 Publish (${g.propose_next_str || pendingPubExp})</button>
+        ? `<button type="button" class="btn btn-xs ${g.published_count > 0 ? 'btn-purple' : 'btn-green'} btn-ugrp-publish" data-grouping-id="${escapeHtml(g.grouping_id)}" title="Review & publish curated batch (Step 2B)">🚀 Publish (${g.propose_next_str || pendingPubExp})</button>${
+            g.featured_kind === 'asset'
+              ? ''
+              : `
            <button type="button" class="btn btn-xs btn-outline btn-ugrp-curate" data-grouping-id="${escapeHtml(g.grouping_id)}">🎨 Re-Curate</button>`
+          }`
         : isCompletedM500Exp
-          ? `<button type="button" class="btn btn-xs btn-outline btn-ugrp-publish" data-grouping-id="${escapeHtml(g.grouping_id)}">🔄 Republish</button>
+          ? `<button type="button" class="btn btn-xs btn-outline btn-ugrp-publish" data-grouping-id="${escapeHtml(g.grouping_id)}">🔄 Republish</button>${
+              g.featured_kind === 'asset'
+                ? ''
+                : `
              <button type="button" class="btn btn-xs btn-outline btn-ugrp-curate" data-grouping-id="${escapeHtml(g.grouping_id)}">🎨 Re-Curate</button>`
+            }`
           : `${expDedupBtn}
              <button type="button" class="btn btn-xs btn-purple btn-ugrp-curate" data-grouping-id="${escapeHtml(g.grouping_id)}" title="Open Manual Curation (target ${effectiveExpExp} keepers; tagging collapsed by default)">🎨 Manual Curate (${effectiveExpExp})</button>`;
 
@@ -1448,11 +1464,19 @@ export function renderAllUnifiedGroupings(): void {
                <button type="button" class="btn btn-xs ${allCopiedToOrganizer ? 'btn-outline' : 'btn-cyan'} btn-ugrp-row-action" data-action="tag" data-grouping-id="${escapeHtml(g.grouping_id)}" title="Step 1: Tagging &amp; Moment Creation · Step 2: Merge Same-Event Assets">${tagBtnLabel}</button>
                ${lockedCurateRowBtn}`
           : isCuratedRow && pendingPubCnt > 0
-            ? `<button type="button" class="btn btn-xs ${g.published_count > 0 ? 'btn-purple' : 'btn-green'} btn-ugrp-row-action" data-action="publish" data-grouping-id="${escapeHtml(g.grouping_id)}" title="${escapeHtml(propTooltip || `Review & publish ${pendingPubCnt} curated asset(s) for '${g.name}'`)}">🚀 Publish (${pendingPubCnt})</button>
+            ? `<button type="button" class="btn btn-xs ${g.published_count > 0 ? 'btn-purple' : 'btn-green'} btn-ugrp-row-action" data-action="publish" data-grouping-id="${escapeHtml(g.grouping_id)}" title="${escapeHtml(propTooltip || `Review & publish ${pendingPubCnt} curated asset(s) for '${g.name}'`)}">🚀 Publish (${pendingPubCnt})</button>${
+                g.featured_kind === 'asset'
+                  ? ''
+                  : `
                <button type="button" class="btn btn-xs btn-outline btn-ugrp-row-action" data-action="curate" data-grouping-id="${escapeHtml(g.grouping_id)}" title="Adjust manual curation (or expand Retag to reset pipeline)">🎨 Curate</button>`
+              }`
             : isCompletedM500Row
-              ? `<button type="button" class="btn btn-xs btn-outline btn-ugrp-row-action" data-action="publish" data-grouping-id="${escapeHtml(g.grouping_id)}" title="Open Publish / Republish dialog">🔄 Republish</button>
+              ? `<button type="button" class="btn btn-xs btn-outline btn-ugrp-row-action" data-action="publish" data-grouping-id="${escapeHtml(g.grouping_id)}" title="Open Publish / Republish dialog">🔄 Republish</button>${
+                  g.featured_kind === 'asset'
+                    ? ''
+                    : `
                  <button type="button" class="btn btn-xs btn-outline btn-ugrp-row-action" data-action="curate" data-grouping-id="${escapeHtml(g.grouping_id)}" title="Adjust manual curation (or expand Retag to reset pipeline)">🎨 Curate</button>`
+                }`
               : `${dedupRowBtnHtml}
                  <button type="button" class="btn btn-xs btn-purple btn-ugrp-row-action" data-action="curate" data-grouping-id="${escapeHtml(g.grouping_id)}" title="Manually curate ${expCurCnt} keepers (ln ${evTot}) into Curated &amp; Ready to Publish">🎨 Curate (${expCurCnt})</button>`;
       const deleteMomentBtnHtml =

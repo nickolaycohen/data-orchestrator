@@ -13,6 +13,7 @@ let lastHistFeatData: TopRatedAssetsResponse | null = null;
 
 let histFeatOpenResolveDisjointModal: OpenResolveDisjointModalFn | null = null;
 let histFeatFocusGroupingByName: ((momentName: string) => void) | null = null;
+let histFeatOnRefreshGroupings: (() => Promise<void> | void) | null = null;
 
 export function setupHistoricalFeaturedPane(
   openResolveDisjointModal?: (
@@ -20,10 +21,12 @@ export function setupHistoricalFeaturedPane(
     suggestedTarget?: string,
     options?: { assetIds?: string[]; isUnassignedCluster?: boolean; isHistoricalMoment?: boolean; isCurateM200?: boolean }
   ) => Promise<void>,
-  focusUnifiedGroupingByName?: (momentName: string) => void
+  focusUnifiedGroupingByName?: (momentName: string) => void,
+  onRefreshGroupings?: (() => Promise<void> | void) | null
 ): void {
   histFeatOpenResolveDisjointModal = openResolveDisjointModal || null;
   histFeatFocusGroupingByName = focusUnifiedGroupingByName || null;
+  histFeatOnRefreshGroupings = onRefreshGroupings || null;
 
   const toggleBtn = document.getElementById('btn-toggle-historical-featured-pane') as HTMLButtonElement | null;
   const refreshBtn = document.getElementById('btn-refresh-historical-featured') as HTMLButtonElement | null;
@@ -177,5 +180,10 @@ function renderHistoricalFeaturedAssets(data: TopRatedAssetsResponse): void {
     showFeaturedFolders: true,
     openResolveDisjointModal: histFeatOpenResolveDisjointModal,
     focusGroupingByName: histFeatFocusGroupingByName,
+    onRefresh: () => {
+      void fetchHistoricalFeaturedAssets(true).then(() => {
+        if (histFeatOnRefreshGroupings) void histFeatOnRefreshGroupings();
+      });
+    },
   });
 }

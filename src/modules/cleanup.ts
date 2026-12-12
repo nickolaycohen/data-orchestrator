@@ -37,6 +37,7 @@ export interface PreviewGroupContext {
   defaultSort?: 'timestamp' | 'score';
   defaultFilter?: 'all' | 'selected' | 'unselected' | 'unique';
   onSelectionChange?: (assetId: string, selected: boolean, selectedIds: Set<string>) => void;
+  onClose?: (mutated: boolean) => void;
 }
 
 let pendingRemovalAssetIds: string[] = [];
@@ -51,6 +52,8 @@ let previewSelectableIds: Set<string> | null = null;
 let previewTargetCount: number | null = null;
 let previewLogPoolTotal: number | null = null;
 let previewSelectionChangeCb: ((assetId: string, selected: boolean, selectedIds: Set<string>) => void) | null = null;
+let previewOnCloseCb: ((mutated: boolean) => void) | null = null;
+let previewModalMutated = false;
 let previewSortMode: 'timestamp' | 'score' = 'timestamp';
 let previewFilterMode: 'all' | 'selected' | 'unselected' | 'unique' = 'all';
 let previewDetailsExpanded = false;
@@ -165,6 +168,7 @@ export function setupMediaCleanup(taggingDeps?: MediaCleanupTaggingDeps): void {
         const warnNote = repData.photos_warning ? ` (⚠️ Photos: ${repData.photos_warning})` : '';
         previewAssetTagState.saveStatusOk = true;
         previewAssetTagState.saveStatusMsg = `🚀 Published v4 to ${folderPath}${warnNote}`;
+        previewModalMutated = true;
         const meta = candidateAssetMeta.get(aid);
         openV4PublishLinksModal({
           assetId: aid,
@@ -195,6 +199,7 @@ export function setupMediaCleanup(taggingDeps?: MediaCleanupTaggingDeps): void {
       }
     };
     previewAssetTagState.onSavedTags = (savedTags: MomentTagItem[]) => {
+      previewModalMutated = true;
       if (!previewModalAssetId) return;
       previewAssetTagsCache.set(previewModalAssetId, savedTags);
       const meta = candidateAssetMeta.get(previewModalAssetId);
@@ -2269,6 +2274,8 @@ export function openCleanupPreviewModal(assetId: string, context?: PreviewGroupC
   previewTargetCount = context?.targetSelectionCount ?? null;
   previewLogPoolTotal = context?.logPoolTotal ?? null;
   previewSelectionChangeCb = context?.onSelectionChange || null;
+  previewOnCloseCb = context?.onClose || null;
+  previewModalMutated = false;
   const dupsInGroup = validGroupIds.filter(id => candidateAssetMeta.get(id)?.is_duplicate_copy).length;
   if (context?.defaultFilter) {
     previewFilterMode = context.defaultFilter;
@@ -2322,10 +2329,15 @@ export function closeCleanupPreviewModal(): void {
   previewTargetCount = null;
   previewLogPoolTotal = null;
   previewSelectionChangeCb = null;
+  const onCloseCb = previewOnCloseCb;
+  const didMutate = previewModalMutated;
+  previewOnCloseCb = null;
+  previewModalMutated = false;
   previewFilterMode = 'all';
   togglePreviewDetailsExpanded(false);
   syncPreviewSelectionControls();
   syncPreviewFooterActionButtons();
+  if (onCloseCb) onCloseCb(didMutate);
 }
 
 function updateCleanupSelectionBar(): void {
