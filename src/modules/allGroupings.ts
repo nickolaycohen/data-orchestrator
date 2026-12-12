@@ -39,6 +39,7 @@ let allGroupingsBatchFilter: 'all' | '600_plus' | 'under_600' = 'all';
 let allGroupingsLibraryFilter: 'all' | 'organizer' | 'source_only' = 'all';
 let allGroupingsPipelineFilter: 'all' | 'v4' | 'older' | 'v3' | 'v2' | 'v1' = 'all';
 let allGroupingsFeaturedKindFilter: 'all' | 'asset' | 'moment' = 'all';
+let allGroupingsCreatorFilter = 'all';
 let allGroupingsSearchQuery = '';
 const expandedUnifiedGroupingIds = new Set<string>();
 const unifiedGroupingAssetsCache = new Map<string, UnifiedGroupingAssetItem[]>();
@@ -132,6 +133,12 @@ export function setupAllGroupingsListeners(initDeps: AllGroupingsDeps): void {
     renderAllUnifiedGroupings();
   });
 
+  const creatorSel = document.getElementById('all-groupings-creator-filter') as HTMLSelectElement | null;
+  creatorSel?.addEventListener('change', () => {
+    allGroupingsCreatorFilter = creatorSel.value || 'all';
+    renderAllUnifiedGroupings();
+  });
+
   document.querySelectorAll<HTMLButtonElement>('.all-groupings-featured-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       const k = btn.dataset.featuredKind;
@@ -182,12 +189,15 @@ export function focusUnifiedGroupingByName(momentName: string): void {
 
   allGroupingsStatusFilter = 'all';
   allGroupingsBatchFilter = 'all';
+  allGroupingsCreatorFilter = 'all';
   allGroupingsSearchQuery = cleanName.toLowerCase();
 
   const searchInp = document.getElementById('all-groupings-search') as HTMLInputElement | null;
   if (searchInp) searchInp.value = cleanName;
   const batchSel = document.getElementById('all-groupings-batch-filter') as HTMLSelectElement | null;
   if (batchSel) batchSel.value = 'all';
+  const creatorSel = document.getElementById('all-groupings-creator-filter') as HTMLSelectElement | null;
+  if (creatorSel) creatorSel.value = 'all';
 
   renderAllUnifiedGroupings();
 
@@ -556,6 +566,7 @@ function renderExpandedGroupingBodyHtml(g: UnifiedGroupingItem, assets: UnifiedG
                 ${batchBadge}
                 ${folderChips.join('')}
                 ${dupBadge}
+                ${a.primary_owner ? `<span class="badge badge-xs badge-outline font-mono" style="border-color: rgba(148, 163, 184, 0.35); color: #cbd5e1;" title="Asset Creator (device owner)">👤 ${escapeHtml(a.primary_owner)}</span>` : ''}
                 <span class="font-mono text-amber" style="font-size: 0.69rem;">Score ${a.score_normalized.toFixed(4)}</span>
                 <span class="font-mono text-muted" style="font-size: 0.68rem;">${escapeHtml(dateStr)}${escapeHtml(sizeStr)}</span>
               </div>
@@ -874,6 +885,29 @@ export function renderAllUnifiedGroupings(): void {
   if (!listEl || !allGroupingsData) return;
 
   const allItems = allGroupingsData.groupings || [];
+
+  const creatorSel = document.getElementById('all-groupings-creator-filter') as HTMLSelectElement | null;
+  if (creatorSel) {
+    const availCreators = allGroupingsData.available_creators || [];
+    const creatorGroupingCounts = new Map<string, number>();
+    allItems.forEach(item => {
+      (item.creators || []).forEach(c => {
+        creatorGroupingCounts.set(c, (creatorGroupingCounts.get(c) || 0) + 1);
+      });
+    });
+    if (allGroupingsCreatorFilter !== 'all' && !availCreators.includes(allGroupingsCreatorFilter)) {
+      allGroupingsCreatorFilter = 'all';
+    }
+    const optsHtml = [
+      `<option value="all">👤 All Creators (${allItems.length})</option>`,
+      ...availCreators.map(c => {
+        const cnt = creatorGroupingCounts.get(c) || 0;
+        return `<option value="${escapeHtml(c)}">👤 ${escapeHtml(c)} (${cnt})</option>`;
+      }),
+    ].join('');
+    creatorSel.innerHTML = optsHtml;
+    creatorSel.value = allGroupingsCreatorFilter;
+  }
   if (totalBadge) {
     totalBadge.textContent = `${allGroupingsData.total_groupings} groupings (${allGroupingsData.moments_count} Moments · ${allGroupingsData.unassigned_count} Unassigned)`;
   }
@@ -1005,6 +1039,11 @@ export function renderAllUnifiedGroupings(): void {
         return false;
       }
     }
+    if (allGroupingsCreatorFilter !== 'all') {
+      if (!(g.creators || []).includes(allGroupingsCreatorFilter)) {
+        return false;
+      }
+    }
     if (allGroupingsSearchQuery) {
       const cachedGrpAssets = unifiedGroupingAssetsCache.get(g.grouping_id) || [];
       const hay = [
@@ -1012,6 +1051,7 @@ export function renderAllUnifiedGroupings(): void {
         g.moment_status,
         g.status_detail,
         g.tag_summary,
+        ...(g.creators || []),
         g.rule_reason || '',
         g.shutterfly_url || '',
         g.youtube_url || '',
@@ -1454,6 +1494,21 @@ export function renderAllUnifiedGroupings(): void {
         }
       }
 
+      const creatorsList = g.creators || [];
+      const creatorCountsMap = g.creator_counts || {};
+      let creatorBadgeHtml = '';
+      if (creatorsList.length > 0) {
+        const primaryCreator = creatorsList[0];
+        const previewCreators = creatorsList.slice(0, 2).join(', ');
+        const extraCreatorsCnt = creatorsList.length - 2;
+        const creatorLabel = extraCreatorsCnt > 0 ? `${previewCreators} +${extraCreatorsCnt}` : previewCreators;
+        const creatorTooltip = `Asset Creator(s): ${creatorsList
+          .map(c => `${c}${creatorCountsMap[c] ? ` (${creatorCountsMap[c]})` : ''}`)
+          .join(', ')}\nClick to filter by ${primaryCreator}`;
+        const isCreatorActive = allGroupingsCreatorFilter === primaryCreator;
+        creatorBadgeHtml = `<button type="button" class="badge badge-xs ${isCreatorActive ? 'badge-cyan' : 'badge-outline'} font-mono btn-ugrp-filter-creator" data-creator="${escapeHtml(primaryCreator)}" title="${escapeHtml(creatorTooltip)}">👤 ${escapeHtml(creatorLabel)}</button>`;
+      }
+
       const cachedAssets = unifiedGroupingAssetsCache.get(g.grouping_id);
       const bodyInnerHtml = isExpanded
         ? cachedAssets
@@ -1471,6 +1526,7 @@ export function renderAllUnifiedGroupings(): void {
                   <strong style="font-size: 0.85rem; color: var(--text-primary);">${escapeHtml(g.name)}</strong>
                   <span class="badge badge-xs ${stCls} font-mono">${escapeHtml(g.moment_status)}</span>
                   ${pipelineBadgeHtml}
+                  ${creatorBadgeHtml}
                   ${matchedAssetPillHtml}
                   ${expCurPillHtml}
                   ${subeventLineagePillHtml}
@@ -1533,7 +1589,7 @@ export function renderAllUnifiedGroupings(): void {
     hdrEl.addEventListener('click', async e => {
       if (
         (e.target as HTMLElement).closest(
-          '.btn-ugrp-row-action, .ugrp-inline-thumb, .pub-badge-link, .btn-ugrp-edit-pub-urls, .btn-ugrp-open-photos, .btn-ugrp-open-curated, .btn-ugrp-open-parent-subevents, a'
+          '.btn-ugrp-row-action, .ugrp-inline-thumb, .pub-badge-link, .btn-ugrp-edit-pub-urls, .btn-ugrp-open-photos, .btn-ugrp-open-curated, .btn-ugrp-open-parent-subevents, .btn-ugrp-filter-creator, a'
         )
       ) {
         return;
@@ -1708,6 +1764,18 @@ export function renderAllUnifiedGroupings(): void {
       e.stopPropagation();
       const pName = btn.dataset.parentMoment || '';
       if (pName) void openSplitSubeventsModal(pName);
+    });
+  });
+
+  listEl.querySelectorAll<HTMLButtonElement>('.btn-ugrp-filter-creator').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const creator = btn.dataset.creator || '';
+      if (!creator) return;
+      allGroupingsCreatorFilter = allGroupingsCreatorFilter === creator ? 'all' : creator;
+      const sel = document.getElementById('all-groupings-creator-filter') as HTMLSelectElement | null;
+      if (sel) sel.value = allGroupingsCreatorFilter;
+      renderAllUnifiedGroupings();
     });
   });
 

@@ -458,8 +458,43 @@ def get_all_unified_groupings():
             except sqlite3.OperationalError:
                 pass
 
-            # 5. Load all non-trashed asset metadata across the library in one pass
+            # 5. Load device_owners lookup and all non-trashed asset metadata in one pass
+            device_owner_rules: dict[str, list[tuple[str, str, str]]] = {}
+            try:
+                for cm_val, own_val, s_dt, e_dt in cur.execute(
+                    """
+                    SELECT TRIM(COALESCE(camera_model, '')),
+                           TRIM(COALESCE(owner_name, '')),
+                           TRIM(COALESCE(start_date, '')),
+                           TRIM(COALESCE(end_date, ''))
+                    FROM device_owners
+                    WHERE TRIM(COALESCE(camera_model, '')) != ''
+                      AND TRIM(COALESCE(owner_name, '')) != ''
+                    ORDER BY id ASC
+                    """
+                ).fetchall():
+                    device_owner_rules.setdefault(cm_val, []).append((s_dt, e_dt, own_val))
+            except sqlite3.OperationalError:
+                pass
+
+            def _resolve_creator_from_cam(cam_val: str, dt_iso: str) -> str:
+                cam_clean = (cam_val or "").strip()
+                if not cam_clean:
+                    return "Shared/Other"
+                rules = device_owner_rules.get(cam_clean)
+                if not rules:
+                    return "Shared/Other"
+                if len(rules) == 1:
+                    return rules[0][2]
+                day_str = (dt_iso or "")[:10]
+                if day_str:
+                    for s_dt, e_dt, own_val in rules:
+                        if (not s_dt or day_str >= s_dt) and (not e_dt or day_str <= e_dt):
+                            return own_val
+                return rules[-1][2]
+
             asset_info_map: dict[str, tuple[str, float, str, str, str, str]] = {}
+            asset_creator_map: dict[str, str] = {}
             moments_col_aids_by_lc: dict[str, set[str]] = {}
             try:
                 rows_all = cur.execute(
@@ -471,10 +506,12 @@ def get_all_unified_groupings():
                         COALESCE(v.date_created_utc, a.date_created_utc, ''),
                         COALESCE(a.month, substr(COALESCE(v.date_created_utc, a.date_created_utc, ''), 1, 7), ''),
                         COALESCE(a.MomentsAlbumName, ''),
-                        COALESCE(za.ZKIND, 0)
+                        COALESCE(za.ZKIND, 0),
+                        COALESCE(NULLIF(TRIM(a.resolved_camera_model), ''), ze.ZCAMERAMODEL, a.carrier_device, '')
                     FROM assets a
                     LEFT JOIN ranked_assets_view v ON v.asset_id = a.asset_id
                     LEFT JOIN ZASSET za ON za.ZUUID = a.asset_id
+                    LEFT JOIN ZEXTENDEDATTRIBUTES ze ON ze.ZASSET = za.Z_PK
                     WHERE COALESCE(za.ZTRASHEDSTATE, 0) = 0
                       AND COALESCE(a.removed_from_source, 0) = 0
                     """
@@ -489,18 +526,20 @@ def get_all_unified_groupings():
                         COALESCE(v.date_created_utc, a.date_created_utc, ''),
                         COALESCE(a.month, substr(COALESCE(v.date_created_utc, a.date_created_utc, ''), 1, 7), ''),
                         COALESCE(a.MomentsAlbumName, ''),
-                        0
+                        0,
+                        COALESCE(NULLIF(TRIM(a.resolved_camera_model), ''), a.carrier_device, '')
                     FROM assets a
                     LEFT JOIN ranked_assets_view v ON v.asset_id = a.asset_id
                     """
                 ).fetchall()
 
-            for aid, fn, sc, dt_utc, mo, mom_col, zkind in rows_all:
+            for aid, fn, sc, dt_utc, mo, mom_col, zkind, cam_val in rows_all:
                 if not aid or aid in excluded_aids:
                     continue
                 ext = os.path.splitext(fn or "")[1].lower()
                 m_type = "video" if (zkind == 1 or ext in m.VIDEO_EXTENSIONS) else "photo"
                 asset_info_map[aid] = (fn or "", float(sc or 0.0), dt_utc or "", mo or "", mom_col or "", m_type)
+                asset_creator_map[aid] = _resolve_creator_from_cam(cam_val, dt_utc or "")
                 mc = (mom_col or "").strip()
                 if mc and mc.lower() not in ("ignore", "skippublishing", "topscore excluded", "highrated assets") and mc.lower() not in deleted_lc:
                     lc = mc.lower()
@@ -1036,6 +1075,16 @@ def get_all_unified_groupings():
                     *[aid for aid in sorted(own_active_aids) if aid not in valid_set and aid in asset_info_map],
                 ]
 
+                creator_basis_aids = valid_members if valid_members else searchable_aids
+                mom_creator_counts: dict[str, int] = {}
+                for _caid in creator_basis_aids:
+                    c_nm = asset_creator_map.get(_caid, "Shared/Other")
+                    mom_creator_counts[c_nm] = mom_creator_counts.get(c_nm, 0) + 1
+                mom_creators_sorted = sorted(
+                    mom_creator_counts.keys(),
+                    key=lambda c: (1 if c == "Shared/Other" else 0, -mom_creator_counts[c], c.lower()),
+                )
+
                 unified_groupings.append(
                     {
                         "grouping_id": f"moment::{name}",
@@ -1055,6 +1104,8 @@ def get_all_unified_groupings():
                         "pipeline_version": pipeline_ver,
                         "pipeline_label": pipeline_lbl,
                         "featured_kind": featured_kind,
+                        "creators": mom_creators_sorted,
+                        "creator_counts": mom_creator_counts,
                         "shared_with": cm.get("shared_with") or [],
                         "curation_matches_log": curation_matches_log,
                         "curation_mismatch_count": curation_mismatch_cnt,
@@ -1193,6 +1244,7 @@ def get_all_unified_groupings():
                             "month": mo_a,
                             "batch_status": b_st,
                             "media_type": m_type_a,
+                            "primary_owner": asset_creator_map.get(aid_a, "Shared/Other"),
                             "is_duplicate_copy": bool(a.get("is_duplicate_copy")),
                             "duplicate_keeper_filename": a.get("duplicate_keeper_filename") or "",
                             "duplicate_keeper_moment": a.get("duplicate_keeper_moment") or "",
@@ -1220,6 +1272,17 @@ def get_all_unified_groupings():
                 if uniq_c < 2:
                     by_status_counts["Disjoint"] = by_status_counts.get("Disjoint", 0) + 1
 
+                unass_creator_counts: dict[str, int] = {}
+                for _ua in inline_assets:
+                    _uaid = _ua.get("asset_id")
+                    if _uaid:
+                        c_nm = asset_creator_map.get(_uaid, "Shared/Other")
+                        unass_creator_counts[c_nm] = unass_creator_counts.get(c_nm, 0) + 1
+                unass_creators_sorted = sorted(
+                    unass_creator_counts.keys(),
+                    key=lambda c: (1 if c == "Shared/Other" else 0, -unass_creator_counts[c], c.lower()),
+                )
+
                 exp_c_cnt, exp_c_ln = m._compute_expected_curated_stats(total_c)
                 unified_groupings.append(
                     {
@@ -1231,6 +1294,8 @@ def get_all_unified_groupings():
                         "rule_id": grp.get("rule_id") or "",
                         "rule_reason": grp.get("rule_reason") or "",
                         "is_disjoint": uniq_c < 2,
+                        "creators": unass_creators_sorted,
+                        "creator_counts": unass_creator_counts,
                         "manually_curated": False,
                         "curation_matches_log": False,
                         "curation_mismatch_count": 0,
@@ -1363,6 +1428,15 @@ def get_all_unified_groupings():
             in_org_cnt = sum(1 for g in unified_groupings if g.get("in_organizer_library"))
             lib_status = m._get_photos_libraries_status(cur)
 
+            creator_group_counts: dict[str, int] = {}
+            for g in unified_groupings:
+                for c_nm in (g.get("creators") or []):
+                    creator_group_counts[c_nm] = creator_group_counts.get(c_nm, 0) + 1
+            available_creators = sorted(
+                creator_group_counts.keys(),
+                key=lambda c: (1 if c == "Shared/Other" else 0, -creator_group_counts[c], c.lower()),
+            )
+
             return {
                 "ok": True,
                 "historical_min": round(hist_min, 4),
@@ -1374,6 +1448,7 @@ def get_all_unified_groupings():
                 "overall_avg_score": overall_avg,
                 "by_status": by_status_counts,
                 "library_status": lib_status,
+                "available_creators": available_creators,
                 "groupings": unified_groupings,
             }
         finally:

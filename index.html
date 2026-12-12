@@ -329,16 +329,20 @@
                   <span class="badge badge-xs badge-purple font-mono" id="media-timeline-total-pill">Total: —</span>
                   <span class="badge badge-xs badge-green font-mono" id="media-timeline-featured-pill">Featured: —</span>
                   <span class="badge badge-xs badge-amber font-mono" id="media-timeline-published-pill">Published (v3): —</span>
-                  <span class="font-mono text-muted" style="font-size: 0.68rem;" id="media-timeline-hover-readout">Hover a bar to inspect period</span>
+                  <span class="font-mono text-muted" style="font-size: 0.68rem;" id="media-timeline-hover-readout">Hover to inspect · Click a bar to zoom &amp; explore</span>
                 </div>
-                <div class="cleanup-filter-group" style="padding: 0.12rem 0.25rem;">
-                  <button type="button" class="cleanup-preview-sort-btn media-timeline-gran-btn active" data-tl-gran="month">🗓️ Monthly</button>
-                  <button type="button" class="cleanup-preview-sort-btn media-timeline-gran-btn" data-tl-gran="year">📅 Yearly</button>
+                <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
+                  <div id="media-timeline-zoom-controls" style="display: none; align-items: center; gap: 0.3rem;"></div>
+                  <div class="cleanup-filter-group" style="padding: 0.12rem 0.25rem;">
+                    <button type="button" class="cleanup-preview-sort-btn media-timeline-gran-btn active" data-tl-gran="month">🗓️ Monthly</button>
+                    <button type="button" class="cleanup-preview-sort-btn media-timeline-gran-btn" data-tl-gran="year">📅 Yearly</button>
+                  </div>
                 </div>
               </div>
               <div id="media-stats-timeline-chart" style="width: 100%; overflow-x: auto;">
                 <div class="text-muted font-mono" style="font-size: 0.72rem; padding: 0.8rem 0;">Loading timeline...</div>
               </div>
+              <div id="media-stats-timeline-detail" style="display: none; margin-top: 0.7rem;"></div>
             </div>
           </div>
         </div>
@@ -1146,6 +1150,11 @@
                   <option value="v3">🗄️ v3 · Media Organizer DB</option>
                   <option value="v2">📦 v2 · Media Organizer Lib</option>
                   <option value="v1">⚠️ v1 · All-Media</option>
+                </select>
+                <select id="all-groupings-creator-filter" class="form-control"
+                  style="width: auto; min-width: 165px; margin-top: 0; padding: 0.25rem 0.5rem; font-size: 0.72rem;"
+                  title="Filter groupings by Asset Creator (device owner)">
+                  <option value="all">👤 All Creators</option>
                 </select>
               </div>
               <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">

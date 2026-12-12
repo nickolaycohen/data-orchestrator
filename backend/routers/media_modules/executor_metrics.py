@@ -405,6 +405,367 @@ def get_media_metrics():
     finally:
         conn.close()
 
+
+_TIMELINE_PERIOD_RE = re.compile(r"^\d{4}(?:-\d{2})?$")
+_TIMELINE_VIDEO_EXTS = (".mov", ".mp4", ".m4v", ".avi", ".mkv", ".3gp")
+
+
+@router.get("/timeline/detail")
+def get_media_timeline_detail(period: str = "", limit: int = 48):
+    clean_period = (period or "").strip()
+    if not _TIMELINE_PERIOD_RE.match(clean_period):
+        return {"ok": False, "error": f"Invalid timeline period: {clean_period!r}"}
+
+    eff_limit = max(1, min(int(limit or 48), 120))
+    granularity = "month" if len(clean_period) == 7 else "year"
+    period_where = "a.month = ?" if granularity == "month" else "a.month LIKE ?"
+    period_param = clean_period if granularity == "month" else f"{clean_period}-%"
+
+    conn = get_db_connection(_media_mod.MEDIA_DB_PATH)
+    if not conn:
+        return {"ok": False, "error": "Media database unavailable"}
+
+    try:
+        cur = conn.cursor()
+        cur.execute("PRAGMA table_info(assets)")
+        asset_cols = {r[1] for r in cur.fetchall()}
+        org_feat_expr = "COALESCE(a.organizer_featured, 0) = 1" if "organizer_featured" in asset_cols else "0"
+        feat_case = f"""
+            CASE
+                WHEN COALESCE(a.google_favorite, 0) = 1
+                  OR COALESCE(a.apple_favorite, 0) = 1
+                  OR COALESCE(a.apple_photos_monthly_selection, 0) = 1
+                  OR COALESCE(a.mobile_apple_photos_featured_photos, 0) = 1
+                  OR {org_feat_expr}
+                THEN 1 ELSE 0
+            END
+        """
+
+        cur.execute("SELECT 1 FROM sqlite_master WHERE name = 'ranked_assets_view' LIMIT 1")
+        has_ranked_view = cur.fetchone() is not None
+        score_expr = "COALESCE(v.score_normalized, 0.0)" if has_ranked_view else "COALESCE(a.aesthetic_score, 0.0)"
+        score_join = "LEFT JOIN ranked_assets_view v ON v.asset_id = a.asset_id" if has_ranked_view else ""
+
+        pub_cte = """
+            WITH pub_assets AS (
+                SELECT DISTINCT moaa.asset_id
+                FROM media_organizer_album_assets moaa
+                JOIN media_organizer_albums moa ON moa.album_pk = moaa.album_pk
+                LEFT JOIN curated_moments cm ON LOWER(TRIM(cm.moment_name)) = LOWER(TRIM(moa.album_name))
+                WHERE COALESCE(moa.library_scope, 'all_media') = 'organizer'
+                  AND moa.is_folder = 0
+                  AND (
+                      moa.parent_folder_name = 'Published'
+                      OR moa.parent_folder_name = 'Featured'
+                      OR moa.parent_folder_name LIKE 'Featured/%'
+                  )
+                  AND (
+                      COALESCE(cm.photos_curated_exists, 0) = 0
+                      OR moa.parent_folder_name = 'Featured'
+                      OR moa.parent_folder_name LIKE 'Featured/%'
+                  )
+                  AND moaa.asset_id IS NOT NULL
+            )
+        """
+
+        # 1) Period summary
+        cur.execute(
+            f"""
+            {pub_cte}
+            SELECT
+                COUNT(*) AS total_cnt,
+                SUM({feat_case}) AS feat_cnt,
+                SUM(CASE WHEN pa.asset_id IS NOT NULL THEN 1 ELSE 0 END) AS pub_cnt,
+                COUNT(DISTINCT NULLIF(TRIM(COALESCE(a.MomentsAlbumName, '')), '')) AS moments_cnt,
+                AVG({score_expr}) AS avg_score,
+                MIN(SUBSTR(COALESCE(a.date_created_utc, ''), 1, 10)) AS d_min,
+                MAX(SUBSTR(COALESCE(a.date_created_utc, ''), 1, 10)) AS d_max
+            FROM assets a
+            {score_join}
+            LEFT JOIN pub_assets pa ON pa.asset_id = a.asset_id
+            WHERE {period_where}
+              AND COALESCE(a.removed_from_source, 0) = 0
+            """,
+            (period_param,),
+        )
+        s_row = cur.fetchone()
+        summary = {
+            "period": clean_period,
+            "granularity": granularity,
+            "total": int((s_row[0] if s_row else 0) or 0),
+            "featured": int((s_row[1] if s_row else 0) or 0),
+            "published": int((s_row[2] if s_row else 0) or 0),
+            "moments_count": int((s_row[3] if s_row else 0) or 0),
+            "avg_score": round(float((s_row[4] if s_row else 0.0) or 0.0), 4),
+            "date_min": (s_row[5] or "") if s_row else "",
+            "date_max": (s_row[6] or "") if s_row else "",
+        }
+
+        # 2) Daily breakdown for month granularity
+        daily = []
+        if granularity == "month":
+            cur.execute(
+                f"""
+                {pub_cte}
+                SELECT
+                    SUBSTR(COALESCE(a.date_created_utc, ''), 1, 10) AS day_str,
+                    COUNT(*) AS total_cnt,
+                    SUM({feat_case}) AS feat_cnt,
+                    SUM(CASE WHEN pa.asset_id IS NOT NULL THEN 1 ELSE 0 END) AS pub_cnt
+                FROM assets a
+                LEFT JOIN pub_assets pa ON pa.asset_id = a.asset_id
+                WHERE {period_where}
+                  AND COALESCE(a.removed_from_source, 0) = 0
+                  AND LENGTH(TRIM(COALESCE(a.date_created_utc, ''))) >= 10
+                GROUP BY day_str
+                ORDER BY day_str ASC
+                """,
+                (period_param,),
+            )
+            daily = [
+                {
+                    "day": str(r[0]),
+                    "total": int(r[1] or 0),
+                    "featured": int(r[2] or 0),
+                    "published": int(r[3] or 0),
+                }
+                for r in cur.fetchall()
+                if r[0]
+            ]
+
+        # Collect organizer album paths for assets in this period
+        cur.execute(
+            f"""
+            SELECT
+                moaa.asset_id,
+                TRIM(COALESCE(moa.album_name, '')) AS album_name,
+                TRIM(COALESCE(moa.parent_folder_name, '')) AS parent_folder_name,
+                TRIM(COALESCE(moa.full_path, '')) AS full_path
+            FROM media_organizer_album_assets moaa
+            JOIN media_organizer_albums moa ON moa.album_pk = moaa.album_pk
+            JOIN assets a ON a.asset_id = moaa.asset_id
+            WHERE {period_where}
+              AND COALESCE(a.removed_from_source, 0) = 0
+              AND COALESCE(moa.library_scope, 'all_media') = 'organizer'
+              AND moa.is_folder = 0
+            """,
+            (period_param,),
+        )
+        asset_org_folders: dict[str, list[str]] = {}
+        asset_featured_only_albums: dict[str, list[str]] = {}
+        asset_in_featured_lib: set[str] = set()
+        asset_in_pub_or_curated_lib: set[str] = set()
+        for aid, alb_name, parent_name, full_path in cur.fetchall():
+            if not aid:
+                continue
+            path_val = full_path or (f"{parent_name}/{alb_name}" if parent_name and alb_name else alb_name)
+            if path_val.startswith("Featured/") or path_val == "Featured" or path_val.startswith("Published/") or path_val == "Published":
+                lst = asset_org_folders.setdefault(aid, [])
+                if path_val not in lst:
+                    lst.append(path_val)
+            if parent_name == "Featured" or parent_name.startswith("Featured/"):
+                asset_in_featured_lib.add(aid)
+                if alb_name:
+                    fl = asset_featured_only_albums.setdefault(aid, [])
+                    if alb_name not in fl:
+                        fl.append(alb_name)
+            elif parent_name in ("Published", "Curated"):
+                asset_in_pub_or_curated_lib.add(aid)
+                if parent_name == "Published" and alb_name:
+                    fl = asset_featured_only_albums.setdefault(aid, [])
+                    if alb_name not in fl:
+                        fl.append(alb_name)
+
+        # Load publications Shutterfly URLs by moment_name (best-effort)
+        pub_urls_by_moment_lc: dict[str, str] = {}
+        try:
+            cur.execute("PRAGMA table_info(curated_moments)")
+            cm_cols = {r[1] for r in cur.fetchall()}
+            if "shutterfly_url" in cm_cols:
+                cur.execute("SELECT LOWER(TRIM(moment_name)), TRIM(shutterfly_url) FROM curated_moments WHERE TRIM(COALESCE(shutterfly_url, '')) != ''")
+                for mk, url in cur.fetchall():
+                    if mk and url:
+                        pub_urls_by_moment_lc[mk] = url
+        except Exception:
+            pass
+        try:
+            cur.execute("PRAGMA table_info(publications)")
+            pub_cols = {r[1] for r in cur.fetchall()}
+            if "published_url" in pub_cols:
+                cur.execute(
+                    """
+                    SELECT LOWER(TRIM(moment_name)), MAX(TRIM(published_url))
+                    FROM publications
+                    WHERE TRIM(COALESCE(published_url, '')) != ''
+                      AND LOWER(COALESCE(platform, 'shutterfly')) LIKE '%shutterfly%'
+                    GROUP BY LOWER(TRIM(moment_name))
+                    """
+                )
+                for mk, url in cur.fetchall():
+                    if mk and url and mk not in pub_urls_by_moment_lc:
+                        pub_urls_by_moment_lc[mk] = url
+        except Exception:
+            pass
+
+        # Load curated_moments metadata lookup
+        cm_meta_by_lc: dict[str, dict] = {}
+        try:
+            cur.execute(
+                """
+                SELECT LOWER(TRIM(moment_name)),
+                       TRIM(COALESCE(memory_stage, '')),
+                       COALESCE(photos_curated_exists, 0)
+                FROM curated_moments
+                """
+            )
+            for mk, stage, p_cur in cur.fetchall():
+                if mk:
+                    cm_meta_by_lc[mk] = {"memory_stage": stage, "photos_curated_exists": int(p_cur or 0)}
+        except Exception:
+            pass
+
+        # 3) Pull period assets once to compute moments + featured_assets accurately
+        cur.execute(
+            f"""
+            {pub_cte}
+            SELECT
+                a.asset_id,
+                COALESCE(a.original_filename, ''),
+                COALESCE(a.date_created_utc, ''),
+                {score_expr} AS score_val,
+                TRIM(COALESCE(a.MomentsAlbumName, '')) AS moment_name,
+                {feat_case} AS is_featured,
+                CASE WHEN pa.asset_id IS NOT NULL THEN 1 ELSE 0 END AS is_published,
+                COALESCE(NULLIF(TRIM(a.resolved_camera_model), ''), a.carrier_device, 'Library') AS camera_model
+            FROM assets a
+            {score_join}
+            LEFT JOIN pub_assets pa ON pa.asset_id = a.asset_id
+            WHERE {period_where}
+              AND COALESCE(a.removed_from_source, 0) = 0
+            ORDER BY is_published DESC, score_val DESC, a.date_created_utc ASC
+            """,
+            (period_param,),
+        )
+        period_rows = cur.fetchall()
+
+        moment_acc: dict[str, dict] = {}
+        featured_assets: list[dict] = []
+
+        for aid, orig_fn, dt_utc, score_val, mom_name, is_feat_i, is_pub_i, cam_model in period_rows:
+            is_feat = bool(is_feat_i)
+            is_pub = bool(is_pub_i)
+            sc_f = round(float(score_val or 0.0), 4)
+            folders = asset_org_folders.get(aid, [])
+
+            # Candidate moment names: primary MomentsAlbumName, else organizer Featured/Published album name
+            m_names: list[str] = []
+            if mom_name:
+                m_names.append(mom_name)
+            else:
+                for alb in asset_featured_only_albums.get(aid, []):
+                    if alb not in m_names:
+                        m_names.append(alb)
+
+            for mn in m_names:
+                mk = mn.lower()
+                rec = moment_acc.get(mk)
+                if not rec:
+                    rec = {
+                        "moment_name": mn,
+                        "total_assets": 0,
+                        "featured_assets": 0,
+                        "published_assets": 0,
+                        "score_sum": 0.0,
+                        "has_v4": False,
+                        "has_pub_cur": False,
+                        "featured_folders": [],
+                        "cover_asset_id": "",
+                        "cover_score": -1.0,
+                    }
+                    moment_acc[mk] = rec
+                rec["total_assets"] += 1
+                if is_feat:
+                    rec["featured_assets"] += 1
+                if is_pub:
+                    rec["published_assets"] += 1
+                rec["score_sum"] += sc_f
+                if aid in asset_in_featured_lib:
+                    rec["has_v4"] = True
+                if aid in asset_in_pub_or_curated_lib:
+                    rec["has_pub_cur"] = True
+                for fp in folders:
+                    if fp not in rec["featured_folders"]:
+                        rec["featured_folders"].append(fp)
+                if not rec["cover_asset_id"] or sc_f > rec["cover_score"]:
+                    rec["cover_asset_id"] = aid
+                    rec["cover_score"] = sc_f
+
+            if (is_feat or is_pub) and len(featured_assets) < eff_limit:
+                ext = Path(orig_fn or "").suffix.lower()
+                featured_assets.append(
+                    {
+                        "asset_id": aid,
+                        "original_filename": orig_fn,
+                        "date_created_utc": dt_utc,
+                        "day": (dt_utc or "")[:10],
+                        "score_normalized": sc_f,
+                        "moment_name": mom_name or (asset_featured_only_albums.get(aid, [""])[0] if asset_featured_only_albums.get(aid) else ""),
+                        "is_featured": is_feat,
+                        "is_published": is_pub,
+                        "featured_folders": folders,
+                        "camera_model": cam_model or "Library",
+                        "media_type": "video" if ext in _TIMELINE_VIDEO_EXTS else "photo",
+                    }
+                )
+
+        moments_out: list[dict] = []
+        for mk, rec in moment_acc.items():
+            cm_info = cm_meta_by_lc.get(mk, {})
+            if rec["has_v4"]:
+                pipe_ver = "v4"
+            elif cm_info.get("photos_curated_exists"):
+                pipe_ver = "v2"
+            elif rec["has_pub_cur"]:
+                pipe_ver = "v3"
+            else:
+                pipe_ver = "v1"
+            m_stage = cm_info.get("memory_stage") or (
+                "M500" if rec["published_assets"] > 0 else ("M400" if rec["has_pub_cur"] else "M100")
+            )
+            cnt = max(1, rec["total_assets"])
+            moments_out.append(
+                {
+                    "moment_name": rec["moment_name"],
+                    "total_assets": rec["total_assets"],
+                    "featured_assets": rec["featured_assets"],
+                    "published_assets": rec["published_assets"],
+                    "avg_score": round(rec["score_sum"] / cnt, 4),
+                    "memory_stage": m_stage,
+                    "pipeline_version": pipe_ver,
+                    "featured_folders": rec["featured_folders"],
+                    "shutterfly_url": pub_urls_by_moment_lc.get(mk, ""),
+                    "cover_asset_id": rec["cover_asset_id"],
+                }
+            )
+
+        moments_out.sort(
+            key=lambda m: (-m["published_assets"], -m["featured_assets"], -m["avg_score"], -m["total_assets"], m["moment_name"].lower())
+        )
+        moments_out = moments_out[:30]
+        summary["moments_count"] = max(summary["moments_count"], len(moment_acc))
+
+        return {
+            "ok": True,
+            "summary": summary,
+            "daily": daily,
+            "moments": moments_out,
+            "featured_assets": featured_assets,
+        }
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    finally:
+        conn.close()
+
 @router.get("/executor-monitor")
 def get_executor_monitor():
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
