@@ -1295,11 +1295,13 @@ export function renderAllUnifiedGroupings(): void {
               ? `<span class="badge badge-xs badge-blue font-mono" title="Curated/Published via v2 (Media Organizer Photos Library)">📦 v2 · Media Organizer Lib</span>`
               : g.pipeline_version === 'v4'
                 ? `<span class="badge badge-xs badge-purple font-mono" title="Published via v4 (Featured DB)">🚀 v4 · Featured DB</span>${
-                    g.featured_kind === 'asset'
-                      ? ` <span class="badge badge-xs badge-purple font-mono" title="Asset Featured (Featured/[Category])">🌟 Asset Featured</span>`
-                      : g.featured_kind === 'moment'
-                        ? ` <span class="badge badge-xs badge-cyan font-mono" title="Moment Featured (Featured/[Moment])">🏛️ Moment Featured</span>`
-                        : ''
+                    g.featured_kind === 'both'
+                      ? ` <span class="badge badge-xs badge-cyan font-mono" title="Moment Featured (Featured/[Moment])">🏛️ Moment Featured</span> <span class="badge badge-xs badge-purple font-mono" title="Asset Featured (Featured/[Category])">🌟 Asset Featured</span>`
+                      : g.featured_kind === 'asset'
+                        ? ` <span class="badge badge-xs badge-purple font-mono" title="Asset Featured (Featured/[Category])">🌟 Asset Featured</span>`
+                        : g.featured_kind === 'moment'
+                          ? ` <span class="badge badge-xs badge-cyan font-mono" title="Moment Featured (Featured/[Moment])">🏛️ Moment Featured</span>`
+                          : ''
                   }`
                 : `<span class="badge badge-xs badge-green font-mono" title="Curated/Published via v3 (Media Organizer DB-first)">🗄️ v3 · Media Organizer DB</span>`
           : '';
@@ -1323,6 +1325,9 @@ export function renderAllUnifiedGroupings(): void {
           } · Pending ${pendingPubCnt}${g.propose_next_str && g.propose_next_str !== '—' ? ` · Next: ${escapeHtml(g.propose_next_str)}` : ''}</span>`
           : '';
 
+      const hasFeaturedStats = Boolean(
+        g.featured_count && g.featured_count > 0 && (g.pipeline_version === 'v4' || g.published_count > 0)
+      );
       const countsParts: string[] = [
         `<strong>${g.total_assets}</strong> ${g.kind === 'moment' ? 'in moment' : 'total'}`,
         `<span class="text-green">★ ${g.qualified_assets} qual</span>`
@@ -1339,9 +1344,18 @@ export function renderAllUnifiedGroupings(): void {
         countsParts.push(
           `<span class="text-amber" title="Legacy/prior curated count (${mismatchCurCnt}) does not match expected ln(${evTot}) = ${expCurCnt}">⚠️ ${mismatchCurCnt} prior cur ≠ 🎯 ${expCurCnt} exp</span>`
         );
+      } else if (hasFeaturedStats && g.published_count > 0) {
+        countsParts.push(
+          `<span style="color:#6ee7b7;" title="Featured/published keepers out of ${g.total_assets} total Moment asset(s)">🌟 <strong>${g.featured_count}</strong>/${g.total_assets} featured</span>`
+        );
       } else {
         countsParts.push(
           `<span style="color:#c4b5fd;" title="0 curated so far · expected round(ln(${evTot})) = ${expCurCnt} (ln=${expCurLn.toFixed(2)})">🎯 <strong>0</strong>/${expCurCnt} curated</span>`
+        );
+      }
+      if ((isCuratedRow || mismatchCurCnt > 0) && hasFeaturedStats && g.pipeline_version === 'v4') {
+        countsParts.push(
+          `<span style="color:#6ee7b7;" title="Featured/published keepers (${g.featured_count} asset(s))">🌟 <strong>${g.featured_count}</strong> featured</span>`
         );
       }
       if (g.to_be_curated_count > 0) countsParts.push(`<span class="text-amber">🟡 ${g.to_be_curated_count} TBC</span>`);
@@ -1554,10 +1568,14 @@ export function renderAllUnifiedGroupings(): void {
             </div>
             <div class="unified-grouping-right">
               <div style="text-align: right;" class="font-mono">
-                <div style="font-size: 0.82rem; font-weight: 700; color: #fbbf24;">Avg ${g.avg_score.toFixed(4)}</div>
-                <div class="text-muted" style="font-size: 0.65rem;">
-                  ${isCuratedRow && g.curated_avg_score && g.curated_count < g.total_assets ? `<span style="color:#6ee7b7;" title="Average score of curated keeper(s)">Cur ${g.curated_avg_score.toFixed(4)}</span> · ` : ''}${g.min_score.toFixed(3)}..${g.max_score.toFixed(3)} · Rank ${g.rank_score.toFixed(2)}
-                </div>
+                ${hasFeaturedStats
+                  ? `<div style="font-size: 0.78rem; font-weight: 700; color: #34d399;" title="Featured/published keeper stats (${g.featured_count} asset(s))">★ Featured ${(g.featured_avg_score ?? 0).toFixed(4)} <span class="text-muted" style="font-weight: 500; font-size: 0.64rem;">(${g.featured_count} · ${(g.featured_min_score ?? 0).toFixed(3)}..${(g.featured_max_score ?? 0).toFixed(3)})</span></div>
+                     <div style="font-size: 0.74rem; font-weight: 600; color: #fbbf24;" title="Full Moment pool stats (${g.total_assets} asset(s))">Moment Avg ${g.avg_score.toFixed(4)}</div>
+                     <div class="text-muted" style="font-size: 0.64rem;">${g.total_assets} in moment · ${g.min_score.toFixed(3)}..${g.max_score.toFixed(3)} · Rank ${g.rank_score.toFixed(2)}</div>`
+                  : `<div style="font-size: 0.82rem; font-weight: 700; color: #fbbf24;">Avg ${g.avg_score.toFixed(4)}</div>
+                     <div class="text-muted" style="font-size: 0.65rem;">
+                       ${isCuratedRow && g.curated_avg_score && g.curated_count < g.total_assets ? `<span style="color:#6ee7b7;" title="Average score of curated keeper(s)">Cur ${g.curated_avg_score.toFixed(4)}</span> · ` : ''}${g.min_score.toFixed(3)}..${g.max_score.toFixed(3)} · Rank ${g.rank_score.toFixed(2)}
+                     </div>`}
               </div>
               <div class="unified-grouping-thumbs">
                 ${thumbsHtml}

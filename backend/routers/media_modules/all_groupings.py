@@ -840,6 +840,24 @@ def get_all_unified_groupings():
                 cur_scores = [asset_info_map[aid][1] for aid in curated_flag_set if aid in asset_info_map]
                 curated_avg_sc = sum(cur_scores) / len(cur_scores) if cur_scores else 0.0
 
+                if pub_set:
+                    featured_stats_aids = [aid for aid in valid_members if aid in pub_set]
+                    if not featured_stats_aids:
+                        featured_stats_aids = [aid for aid in pub_set if aid in asset_info_map]
+                elif in_featured_parent and curated_flag_set:
+                    featured_stats_aids = [aid for aid in curated_flag_set if aid in asset_info_map]
+                elif in_featured_parent:
+                    org_alb_aids = org_album_aids_by_lc.get(lc, set())
+                    featured_stats_aids = [aid for aid in valid_members if aid in org_alb_aids]
+                else:
+                    featured_stats_aids = []
+
+                feat_scores = [asset_info_map[aid][1] for aid in featured_stats_aids if aid in asset_info_map]
+                feat_stats_cnt = len(feat_scores)
+                feat_avg_sc = sum(feat_scores) / feat_stats_cnt if feat_stats_cnt else 0.0
+                feat_min_sc = min(feat_scores) if feat_scores else 0.0
+                feat_max_sc = max(feat_scores) if feat_scores else 0.0
+
                 photos_folders_list = [
                     {
                         "album_name": fv.get("album_name") or name,
@@ -1141,6 +1159,10 @@ def get_all_unified_groupings():
                         "duplicate_count": 0,
                         "avg_score": round(avg_sc, 4),
                         "curated_avg_score": round(curated_avg_sc, 4),
+                        "featured_count": feat_stats_cnt,
+                        "featured_avg_score": round(feat_avg_sc, 4),
+                        "featured_min_score": round(feat_min_sc, 4),
+                        "featured_max_score": round(feat_max_sc, 4),
                         "qualified_avg_score": round(qual_avg_sc, 4),
                         "min_score": round(min_sc, 4),
                         "max_score": round(max_sc, 4),

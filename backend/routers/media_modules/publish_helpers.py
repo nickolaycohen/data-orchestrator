@@ -638,7 +638,7 @@ def _enrich_publish_queue_assets(
                 "asset_id": aid,
                 "filename": fn,
                 "score": round(sc, 4),
-                "media_type": "video" if ext in VIDEO_EXTENSIONS else "photo",
+                "media_type": "video" if ext in _m.VIDEO_EXTENSIONS else "photo",
                 "local_files": local_by_base.get(base, []),
                 "date_created_utc": m.get("date_created_utc", ""),
                 "file_size_bytes": m.get("file_size_bytes", 0),

@@ -536,6 +536,7 @@ def _sync_moment_folder_metadata_json(
             if clean_c in _TAG_CAT_DISPLAY and clean_v:
                 collected.append({"category": clean_c, "tag_value": clean_v, "include_in_name": bool(inc)})
 
+    from backend.routers.media_modules.moment_tags import _normalize_unique_moment_tags
     union_tags = _normalize_unique_moment_tags(collected)
     if not union_tags:
         return []

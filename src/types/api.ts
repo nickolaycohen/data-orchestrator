@@ -1078,6 +1078,10 @@ export interface UnifiedGroupingItem {
   duplicate_count: number;
   avg_score: number;
   curated_avg_score?: number;
+  featured_count?: number;
+  featured_avg_score?: number;
+  featured_min_score?: number;
+  featured_max_score?: number;
   qualified_avg_score: number;
   min_score: number;
   max_score: number;
