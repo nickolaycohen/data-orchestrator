@@ -15,6 +15,7 @@ export interface RenderAssetStatusListOptions {
   emptyMessage: string;
   groupLabel: string;
   showFeaturedFolders?: boolean;
+  singleAssetPreview?: boolean;
   openResolveDisjointModal?: OpenResolveDisjointModalFn | null;
   focusGroupingByName?: ((momentName: string) => void) | null;
   onRefresh?: (() => void) | null;
@@ -27,6 +28,7 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
     emptyMessage,
     groupLabel,
     showFeaturedFolders = false,
+    singleAssetPreview = false,
     openResolveDisjointModal = null,
     focusGroupingByName = null,
     onRefresh = null,
@@ -196,7 +198,7 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
       const aid = btn.dataset.assetId || '';
       if (aid) {
         openCleanupPreviewModal(aid, {
-          assetIds: groupIds,
+          assetIds: singleAssetPreview ? [aid] : groupIds,
           groupLabel,
           hideMarkRemoved: true,
           onClose: (mutated) => {
@@ -252,7 +254,7 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
       const aid = btn.dataset.assetId || '';
       if (!aid) return;
       openCleanupPreviewModal(aid, {
-        assetIds: groupIds,
+        assetIds: singleAssetPreview ? [aid] : groupIds,
         groupLabel,
         hideMarkRemoved: true,
         onClose: (mutated) => {

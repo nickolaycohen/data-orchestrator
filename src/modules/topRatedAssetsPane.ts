@@ -203,6 +203,7 @@ function renderTopRatedAssets(data: TopRatedAssetsResponse): void {
     items: data.assets || [],
     emptyMessage: 'No ranked assets match the active filter/search.',
     groupLabel: 'Top Rated Assets',
+    singleAssetPreview: true,
     openResolveDisjointModal: topRatedOpenResolveDisjointModal,
     focusGroupingByName: topRatedFocusGroupingByName,
     onRefresh: () => {

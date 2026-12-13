@@ -323,15 +323,15 @@
             </div>
             <!-- Library & Pipeline Timeline Control (Featured Assets on top + Total Assets below on shared time axis) -->
             <div id="media-stats-timeline-panel" style="margin-top: 0.75rem; padding: 0.75rem 0.9rem; border-radius: var(--radius-sm); background: rgba(15, 23, 42, 0.55); border: 1px solid var(--border-subtle);">
-              <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.55rem;">
-                <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
-                  <strong style="font-size: 0.76rem; color: var(--text-primary);">📈 Library Timeline — Published (v3), Featured &amp; Total Assets</strong>
-                  <span class="badge badge-xs badge-purple font-mono" id="media-timeline-total-pill">Total: —</span>
-                  <span class="badge badge-xs badge-green font-mono" id="media-timeline-featured-pill">Featured: —</span>
-                  <span class="badge badge-xs badge-amber font-mono" id="media-timeline-published-pill">Published (v3): —</span>
-                  <span class="font-mono text-muted" style="font-size: 0.68rem;" id="media-timeline-hover-readout">Hover to inspect · Click a bar to zoom &amp; explore</span>
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: nowrap; min-height: 26px; margin-bottom: 0.55rem;">
+                <div style="display: flex; align-items: center; gap: 0.35rem; flex: 1 1 0; min-width: 0; flex-wrap: nowrap; overflow: hidden;">
+                  <strong style="font-size: 0.74rem; color: var(--text-primary); white-space: nowrap; flex-shrink: 0;">📈 Library Timeline</strong>
+                  <span class="badge badge-xs badge-purple font-mono" id="media-timeline-total-pill" title="Total Assets" style="white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem;">Tot: —</span>
+                  <span class="badge badge-xs badge-green font-mono" id="media-timeline-featured-pill" title="Featured Assets" style="white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem;">Feat: —</span>
+                  <span class="badge badge-xs badge-amber font-mono" id="media-timeline-published-pill" title="Published (v3/v4) Assets" style="white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem;">Pub: —</span>
+                  <span class="font-mono text-muted" style="font-size: 0.68rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 auto;" id="media-timeline-hover-readout">Hover to inspect · Click bar to zoom</span>
                 </div>
-                <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
+                <div style="display: flex; align-items: center; gap: 0.4rem; flex-shrink: 0; white-space: nowrap;">
                   <div id="media-timeline-zoom-controls" style="display: none; align-items: center; gap: 0.3rem;"></div>
                   <div class="cleanup-filter-group" style="padding: 0.12rem 0.25rem;">
                     <button type="button" class="cleanup-preview-sort-btn media-timeline-gran-btn active" data-tl-gran="month">🗓️ Monthly</button>

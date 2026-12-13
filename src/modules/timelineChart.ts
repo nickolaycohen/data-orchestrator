@@ -204,8 +204,9 @@ function resetTimelineZoom(): void {
   }
   const readoutEl = document.getElementById('media-timeline-hover-readout');
   if (readoutEl) {
-    readoutEl.textContent = 'Hover to inspect · Click a bar to zoom & explore';
+    readoutEl.textContent = 'Hover to inspect · Click bar to zoom';
     readoutEl.style.color = '';
+    readoutEl.title = '';
   }
 }
 
@@ -281,9 +282,18 @@ export function renderMediaTimelineChart(): void {
   const sumPublished = buckets.reduce((s, b) => s + b.published, 0);
   const featPctAll = sumTotal > 0 ? ((sumFeatured / sumTotal) * 100).toFixed(1) : '0.0';
   const pubPctAll = sumTotal > 0 ? ((sumPublished / sumTotal) * 100).toFixed(1) : '0.0';
-  if (totPill) totPill.textContent = `${zoomYear ? `${zoomYear} ` : ''}Total: ${sumTotal.toLocaleString()}`;
-  if (featPill) featPill.textContent = `Featured: ${sumFeatured.toLocaleString()} (${featPctAll}%)`;
-  if (pubPill) pubPill.textContent = `Published (v3/v4): ${sumPublished.toLocaleString()} (${pubPctAll}%)`;
+  if (totPill) {
+    totPill.textContent = `${zoomYear ? `${zoomYear} ` : ''}Tot: ${sumTotal.toLocaleString()}`;
+    totPill.title = `Total Assets: ${sumTotal.toLocaleString()}`;
+  }
+  if (featPill) {
+    featPill.textContent = `Feat: ${sumFeatured.toLocaleString()} (${featPctAll}%)`;
+    featPill.title = `Featured Assets: ${sumFeatured.toLocaleString()} (${featPctAll}%)`;
+  }
+  if (pubPill) {
+    pubPill.textContent = `Pub: ${sumPublished.toLocaleString()} (${pubPctAll}%)`;
+    pubPill.title = `Published (v3/v4) Assets: ${sumPublished.toLocaleString()} (${pubPctAll}%)`;
+  }
 
   const maxTotal = Math.max(1, ...buckets.map(b => b.total));
   const maxFeatured = Math.max(1, ...buckets.map(b => b.featured));
@@ -402,7 +412,9 @@ export function renderMediaTimelineChart(): void {
       const pub = Number(g.dataset.published || '0');
       const pct = g.dataset.pct || '0.0';
       if (readoutEl) {
-        readoutEl.textContent = `${lbl} · Total: ${tot.toLocaleString()} · Featured: ${feat.toLocaleString()} (${pct}%) · Published: ${pub.toLocaleString()} · Click to inspect`;
+        const msg = `${lbl} · Tot: ${tot.toLocaleString()} · Feat: ${feat.toLocaleString()} (${pct}%) · Pub: ${pub.toLocaleString()}`;
+        readoutEl.textContent = msg;
+        readoutEl.title = `${msg} · Click to inspect`;
         readoutEl.style.color = '#e2e8f0';
       }
       g.querySelectorAll('rect.tl-bar-pub, rect.tl-bar-feat, rect.tl-bar-tot').forEach(r => r.setAttribute('opacity', '1'));

@@ -1516,6 +1516,10 @@ from backend.routers.media_modules.executor_metrics import router as _executor_m
 
 router.include_router(_executor_metrics_router)
 
+from backend.routers.media_modules.disjoint_discovery import router as _disjoint_discovery_router
+
+router.include_router(_disjoint_discovery_router)
+
 from backend.routers.media_modules.disjoint_curation import (  # noqa: E402,F401
     router as _disjoint_curation_router,
     _delete_organizer_album_in_photos,
