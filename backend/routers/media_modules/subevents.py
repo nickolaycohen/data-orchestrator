@@ -241,6 +241,7 @@ def get_subevent_suggestions(moment_name: str, granularity: str = "auto"):
                         "gps": gps,
                         "is_duplicate_copy": bool(d_info),
                         "duplicate_keeper_filename": d_info["duplicate_keeper_filename"] if d_info else "",
+                        "duplicate_enrichment_flags": d_info.get("duplicate_enrichment_flags", []) if d_info else [],
                         "already_in_subevent": aid_to_subevent.get(aid, ""),
                         "asset_tags": per_asset_tags.get(aid, []),
                     }

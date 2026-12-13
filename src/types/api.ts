@@ -676,6 +676,7 @@ export interface DisjointDetailAsset {
   duplicate_keeper_moment?: string;
   duplicate_match_tier?: string;
   duplicate_similarity_pct?: number;
+  duplicate_enrichment_flags?: string[];
   asset_tags?: MomentTagItem[];
 }
 
@@ -1114,6 +1115,7 @@ export interface SubeventSectionAssetItem {
   is_duplicate_copy?: boolean;
   duplicate_keeper_filename?: string;
   already_in_subevent?: string;
+  duplicate_enrichment_flags?: string[];
   asset_tags?: MomentTagItem[];
 }
 

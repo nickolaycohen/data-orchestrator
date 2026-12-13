@@ -105,6 +105,14 @@ def _detect_duplicates_for_asset_list(
 
         date_list = sorted(cand_dates)
         ph_d = ",".join("?" for _ in date_list)
+        try:
+            ast_cols = {r[1] for r in cur.execute("PRAGMA table_info(assets)").fetchall()}
+        except sqlite3.Error:
+            ast_cols = set()
+        org_feat_expr = "COALESCE(ast.organizer_featured, 0)" if "organizer_featured" in ast_cols else "0"
+        apple_feat_expr = "COALESCE(ast.mobile_apple_photos_featured_photos, 0)" if "mobile_apple_photos_featured_photos" in ast_cols else "0"
+        monthly_sel_expr = "COALESCE(ast.apple_photos_monthly_selection, 0)" if "apple_photos_monthly_selection" in ast_cols else "0"
+
         pool_rows = cur.execute(
             f"""
             SELECT za.ZUUID,
@@ -121,7 +129,11 @@ def _detect_duplicates_for_asset_list(
                    COALESCE(v.score_normalized, ast.aesthetic_score, 0.0),
                    COALESCE(ast.apple_favorite, 0),
                    COALESCE(ast.google_favorite, 0),
-                   COALESCE(ast.month, '')
+                   COALESCE(ast.month, ''),
+                   COALESCE(za.ZFAVORITE, 0),
+                   {apple_feat_expr},
+                   {monthly_sel_expr},
+                   {org_feat_expr}
             FROM ZASSET za
             LEFT JOIN ZADDITIONALASSETATTRIBUTES aaa ON aaa.Z_PK = za.ZADDITIONALATTRIBUTES
             LEFT JOIN assets ast ON ast.asset_id = za.ZUUID
@@ -132,6 +144,31 @@ def _detect_duplicates_for_asset_list(
             """,
             tuple(date_list),
         ).fetchall()
+
+        published_aids: set[str] = set()
+        tag_counts_by_aid: dict[str, int] = {}
+        pool_aid_list = [r[0] for r in pool_rows if r[0] and r[0] not in excluded_aids]
+        for idx_c in range(0, len(pool_aid_list), 450):
+            ch = pool_aid_list[idx_c : idx_c + 450]
+            ph_c = ",".join("?" for _ in ch)
+            try:
+                for (p_aid,) in cur.execute(
+                    f"SELECT DISTINCT asset_uuid FROM publications WHERE asset_uuid IN ({ph_c})",
+                    tuple(ch),
+                ).fetchall():
+                    if p_aid:
+                        published_aids.add(p_aid)
+            except sqlite3.Error:
+                pass
+            try:
+                for t_aid, t_cnt in cur.execute(
+                    f"SELECT asset_id, COUNT(*) FROM moment_tags WHERE asset_id IN ({ph_c}) GROUP BY asset_id",
+                    tuple(ch),
+                ).fetchall():
+                    if t_aid:
+                        tag_counts_by_aid[t_aid] = int(t_cnt or 0)
+            except sqlite3.Error:
+                pass
 
         pool_map: dict[str, dict] = {}
         by_date_kind: dict[tuple[str, int], list[dict]] = {}
@@ -156,9 +193,14 @@ def _detect_duplicates_for_asset_list(
                 "unix_ts": float(row[9] or 0.0),
                 "moment": row[10] or "",
                 "score": float(row[11] or 0.0),
-                "apple_favorite": int(row[12] or 0),
+                "apple_favorite": 1 if (int(row[12] or 0) or int(row[15] or 0)) else 0,
                 "google_favorite": int(row[13] or 0),
                 "month": row[14] or (dt[:7] if len(dt) >= 7 else ""),
+                "apple_featured": int(row[16] or 0),
+                "apple_monthly_selection": int(row[17] or 0),
+                "organizer_featured": int(row[18] or 0),
+                "is_published": 1 if aid in published_aids else 0,
+                "tag_count": tag_counts_by_aid.get(aid, 0),
                 "stem": mod.normalize_filename_stem(fn),
                 "ext": os.path.splitext(fn.lower())[1].lstrip("."),
             }
@@ -287,38 +329,11 @@ def _detect_duplicates_for_asset_list(
             components.setdefault(uf.find(aid), []).append(info)
 
         dup_map: dict[str, dict] = {}
-        ext_prio_map = getattr(mod, "EXTENSION_PRIORITY", {"heic": 0, "heif": 0, "dng": 1, "raw": 1, "png": 2, "jpg": 3, "jpeg": 3, "mp4": 4, "mov": 5})
-        excluded_names = getattr(mod, "EXCLUDED_ALBUM_NAMES", ("ignore", "skippublishing", "topscore excluded", "highrated assets"))
-
-        def _keeper_rank(m: dict) -> tuple:
-            mom = (m.get("moment") or "").strip()
-            is_assigned = 1 if mom and mom.lower() not in excluded_names else 0
-            above_thresh = 1 if m["score"] > target_threshold else 0
-            is_still_photo = 1 if m["kind"] == 0 else 0
-            is_heic = 1 if m["ext"] in ("heic", "heif") else 0
-            pixels = (m["width"] or 0) * (m["height"] or 0)
-            pixel_bucket = int(pixels // 100000)
-            ext_prio = ext_prio_map.get(m["ext"], 99)
-            clean_name = 0 if mod.has_copy_suffix(m["filename"]) else 1
-            fav = 1 if (m.get("apple_favorite") or m.get("google_favorite")) else 0
-            return (
-                is_assigned,
-                is_heic,
-                is_still_photo,
-                above_thresh,
-                pixel_bucket,
-                -ext_prio,
-                m["size"],
-                round(m["score"], 4),
-                clean_name,
-                fav,
-                m["asset_id"],
-            )
 
         for _root, members in components.items():
             if len(members) < 2 or not any(m["asset_id"] in target_set for m in members):
                 continue
-            keeper = max(members, key=_keeper_rank)
+            keeper = mod.select_keeper_for_group(members, target_threshold)
             keeper_id = keeper["asset_id"]
             for m in members:
                 mid = m["asset_id"]
@@ -333,6 +348,7 @@ def _detect_duplicates_for_asset_list(
                     "duplicate_keeper_moment": keeper["moment"],
                     "duplicate_match_tier": em["match_tier"],
                     "duplicate_similarity_pct": em["similarity_pct"],
+                    "duplicate_enrichment_flags": mod.extract_enrichment_flags(m),
                 }
         return dup_map
     except Exception:

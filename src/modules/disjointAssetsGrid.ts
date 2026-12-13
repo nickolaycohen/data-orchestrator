@@ -360,11 +360,15 @@ export function renderResolveDisjointAssets(): void {
         a.media_type === 'video'
           ? `<span class="badge badge-xs badge-purple font-mono">VIDEO${a.duration ? ` ${formatDuration(a.duration)}` : ''}</span>`
           : '<span class="badge badge-xs badge-blue font-mono">PHOTO</span>';
+      const enrichList = a.duplicate_enrichment_flags || [];
+      const enrichTip = enrichList.length > 0
+        ? ` · ★ Enriched (${enrichList.join(', ')}) — will auto-roll up to keeper on dedup`
+        : '';
       const dupTip = a.is_duplicate_copy
-        ? `Duplicate of ${a.duplicate_keeper_filename || 'another asset'}${a.duplicate_keeper_moment ? ` in "${a.duplicate_keeper_moment}"` : ''} (${a.duplicate_match_tier || 'Match'}${a.duplicate_similarity_pct ? ` · ${a.duplicate_similarity_pct}%` : ''}) — unchecked by default`
+        ? `Duplicate of ${a.duplicate_keeper_filename || 'another asset'}${a.duplicate_keeper_moment ? ` in "${a.duplicate_keeper_moment}"` : ''} (${a.duplicate_match_tier || 'Match'}${a.duplicate_similarity_pct ? ` · ${a.duplicate_similarity_pct}%` : ''})${enrichTip} — unchecked by default`
         : '';
       const dupBadge = a.is_duplicate_copy
-        ? `<span class="badge badge-xs badge-amber font-mono" title="${escapeHtml(dupTip)}">♻️ Dup Copy</span>`
+        ? `<span class="badge badge-xs badge-amber font-mono" title="${escapeHtml(dupTip)}">♻️ Dup Copy${enrichList.length > 0 ? ' ★' : ''}</span>`
         : '';
       const sizeStr = a.file_size_bytes ? ` · ${formatBytes(a.file_size_bytes)}` : '';
       const dateStr = a.date_created_utc ? a.date_created_utc.slice(0, 10) : a.month || '';

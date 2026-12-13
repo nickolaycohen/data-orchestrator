@@ -1,6 +1,7 @@
 """Mode [M] Grouping Rules, Multi-Day GPS Clustering & CLI Step 2 Simulation Helpers."""
 
 import re
+import sqlite3
 from datetime import datetime
 from typing import Optional
 
@@ -346,6 +347,15 @@ def _detect_misdated_duplicate_assets(
         if _LEGACY_MOV_DSCN_RE.match(fn):
             legacy_fn_candidates.add(fn.lower())
 
+    enriched_protected_aids: set[str] = set()
+    try:
+        ast_cols = {r[1] for r in cur.execute("PRAGMA table_info(assets)").fetchall()}
+    except sqlite3.Error:
+        ast_cols = set()
+    org_feat_cond = "OR COALESCE(ast.organizer_featured, 0) = 1" if "organizer_featured" in ast_cols else ""
+    apple_feat_cond = "OR COALESCE(ast.mobile_apple_photos_featured_photos, 0) = 1" if "mobile_apple_photos_featured_photos" in ast_cols else ""
+    monthly_cond = "OR COALESCE(ast.apple_photos_monthly_selection, 0) = 1" if "apple_photos_monthly_selection" in ast_cols else ""
+
     for i in range(0, len(aids), 450):
         chunk = aids[i:i + 450]
         ph = ",".join("?" for _ in chunk)
@@ -361,6 +371,29 @@ def _detect_misdated_duplicate_assets(
         for z_uuid, ex_ts in cur.fetchall():
             if ex_ts:
                 exif_ts_by_aid[z_uuid] = str(ex_ts)
+        try:
+            cur.execute(
+                f"""
+                SELECT ast.asset_id
+                FROM assets ast
+                LEFT JOIN ZASSET za ON za.ZUUID = ast.asset_id
+                WHERE ast.asset_id IN ({ph})
+                  AND (
+                      COALESCE(ast.apple_favorite, 0) = 1
+                      OR COALESCE(za.ZFAVORITE, 0) = 1
+                      OR COALESCE(ast.google_favorite, 0) = 1
+                      {apple_feat_cond}
+                      {monthly_cond}
+                      {org_feat_cond}
+                  )
+                """,
+                chunk,
+            )
+            for (prot_aid,) in cur.fetchall():
+                if prot_aid:
+                    enriched_protected_aids.add(prot_aid)
+        except sqlite3.Error:
+            pass
 
     pre2015_legacy_fns: set[str] = set()
     if legacy_fn_candidates:
@@ -387,7 +420,7 @@ def _detect_misdated_duplicate_assets(
 
     for row_tuple in unassigned_rows:
         aid, fn, imp_id, cam_model = row_tuple[0], (row_tuple[1] or ""), row_tuple[5], (row_tuple[15] or "")
-        if aid in asset_splits:
+        if aid in asset_splits or aid in enriched_protected_aids:
             continue
         captured_date = row_pre_meta[aid][1]
         cap_year = int(captured_date[:4]) if captured_date[:4].isdigit() else 0
@@ -428,7 +461,7 @@ def _detect_misdated_duplicate_assets(
             n_dup / len(members) >= 0.35 or n_direct / len(members) >= 0.5
         ):
             for a_id, _fn in members:
-                if a_id not in direct_reasons:
+                if a_id not in direct_reasons and a_id not in enriched_protected_aids:
                     propagated_batch_info[a_id] = f"Corrupt/duplicate bulk import #{imp_str} ({n_direct}/{len(members)} misdated)"
 
     for row_tuple in unassigned_rows:

@@ -285,11 +285,15 @@ export async function openCandidateMomentPreview(momentName: string): Promise<vo
     gridEl.innerHTML = assets
       .map(a => {
         const checked = previewedCandidateSelectedIds.has(a.asset_id);
+        const enrichList = a.duplicate_enrichment_flags || [];
+        const enrichTip = enrichList.length > 0
+          ? ` · ★ Enriched (${enrichList.join(', ')}) — rolls up to keeper on dedup`
+          : '';
         const dupTip = a.is_duplicate_copy
-          ? ` · ♻️ Dup of ${a.duplicate_keeper_filename || 'keeper'}${a.duplicate_keeper_moment ? ` (${a.duplicate_keeper_moment})` : ''}`
+          ? ` · ♻️ Dup of ${a.duplicate_keeper_filename || 'keeper'}${a.duplicate_keeper_moment ? ` (${a.duplicate_keeper_moment})` : ''}${enrichTip}`
           : '';
         const dupTag = a.is_duplicate_copy
-          ? `<span class="badge badge-xs badge-amber font-mono" style="font-size: 0.56rem; margin-left: 0.25rem;" title="${escapeHtml(dupTip)}">♻️ Dup</span>`
+          ? `<span class="badge badge-xs badge-amber font-mono" style="font-size: 0.56rem; margin-left: 0.25rem;" title="${escapeHtml(dupTip)}">♻️ Dup${enrichList.length > 0 ? ' ★' : ''}</span>`
           : '';
         return `
           <div class="tag-db-asset-card${a.is_duplicate_copy ? ' is-dup-copy' : ''}" title="${escapeHtml(a.original_filename)} · Score ${a.score_normalized.toFixed(4)}${escapeHtml(dupTip)}">

@@ -670,6 +670,7 @@ def _load_moment_detail_core(
             a_obj["duplicate_keeper_moment"] = d_info["duplicate_keeper_moment"]
             a_obj["duplicate_match_tier"] = d_info["duplicate_match_tier"]
             a_obj["duplicate_similarity_pct"] = d_info["duplicate_similarity_pct"]
+            a_obj["duplicate_enrichment_flags"] = d_info.get("duplicate_enrichment_flags", [])
 
     per_asset_tags = _media_mod._load_per_asset_tags_map(cur, [a["asset_id"] for a in assets_out])
     for a_obj in assets_out:
