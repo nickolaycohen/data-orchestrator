@@ -896,9 +896,10 @@ def publish_moment_assets(req: m.PublishMomentRequest):
                 }
             cur_rows_chk, pub_aids_chk = m._get_curated_asset_rows_for_moment(cur, m_name)
             cur_tot_chk = len(cur_rows_chk)
+            is_asset_featured_cat_chk = m._is_asset_featured_category(cur, m_name)
             ev_pool_chk = m._compute_moment_event_pool_count(cur, m_name, fallback_min=cur_tot_chk)
             exp_chk, exp_ln_chk = m._compute_expected_curated_stats(ev_pool_chk)
-            if cur_tot_chk != exp_chk and not (cur_tot_chk > 0 and len(pub_aids_chk) >= cur_tot_chk):
+            if not is_asset_featured_cat_chk and cur_tot_chk != exp_chk and not (cur_tot_chk > 0 and len(pub_aids_chk) >= cur_tot_chk):
                 return {
                     "ok": False,
                     "error": (

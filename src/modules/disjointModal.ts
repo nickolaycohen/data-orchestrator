@@ -4,22 +4,39 @@ import type {
   DisjointDetailAsset,
   DisjointDetailResponse,
   DisjointNameSuggestion,
-  MomentAssetsPreviewResponse,
   MomentTagItem,
   MomentTagSessionSummary,
   SaveMomentTagsResponse,
-  SearchMomentItem,
-  SearchMomentsResponse,
   TagCatalogItem,
   TagLookupResponse,
 } from '../types/api.ts';
-import { candidateAssetMeta, escapeHtml, formatBytes, formatDuration } from '../utils/formatters.ts';
-import { openCleanupPreviewModal } from './cleanup.ts';
+import { candidateAssetMeta, escapeHtml } from '../utils/formatters.ts';
 import {
   isSubmittingDisjointAction,
   openResolveActionConfirmDialog,
   setupDisjointActions,
 } from './disjointActions.ts';
+import {
+  computeHighratedUnselectedPreview,
+  getCombinedPoolTotalCount,
+  refreshExpectedCuratedUI,
+  renderPropagateTagsPreview,
+  renderResolveDisjointAssets,
+  selectAllQualifiedKeepersInDialog,
+  selectTopExpectedKeepersInDialog,
+  setupDisjointAssetsGrid,
+  updateResolveDisjointSelectionSummary,
+} from './disjointAssetsGrid.ts';
+import {
+  type CandidateMomentChipItem,
+  addPreviewedCandidateToCombined,
+  openCandidateMomentPreview,
+  renderCandidateMomentChips,
+  renderResolveDisjointCombineTray,
+  searchMomentsForConsolidationUI,
+  setupDisjointConsolidation,
+  updateSingleAssetWarningVisibility,
+} from './disjointConsolidation.ts';
 import {
   type CombinedExtraMomentEntry,
   resetAndFetchDisjointTimeframeDevices,
@@ -117,6 +134,45 @@ export function setupDisjointModal(initDeps: DisjointModalDeps): void {
     syncResolveDisjointWorkflowStepUI();
     renderResolveDisjointAssets();
     updateResolveDisjointSelectionSummary();
+  });
+  setupDisjointAssetsGrid({
+    getSourceMomentName: () => resolveDisjointMomentName,
+    getSourceAssets: () => resolveDisjointAssets,
+    getSelectedIds: () => resolveDisjointSelectedIds,
+    getCombinedExtraMoments: () => combinedExtraMoments,
+    getSourceTagState: () => sourceTagState,
+    getIsCurateM200: () => resolveDisjointIsCurateM200,
+    getIsCompleted: () => resolveDisjointCompleted,
+    getFilterCuratedOnly: () => disjointFilterCuratedOnly,
+    getFilterHideDuplicates: () => disjointFilterHideDuplicates,
+    computeExpectedCuratedStats: (poolTotal: number) => deps.computeExpectedCuratedStats(poolTotal),
+    renderResolveDisjointCombineTray,
+    updateResolveDisjointTargetPreview,
+  });
+  setupDisjointConsolidation({
+    getSourceMomentName: () => resolveDisjointMomentName,
+    getSelectedIds: () => resolveDisjointSelectedIds,
+    getSourceTagState: () => sourceTagState,
+    getCandidateTagState: () => candidateTagState,
+    getCombinedExtraMoments: () => combinedExtraMoments,
+    getCandidateTagsCache: () => candidateTagsCache,
+    getPreviewedCandidateMomentName: () => previewedCandidateMomentName,
+    setPreviewedCandidateMomentName: (name: string) => {
+      previewedCandidateMomentName = name;
+    },
+    getPreviewedCandidateAssets: () => previewedCandidateAssets,
+    setPreviewedCandidateAssets: (assets: DisjointDetailAsset[]) => {
+      previewedCandidateAssets = assets;
+    },
+    getPreviewedCandidateSelectedIds: () => previewedCandidateSelectedIds,
+    getNearbyMomentCandidatesList: () => nearbyMomentCandidatesList,
+    getDisplayedCandidateMomentsList: () => displayedCandidateMomentsList,
+    setDisplayedCandidateMomentsList: (list: CandidateMomentChipItem[]) => {
+      displayedCandidateMomentsList = list;
+    },
+    getExistingTargetAlbumInfo,
+    refreshResolveDisjointStep3SubeventsUI,
+    updateResolveDisjointTargetPreview,
   });
   setupDisjointTimeframeDevices({
     getSourceMomentName: () => resolveDisjointMomentName,
@@ -286,7 +342,7 @@ let previewedCandidateMomentName = '';
 let previewedCandidateAssets: DisjointDetailAsset[] = [];
 const previewedCandidateSelectedIds = new Set<string>();
 let nearbyMomentCandidatesList: Array<{ moment_name: string; qualified_count: number; rel_label: string; is_suggested: boolean }> = [];
-let displayedCandidateMomentsList: Array<{ moment_name: string; qualified_count: number; total_count?: number; rel_label: string; is_suggested?: boolean }> = [];
+let displayedCandidateMomentsList: CandidateMomentChipItem[] = [];
 let momentSearchTimer: number | null = null;
 let lastAutoSyncedTargetName = '';
 let targetNameManuallyEdited = false;
@@ -421,718 +477,6 @@ function setResolveDisjointCompletedState(completed: boolean): void {
       btnSubmit.className = 'btn btn-purple';
       updateResolveDisjointTargetPreview();
     }
-  }
-}
-
-function getCombinedPoolTotalCount(onlyUnique = true): number {
-  const baseAssets = onlyUnique
-    ? resolveDisjointAssets.filter(a => !a.is_duplicate_copy)
-    : resolveDisjointAssets;
-  let pool = baseAssets.length > 0 ? baseAssets.length : resolveDisjointAssets.length;
-  combinedExtraMoments.forEach(entry => {
-    if (onlyUnique && entry.allAssets?.length) {
-      const nonDupExtra = entry.allAssets.filter(a => !a.is_duplicate_copy).length;
-      pool += nonDupExtra > 0 ? nonDupExtra : (entry.totalAssets || entry.assetIds.size);
-    } else {
-      pool += Math.max(entry.totalAssets || 0, entry.assetIds.size);
-    }
-  });
-  return pool;
-}
-
-function selectTopExpectedKeepersInDialog(): void {
-  if (!resolveDisjointAssets.length) return;
-  const poolTotal = getCombinedPoolTotalCount(disjointFilterHideDuplicates);
-  const { expected } = deps.computeExpectedCuratedStats(poolTotal);
-  let extraSelected = 0;
-  combinedExtraMoments.forEach(entry => {
-    extraSelected += entry.assetIds.size;
-  });
-  const primaryQuota = Math.max(1, expected - extraSelected);
-  const nonDups = resolveDisjointAssets.filter(a => !a.is_duplicate_copy);
-  const ranked = [...(nonDups.length ? nonDups : resolveDisjointAssets)].sort(
-    (a, b) => b.score_normalized - a.score_normalized
-  );
-  resolveDisjointSelectedIds.clear();
-  ranked.slice(0, primaryQuota).forEach(a => resolveDisjointSelectedIds.add(a.asset_id));
-  renderResolveDisjointAssets();
-  updateResolveDisjointSelectionSummary();
-}
-
-function selectAllQualifiedKeepersInDialog(): void {
-  if (!resolveDisjointAssets.length) return;
-  resolveDisjointSelectedIds.clear();
-  resolveDisjointAssets.forEach(a => {
-    if (a.qualified && !a.is_duplicate_copy) {
-      resolveDisjointSelectedIds.add(a.asset_id);
-    }
-  });
-  if (resolveDisjointSelectedIds.size === 0) {
-    const nonDups = resolveDisjointAssets.filter(a => !a.is_duplicate_copy);
-    (nonDups.length ? nonDups : resolveDisjointAssets).forEach(a => resolveDisjointSelectedIds.add(a.asset_id));
-  }
-  renderResolveDisjointAssets();
-  updateResolveDisjointSelectionSummary();
-}
-
-function computeHighratedUnselectedPreview(): {
-  maxKeeperScore: number;
-  highratedIds: Set<string>;
-  highratedAssets: Array<{ asset_id: string; score_normalized: number; original_filename?: string }>;
-  otherUnselectedCount: number;
-  allUnselectedIds: string[];
-} {
-  const selectedScores: number[] = [];
-  const unselectedItems: Array<{ asset_id: string; score_normalized: number; original_filename?: string }> = [];
-  const seenUnsel = new Set<string>();
-
-  resolveDisjointAssets.forEach(a => {
-    if (resolveDisjointSelectedIds.has(a.asset_id)) {
-      selectedScores.push(a.score_normalized ?? 0);
-    } else if (!seenUnsel.has(a.asset_id)) {
-      seenUnsel.add(a.asset_id);
-      unselectedItems.push({
-        asset_id: a.asset_id,
-        score_normalized: a.score_normalized ?? 0,
-        original_filename: a.original_filename
-      });
-    }
-  });
-
-  combinedExtraMoments.forEach(entry => {
-    (entry.allAssets || []).forEach(a => {
-      if (entry.assetIds.has(a.asset_id)) {
-        selectedScores.push(a.score_normalized ?? 0);
-      } else if (!entry.isTimeframeDeviceSelection && !seenUnsel.has(a.asset_id)) {
-        seenUnsel.add(a.asset_id);
-        unselectedItems.push({
-          asset_id: a.asset_id,
-          score_normalized: a.score_normalized ?? 0,
-          original_filename: a.original_filename
-        });
-      }
-    });
-  });
-
-  const poolTotal = getCombinedPoolTotalCount();
-  if (!selectedScores.length || !unselectedItems.length || poolTotal < 2) {
-    return {
-      maxKeeperScore: selectedScores.length ? Math.max(...selectedScores) : 0,
-      highratedIds: new Set<string>(),
-      highratedAssets: [],
-      otherUnselectedCount: unselectedItems.length,
-      allUnselectedIds: unselectedItems.map(x => x.asset_id)
-    };
-  }
-
-  const maxKeeperScore = Math.max(...selectedScores);
-  const highratedAssets = unselectedItems
-    .filter(a => a.score_normalized > maxKeeperScore)
-    .sort((a, b) => b.score_normalized - a.score_normalized);
-  const highratedIds = new Set(highratedAssets.map(a => a.asset_id));
-  return {
-    maxKeeperScore,
-    highratedIds,
-    highratedAssets,
-    otherUnselectedCount: Math.max(0, unselectedItems.length - highratedAssets.length),
-    allUnselectedIds: unselectedItems.map(x => x.asset_id)
-  };
-}
-
-function refreshExpectedCuratedUI(): void {
-  const pill = document.getElementById('resolve-disjoint-selected-pill');
-  const selectedCount = resolveDisjointAssets.filter(a => resolveDisjointSelectedIds.has(a.asset_id)).length;
-  const unselectedCount = Math.max(0, resolveDisjointAssets.length - selectedCount);
-  let extraSel = 0;
-  combinedExtraMoments.forEach(entry => {
-    extraSel += entry.assetIds.size;
-  });
-  const totalSel = selectedCount + extraSel;
-  const poolTotal = getCombinedPoolTotalCount(disjointFilterHideDuplicates);
-  const rawTotal = getCombinedPoolTotalCount(false);
-  const totalDups = Math.max(0, rawTotal - poolTotal);
-  const { expected, lnRaw } = deps.computeExpectedCuratedStats(poolTotal);
-  const targetNamePreview =
-    ((document.getElementById('resolve-disjoint-target-input') as HTMLInputElement | null)?.value || '').trim() ||
-    resolveDisjointMomentName ||
-    'Moment';
-  const hrTargetLabel = `Highrated assets/${targetNamePreview}`;
-  const hrPreview = computeHighratedUnselectedPreview();
-
-  if (pill) {
-    pill.textContent = resolveDisjointIsCurateM200
-      ? `${selectedCount} / 🎯 ${expected} recommended (${poolTotal} unique${totalDups > 0 ? ` · ${totalDups} dups` : ''})`
-      : `${selectedCount} / ${resolveDisjointAssets.length} event asset(s) included`;
-  }
-
-  const expTextEl = document.getElementById('resolve-disjoint-expected-curated-text');
-  if (expTextEl) {
-    const diff = totalSel - expected;
-    const matchCls =
-      totalSel === 0
-        ? 'badge-red'
-        : diff === 0
-          ? 'badge-green'
-          : resolveDisjointIsCurateM200
-            ? 'badge-red'
-            : 'badge-amber';
-    const mismatchNote =
-      resolveDisjointIsCurateM200 && diff !== 0 && poolTotal > 0
-        ? `<div class="text-amber" style="width: 100%; font-size: 0.71rem;">⚠️ Must select exactly <strong>${expected}</strong> keeper${expected === 1 ? '' : 's'} (<code>round(ln(${poolTotal})) = ${expected}</code>) to mark Curated &amp; unlock Publish — ${diff > 0 ? `uncheck ${diff} item(s) or click "Select Top ${expected}"` : `check ${Math.abs(diff)} more item(s)`
-        }.</div>`
-        : '';
-    const hrNote =
-      resolveDisjointIsCurateM200 && hrPreview.highratedAssets.length > 0
-        ? `<span class="badge badge-xs badge-purple font-mono" title="Unselected event assets scoring higher than highest curated keeper (${hrPreview.maxKeeperScore.toFixed(4)}) will be copied to ${escapeHtml(hrTargetLabel)} in Media Organizer">⚡ ${hrPreview.highratedAssets.length} (&gt; ${hrPreview.maxKeeperScore.toFixed(3)}) ➜ ${escapeHtml(hrTargetLabel)}</span>`
-        : '';
-    const dupPill =
-      totalDups > 0
-        ? `<span class="badge badge-xs badge-amber font-mono" title="${totalDups} duplicate copy asset(s) auto-excluded from recommendation scale">♻️ ${totalDups} dups excluded</span>`
-        : '';
-    expTextEl.innerHTML =
-      poolTotal > 0
-        ? `<div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; width: 100%;">
-             <span>📐 <strong>Logarithmic Curation Rule:</strong> <code>round(ln(${poolTotal})) = round(${lnRaw.toFixed(2)}) = ${expected}</code> Recommended Keeper${expected === 1 ? '' : 's'}</span>
-             <span class="badge badge-xs ${matchCls} font-mono">${diff === 0
-          ? `✅ ${totalSel} / 🎯 ${expected} Selected (Matches ln(${poolTotal}) ✓)`
-          : diff > 0
-            ? `⚠️ ${totalSel} / 🎯 ${expected} Selected (+${diff} over ln target)`
-            : `⚠️ ${totalSel} / 🎯 ${expected} Selected (${diff} vs ln target)`
-        }</span>
-             ${hrNote}
-             ${dupPill}
-           </div>
-           <div class="text-muted" style="font-size: 0.67rem; width: 100%;">
-             📊 <strong>ln(N) Reference Scale:</strong> 1–4 assets ➜ <strong>1</strong> · 5–12 ➜ <strong>2</strong> · 13–33 ➜ <strong>3</strong> · 34–90 ➜ <strong>4</strong> · 91–244 ➜ <strong>5</strong> · 245+ ➜ <strong>6+</strong>
-           </div>
-           ${mismatchNote}`
-        : '<span>🎯 <strong>Expected Curated Target (ln N):</strong> —</span>';
-  }
-
-  const selExpBtn = document.getElementById('btn-disjoint-select-expected');
-  if (selExpBtn) {
-    selExpBtn.textContent = expected > 0 ? `🎯 Select Top ${expected} (ln ${poolTotal})` : '🎯 Select Top ln(N)';
-  }
-
-  const manCurTargetPill = document.getElementById('resolve-disjoint-manual-curate-target-pill');
-  if (manCurTargetPill) {
-    manCurTargetPill.textContent =
-      poolTotal > 0
-        ? `🎯 Exp: ${expected} (ln ${poolTotal}) · Selected: ${totalSel}`
-        : `Selected: ${totalSel}`;
-  }
-
-  const curateCountsEl = document.getElementById('curate-m200-counts-summary');
-  if (curateCountsEl) {
-    const destLabel = resolveDisjointIsCurateM200 ? 'Curated' : 'Moments (M100)';
-    if (resolveDisjointIsCurateM200 && hrPreview.highratedAssets.length > 0) {
-      curateCountsEl.textContent = `${totalSel} keeper(s) (🎯 exp ${expected}) ➜ ${destLabel} · ⚡ ${hrPreview.highratedAssets.length} (> ${hrPreview.maxKeeperScore.toFixed(3)}) ➜ ${hrTargetLabel} · ${hrPreview.otherUnselectedCount} other unselected`;
-    } else {
-      curateCountsEl.textContent = `${totalSel} keeper(s) (🎯 exp ${expected}) ➜ ${destLabel} · ${unselectedCount} unselected`;
-    }
-  }
-}
-
-function updateResolveDisjointSelectionSummary(): void {
-  refreshExpectedCuratedUI();
-  renderResolveDisjointCombineTray();
-  if (!resolveDisjointCompleted) {
-    updateResolveDisjointTargetPreview();
-  }
-}
-
-function renderResolveDisjointAssets(): void {
-  const listEl = document.getElementById('resolve-disjoint-asset-list');
-  if (!listEl) return;
-
-  if (!resolveDisjointAssets.length) {
-    listEl.innerHTML = '<div class="text-center text-muted" style="padding: 1rem;">No active assets found in DB for this Moment.</div>';
-    updateResolveDisjointSelectionSummary();
-    return;
-  }
-
-  const allAssetIds = resolveDisjointAssets.map(a => a.asset_id);
-  const keeperRankMap = new Map<string, number>();
-  let kCounter = 0;
-  resolveDisjointAssets.forEach(a => {
-    if (resolveDisjointSelectedIds.has(a.asset_id)) {
-      kCounter += 1;
-      keeperRankMap.set(a.asset_id, kCounter);
-    }
-  });
-  const totalSelected = keeperRankMap.size;
-
-  const disjFilterBtn = document.getElementById('btn-disjoint-hide-unselected');
-  if (disjFilterBtn) {
-    disjFilterBtn.classList.toggle('btn-purple', disjointFilterCuratedOnly);
-    disjFilterBtn.classList.toggle('btn-outline', !disjointFilterCuratedOnly);
-    disjFilterBtn.textContent = disjointFilterCuratedOnly
-      ? `★ Curated Only (${totalSelected})`
-      : '👁️ Curated Only';
-  }
-
-  const dupCount = resolveDisjointAssets.filter(a => a.is_duplicate_copy).length;
-  const disjDupBtn = document.getElementById('btn-disjoint-toggle-duplicates') as HTMLButtonElement | null;
-  if (disjDupBtn) {
-    if (dupCount > 0) {
-      disjDupBtn.style.display = 'inline-flex';
-      disjDupBtn.classList.toggle('btn-amber', disjointFilterHideDuplicates);
-      disjDupBtn.classList.toggle('btn-outline', !disjointFilterHideDuplicates);
-      disjDupBtn.textContent = disjointFilterHideDuplicates
-        ? `♻️ Auto-Dedup: ${dupCount} Hidden`
-        : `♻️ Show All (${dupCount} Dups)`;
-      disjDupBtn.title = disjointFilterHideDuplicates
-        ? `${dupCount} duplicate copy assets hidden by auto-deduplication. Click to show all assets.`
-        : 'Click to hide duplicate copy assets from manual curation list.';
-    } else {
-      disjDupBtn.style.display = 'none';
-    }
-  }
-
-  const poolForCards = getCombinedPoolTotalCount(disjointFilterHideDuplicates);
-  const { expected: expForCards, lnRaw: lnForCards } = deps.computeExpectedCuratedStats(poolForCards);
-  const nonDupCards = resolveDisjointAssets.filter(a => !a.is_duplicate_copy);
-  const rankedRecCards = [...(nonDupCards.length ? nonDupCards : resolveDisjointAssets)].sort(
-    (a, b) => b.score_normalized - a.score_normalized
-  );
-  const recommendedCardRank = new Map<string, number>();
-  rankedRecCards.slice(0, expForCards).forEach((a, idx) => recommendedCardRank.set(a.asset_id, idx + 1));
-
-  const hrCardTargetName =
-    ((document.getElementById('resolve-disjoint-target-input') as HTMLInputElement | null)?.value || '').trim() ||
-    resolveDisjointMomentName ||
-    'Moment';
-  const hrPreviewForCards = resolveDisjointIsCurateM200 ? computeHighratedUnselectedPreview() : null;
-
-  listEl.innerHTML = resolveDisjointAssets
-    .map((a, idx) => {
-      const checked = resolveDisjointSelectedIds.has(a.asset_id);
-      if (disjointFilterHideDuplicates && a.is_duplicate_copy && !checked) {
-        return '';
-      }
-      if (disjointFilterCuratedOnly && !checked) {
-        return '';
-      }
-      const kRank = keeperRankMap.get(a.asset_id) || 0;
-      const recRank = recommendedCardRank.get(a.asset_id) || 0;
-      const recBadge =
-        resolveDisjointIsCurateM200 && recRank > 0
-          ? `<span class="badge badge-xs badge-purple font-mono" title="Top ${expForCards} recommended keeper by AI score: round(ln(${poolForCards})) = round(${lnForCards.toFixed(2)}) = ${expForCards}">🎯 Rec #${recRank}/${expForCards} (ln ${poolForCards})</span>`
-          : '';
-      const isHighratedUnselected = !checked && Boolean(hrPreviewForCards?.highratedIds.has(a.asset_id));
-      const overTarget = resolveDisjointIsCurateM200 && totalSelected > expForCards;
-      const keeperBadge = checked
-        ? resolveDisjointIsCurateM200
-          ? `<span class="badge badge-xs ${overTarget ? 'badge-amber' : 'badge-green'} font-mono" style="font-weight: 700;">${overTarget ? '⚠️' : '★'} Keeper ${kRank} / 🎯 ${expForCards}</span>`
-          : `<span class="badge badge-xs badge-green font-mono" style="font-weight: 700;">★ Selected ${kRank}/${totalSelected}</span>`
-        : isHighratedUnselected
-          ? `<span class="badge badge-xs badge-purple font-mono" title="Score ${a.score_normalized.toFixed(4)} &gt; highest curated keeper (${(hrPreviewForCards?.maxKeeperScore ?? 0).toFixed(4)}) — will be copied to Highrated assets / ${escapeHtml(hrCardTargetName)} in Media Organizer">⚡ ➜ Highrated assets/${escapeHtml(hrCardTargetName)}</span>`
-          : '<span class="badge badge-xs badge-amber font-mono">⏭️ Unselected</span>';
-      const qualBadge = a.qualified
-        ? '<span class="badge badge-xs badge-green font-mono">★ QUALIFIED</span>'
-        : '<span class="badge badge-xs badge-outline font-mono">Below Threshold</span>';
-      const typeBadge =
-        a.media_type === 'video'
-          ? `<span class="badge badge-xs badge-purple font-mono">VIDEO${a.duration ? ` ${formatDuration(a.duration)}` : ''}</span>`
-          : '<span class="badge badge-xs badge-blue font-mono">PHOTO</span>';
-      const dupTip = a.is_duplicate_copy
-        ? `Duplicate of ${a.duplicate_keeper_filename || 'another asset'}${a.duplicate_keeper_moment ? ` in "${a.duplicate_keeper_moment}"` : ''} (${a.duplicate_match_tier || 'Match'}${a.duplicate_similarity_pct ? ` · ${a.duplicate_similarity_pct}%` : ''}) — unchecked by default`
-        : '';
-      const dupBadge = a.is_duplicate_copy
-        ? `<span class="badge badge-xs badge-amber font-mono" title="${escapeHtml(dupTip)}">♻️ Dup Copy</span>`
-        : '';
-      const sizeStr = a.file_size_bytes ? ` · ${formatBytes(a.file_size_bytes)}` : '';
-      const dateStr = a.date_created_utc ? a.date_created_utc.slice(0, 10) : a.month || '';
-      const assetTagsHtml =
-        a.asset_tags && a.asset_tags.length > 0
-          ? `<div style="display: flex; align-items: center; gap: 0.25rem; margin-top: 0.18rem; flex-wrap: wrap;">${a.asset_tags
-            .map(
-              t =>
-                `<span class="badge badge-xs ${t.category === 'family_member'
-                  ? 'badge-green'
-                  : t.category === 'people'
-                    ? 'badge-purple'
-                    : t.category === 'activity'
-                      ? 'badge-blue'
-                      : t.category === 'location'
-                        ? 'badge-amber'
-                        : 'badge-outline'
-                } font-mono" style="font-size: 0.62rem;">🏷️ ${escapeHtml(t.tag_value)}</span>`
-            )
-            .join('')}</div>`
-          : '';
-      const rowStateCls = checked ? ' is-selected' : ' is-unselected-grey';
-      return `
-        <div class="publish-asset-row${rowStateCls}${a.is_duplicate_copy ? ' is-dup-copy' : ''}" ${dupTip ? `title="${escapeHtml(dupTip)}"` : ''}>
-          <div class="publish-asset-left">
-            <input type="checkbox" class="resolve-disjoint-asset-cb" data-asset-id="${escapeHtml(a.asset_id)}" ${checked ? 'checked' : ''} style="cursor: pointer;" />
-            <button type="button" class="disjoint-row-thumb-btn btn-preview-disjoint-modal-asset" data-asset-id="${escapeHtml(a.asset_id)}" title="Open Curation Lightbox (Space toggles selection)" style="width: 40px; height: 40px;">
-              <img src="/api/media/cleanup/thumbnail/${encodeURIComponent(a.asset_id)}" alt="${escapeHtml(a.original_filename)}" loading="lazy" />
-            </button>
-            <div style="min-width: 0; flex: 1;">
-              <div class="font-mono" style="font-size: 0.75rem; font-weight: 600; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-                #${idx + 1} · ${escapeHtml(a.original_filename || a.asset_id)}
-              </div>
-              <div style="display: flex; align-items: center; gap: 0.35rem; margin-top: 0.15rem; flex-wrap: wrap;">
-                ${keeperBadge}
-                ${recBadge}
-                ${qualBadge}
-                ${typeBadge}
-                ${dupBadge}
-                <span class="font-mono text-amber" style="font-size: 0.69rem;">Score ${a.score_normalized.toFixed(4)}</span>
-                <span class="font-mono text-muted" style="font-size: 0.68rem;">${escapeHtml(dateStr)}${escapeHtml(sizeStr)}</span>
-              </div>
-              ${assetTagsHtml}
-            </div>
-          </div>
-        </div>
-      `;
-    })
-    .join('');
-
-  listEl.querySelectorAll<HTMLInputElement>('.resolve-disjoint-asset-cb').forEach(cb => {
-    cb.addEventListener('change', () => {
-      const aid = cb.dataset.assetId || '';
-      if (!aid) return;
-      if (cb.checked) resolveDisjointSelectedIds.add(aid);
-      else resolveDisjointSelectedIds.delete(aid);
-      renderResolveDisjointAssets();
-      updateResolveDisjointSelectionSummary();
-    });
-  });
-
-  listEl.querySelectorAll<HTMLButtonElement>('.btn-preview-disjoint-modal-asset').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const aid = btn.dataset.assetId || '';
-      if (aid) {
-        const poolNow = getCombinedPoolTotalCount(disjointFilterHideDuplicates);
-        const { expected: expNow } = deps.computeExpectedCuratedStats(poolNow);
-        openCleanupPreviewModal(aid, {
-          assetIds: allAssetIds,
-          groupLabel: resolveDisjointMomentName,
-          hideMarkRemoved: true,
-          selectedIds: resolveDisjointSelectedIds,
-          targetSelectionCount: resolveDisjointIsCurateM200 ? expNow : undefined,
-          logPoolTotal: resolveDisjointIsCurateM200 ? poolNow : undefined,
-          defaultSort: 'score',
-          defaultFilter: disjointFilterHideDuplicates ? 'unique' : 'all',
-          onSelectionChange: () => {
-            renderResolveDisjointAssets();
-            updateResolveDisjointSelectionSummary();
-          }
-        });
-      }
-    });
-  });
-
-  updateResolveDisjointSelectionSummary();
-}
-
-function renderPropagateTagsPreview(): void {
-  const boxEl = document.getElementById('resolve-disjoint-propagate-tags-list');
-  if (!boxEl) return;
-  const savePerSource = (document.getElementById('resolve-disjoint-save-per-source-tags') as HTMLInputElement | null)?.checked ?? true;
-  const shareDisjoint = (document.getElementById('resolve-disjoint-share-disjoint-tags') as HTMLInputElement | null)?.checked ?? false;
-
-  if (!savePerSource && !shareDisjoint) {
-    boxEl.innerHTML = '<span class="text-muted font-mono" style="font-size: 0.65rem;">No merge-time DB tags will be written (you can still save per-Moment tags independently above).</span>';
-    return;
-  }
-
-  const lines: string[] = [];
-  if (sourceTagState.tags.length) {
-    const pills = sourceTagState.tags.map(t => `${escapeHtml(t.category)}: ${escapeHtml(t.tag_value)}`).join(' · ');
-    lines.push(`<span class="disjoint-mini-chip" style="border-color: rgba(245, 158, 11, 0.5); color: #fef3c7;">${escapeHtml(resolveDisjointMomentName)} → ${pills}</span>`);
-  }
-  combinedExtraMoments.forEach((entry, mName) => {
-    const mTags = shareDisjoint
-      ? [...entry.tags, ...sourceTagState.tags.filter(st => !entry.tags.some(et => et.tag_value.toLowerCase() === st.tag_value.toLowerCase()))]
-      : entry.tags;
-    const pills = mTags.length
-      ? mTags.map(t => `${escapeHtml(t.category)}: ${escapeHtml(t.tag_value)}`).join(' · ')
-      : 'no tags';
-    lines.push(`<span class="disjoint-mini-chip">${escapeHtml(mName)} (${entry.assetIds.size}) → ${pills}</span>`);
-  });
-  boxEl.innerHTML = lines.join('');
-}
-
-function getConsolidatedTotalCount(): number {
-  let total = resolveDisjointSelectedIds.size;
-  combinedExtraMoments.forEach(entry => {
-    total += entry.assetIds.size;
-  });
-  return total;
-}
-
-function updateSingleAssetWarningVisibility(): void {
-  const warnEl = document.getElementById('resolve-disjoint-single-warning');
-  const countBadge = document.getElementById('resolve-disjoint-combine-count-badge');
-  const targetInp = document.getElementById('resolve-disjoint-target-input') as HTMLInputElement | null;
-  const parentSel = document.getElementById('resolve-disjoint-parent-select') as HTMLSelectElement | null;
-  const totalCount = getConsolidatedTotalCount();
-  const targetVal = (targetInp?.value || '').trim();
-  const existingInfo = getExistingTargetAlbumInfo(parentSel?.value || 'Moments', targetVal);
-  const isKnownExistingMulti =
-    combinedExtraMoments.size > 0 ||
-    (existingInfo.exists && existingInfo.assetCount >= 2) ||
-    nearbyMomentCandidatesList.some(c => c.moment_name.toLowerCase() === targetVal.toLowerCase() && c.qualified_count >= 2);
-
-  if (countBadge) {
-    if (combinedExtraMoments.size > 0 || totalCount >= 2) {
-      countBadge.className = 'badge badge-xs badge-green font-mono';
-      countBadge.textContent = `${totalCount} assets combined (${1 + combinedExtraMoments.size} moments ✓)`;
-    } else {
-      countBadge.className = 'badge badge-xs badge-amber font-mono';
-      countBadge.textContent = `${totalCount} asset (single-asset)`;
-    }
-  }
-  if (warnEl) {
-    warnEl.style.display = totalCount < 2 && !isKnownExistingMulti ? 'flex' : 'none';
-  }
-}
-
-function renderResolveDisjointCombineTray(): void {
-  const trayEl = document.getElementById('resolve-disjoint-combine-tray');
-  if (!trayEl) return;
-  const chips: string[] = [
-    `<span class="disjoint-target-chip active" title="Primary disjoint source Moment">📌 ${escapeHtml(resolveDisjointMomentName)} (${resolveDisjointSelectedIds.size})</span>`
-  ];
-  combinedExtraMoments.forEach((entry, name) => {
-    chips.push(
-      `<span class="disjoint-target-chip suggested" style="gap: 0.35rem;">
-        <span>+ ${escapeHtml(name)} (${entry.assetIds.size})</span>
-        <button type="button" class="tag-pill-remove-btn btn-remove-combine-moment" data-moment-name="${escapeHtml(name)}" title="Remove from consolidation list" aria-label="Remove combined Moment">×</button>
-      </span>`
-    );
-  });
-  trayEl.innerHTML = chips.join('');
-  trayEl.querySelectorAll<HTMLButtonElement>('.btn-remove-combine-moment').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const m = btn.dataset.momentName || '';
-      combinedExtraMoments.delete(m);
-      renderResolveDisjointCombineTray();
-      renderCandidateMomentChips(displayedCandidateMomentsList);
-      renderPropagateTagsPreview();
-      updateResolveDisjointTargetPreview();
-    });
-  });
-  updateSingleAssetWarningVisibility();
-  refreshExpectedCuratedUI();
-  refreshResolveDisjointStep3SubeventsUI();
-}
-
-function renderCandidateMomentChips(
-  candidates: Array<{ moment_name: string; qualified_count: number; total_count?: number; rel_label: string; is_suggested?: boolean }>
-): void {
-  displayedCandidateMomentsList = candidates;
-  const chipsEl = document.getElementById('resolve-disjoint-nearby-chips');
-  if (!chipsEl) return;
-  if (!candidates.length) {
-    chipsEl.innerHTML =
-      '<span class="text-muted font-mono" style="font-size: 0.69rem;">No matching Moments found — try another search term above.</span>';
-    return;
-  }
-  chipsEl.innerHTML = candidates
-    .map(c => {
-      const isAdded = combinedExtraMoments.has(c.moment_name);
-      const isPreviewed = previewedCandidateMomentName === c.moment_name;
-      const cntLabel = c.total_count !== undefined && c.total_count !== c.qualified_count
-        ? `${c.qualified_count}/${c.total_count}`
-        : `${c.qualified_count}`;
-      const relStr = c.rel_label ? ` · ${escapeHtml(c.rel_label)}` : '';
-      return `<button type="button" class="disjoint-target-chip${isAdded ? ' suggested' : ''}${isPreviewed ? ' active' : ''}" data-candidate-moment="${escapeHtml(c.moment_name)}" title="Click to preview assets &amp; edit DB tags for '${escapeHtml(c.moment_name)}'">
-        ${isAdded ? '✓ ' : c.is_suggested ? '★ ' : ''}${escapeHtml(c.moment_name)} <span style="opacity: 0.75;">(${cntLabel}${relStr})</span>
-      </button>`;
-    })
-    .join('');
-
-  chipsEl.querySelectorAll<HTMLButtonElement>('[data-candidate-moment]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const mName = btn.dataset.candidateMoment || '';
-      if (mName) void openCandidateMomentPreview(mName);
-    });
-  });
-}
-
-async function searchMomentsForConsolidationUI(query: string): Promise<void> {
-  if (!query) {
-    renderCandidateMomentChips(nearbyMomentCandidatesList);
-    return;
-  }
-  try {
-    const qs = new URLSearchParams({
-      q: query,
-      exclude_moment: resolveDisjointMomentName,
-      anchor_moment: resolveDisjointMomentName,
-      limit: '24'
-    });
-    const res = await fetch(`/api/media/memories/search-moments?${qs.toString()}`);
-    const data: SearchMomentsResponse = await res.json();
-    if (!res.ok || !data.ok) return;
-    const mapped = (data.moments || []).map((m: SearchMomentItem) => ({
-      moment_name: m.moment_name,
-      qualified_count: m.qualified_count,
-      total_count: m.total_count,
-      rel_label: m.rel_label,
-      is_suggested: false
-    }));
-    renderCandidateMomentChips(mapped);
-  } catch (err) {
-    console.warn('Error searching moments:', err);
-  }
-}
-
-async function openCandidateMomentPreview(momentName: string): Promise<void> {
-  const panel = document.getElementById('resolve-disjoint-candidate-preview-panel');
-  const titleEl = document.getElementById('resolve-disjoint-candidate-preview-title');
-  const gridEl = document.getElementById('resolve-disjoint-candidate-assets-grid');
-  const candMountEl = document.getElementById('resolve-disjoint-candidate-tagging-mount');
-  if (!panel || !titleEl || !gridEl) return;
-
-  previewedCandidateMomentName = momentName;
-  previewedCandidateAssets = [];
-  previewedCandidateSelectedIds.clear();
-  candidateTagState.momentName = momentName;
-  candidateTagState.tags = [];
-  candidateTagState.removedTagValues.clear();
-  candidateTagState.lastSession = null;
-  candidateTagState.saveStatusMsg = '';
-  candidateTagState.isQueryOpen = false;
-  candidateTagState.activeQueriedTagKey = '';
-  renderCandidateMomentChips(displayedCandidateMomentsList);
-
-  panel.style.display = 'flex';
-  titleEl.textContent = `📂 Loading "${momentName}" assets...`;
-  gridEl.innerHTML = '<div class="text-muted font-mono" style="font-size: 0.7rem;">Loading asset previews...</div>';
-  if (candMountEl) candMountEl.innerHTML = '<div class="text-muted font-mono" style="font-size: 0.7rem;">Loading Tagging &amp; Naming Engine...</div>';
-
-  try {
-    const qs = new URLSearchParams({ moment_name: momentName });
-    const res = await fetch(`/api/media/memories/moment-assets?${qs.toString()}`);
-    const data: MomentAssetsPreviewResponse = await res.json();
-    if (!res.ok || !data.ok) {
-      titleEl.textContent = `❌ Failed loading "${momentName}": ${data.error || `HTTP ${res.status}`}`;
-      gridEl.innerHTML = '';
-      if (candMountEl) candMountEl.innerHTML = '';
-      return;
-    }
-
-    const assets = data.assets || [];
-    previewedCandidateAssets = assets;
-    const existingCombined = combinedExtraMoments.get(momentName);
-    if (existingCombined) {
-      existingCombined.assetIds.forEach(id => previewedCandidateSelectedIds.add(id));
-    } else {
-      const nonDups = assets.filter(a => !a.is_duplicate_copy);
-      (nonDups.length ? nonDups : assets).forEach(a => previewedCandidateSelectedIds.add(a.asset_id));
-    }
-
-    const qualCnt = assets.filter(a => a.qualified).length;
-    const candDupCnt = assets.filter(a => a.is_duplicate_copy).length;
-    titleEl.textContent = `📂 "${momentName}" · ${assets.length} asset(s) (${qualCnt} qualified${candDupCnt > 0 ? ` · ♻️ ${candDupCnt} dup unchecked` : ''})`;
-
-    const cached = candidateTagsCache.get(momentName);
-    candidateTagState.tagDbCounts = data.tag_db_counts || sourceTagState.tagDbCounts || {};
-    candidateTagState.tagCatalogByCategory = data.tag_catalog_by_category || sourceTagState.tagCatalogByCategory || {};
-    if (data.name_suggestion?.family_member_pool?.length) {
-      candidateTagState.familyPool = data.name_suggestion.family_member_pool;
-    }
-    candidateTagState.lastSession = cached?.lastSession ?? data.last_tag_session ?? null;
-    candidateTagState.tags = cached?.tags?.length
-      ? cached.tags.map(t => ({ ...t }))
-      : buildTagListFromSuggestion(data.saved_tags, data.name_suggestion);
-    renderTaggingEngineCard(candidateTagState);
-
-    if (!assets.length) {
-      gridEl.innerHTML = '<div class="text-muted font-mono" style="font-size: 0.7rem;">No active assets found in DB for this Moment.</div>';
-      return;
-    }
-
-    const allIds = assets.map(a => a.asset_id);
-    const histMinVal = data.historical_min ?? 0.5315;
-    assets.forEach(a => {
-      candidateAssetMeta.set(a.asset_id, {
-        asset_id: a.asset_id,
-        filename: a.original_filename,
-        original_filename: a.original_filename,
-        camera_model: a.camera_model || 'Library',
-        primary_owner: a.primary_owner || '',
-        month: a.month || (a.date_created_utc || '').slice(0, 7),
-        date_created_utc: a.date_created_utc || '',
-        capture_timestamp: a.date_created_utc || '',
-        file_size_bytes: a.file_size_bytes || 0,
-        bytes: a.file_size_bytes || 0,
-        file_size_mb: (a.file_size_bytes || 0) / (1024 * 1024),
-        score_normalized: a.score_normalized,
-        score_quartile: a.qualified ? `Top (>${histMinVal.toFixed(4)})` : 'Below Threshold',
-        assigned_moment: momentName,
-        asset_tags: a.asset_tags,
-        media_type: a.media_type,
-        duration_sec: a.duration || 0,
-        width: a.width || 0,
-        height: a.height || 0,
-        fps: 0,
-        is_duplicate_copy: Boolean(a.is_duplicate_copy)
-      });
-    });
-
-    gridEl.innerHTML = assets
-      .map(a => {
-        const checked = previewedCandidateSelectedIds.has(a.asset_id);
-        const dupTip = a.is_duplicate_copy
-          ? ` · ♻️ Dup of ${a.duplicate_keeper_filename || 'keeper'}${a.duplicate_keeper_moment ? ` (${a.duplicate_keeper_moment})` : ''}`
-          : '';
-        const dupTag = a.is_duplicate_copy
-          ? `<span class="badge badge-xs badge-amber font-mono" style="font-size: 0.56rem; margin-left: 0.25rem;" title="${escapeHtml(dupTip)}">♻️ Dup</span>`
-          : '';
-        return `
-          <div class="tag-db-asset-card${a.is_duplicate_copy ? ' is-dup-copy' : ''}" title="${escapeHtml(a.original_filename)} · Score ${a.score_normalized.toFixed(4)}${escapeHtml(dupTip)}">
-            <input type="checkbox" class="candidate-preview-cb" data-asset-id="${escapeHtml(a.asset_id)}" ${checked ? 'checked' : ''} style="cursor: pointer; flex-shrink: 0;" />
-            <img class="tag-db-asset-thumb btn-preview-cand-asset" data-asset-id="${escapeHtml(a.asset_id)}" src="/api/media/cleanup/thumbnail/${encodeURIComponent(a.asset_id)}" alt="${escapeHtml(a.original_filename)}" loading="lazy" />
-            <div class="btn-preview-cand-asset" data-asset-id="${escapeHtml(a.asset_id)}" style="min-width: 0; flex: 1;">
-              <div class="font-mono" style="font-size: 0.68rem; font-weight: 600; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-                ${escapeHtml(a.original_filename)}
-              </div>
-              <div class="font-mono text-muted" style="font-size: 0.62rem; display: flex; align-items: center; gap: 0.2rem; flex-wrap: wrap;">
-                <span>${a.qualified ? '★ ' : ''}${a.score_normalized.toFixed(4)} · ${escapeHtml((a.date_created_utc || '').slice(0, 10))}</span>${dupTag}
-              </div>
-            </div>
-          </div>
-        `;
-      })
-      .join('');
-
-    gridEl.querySelectorAll<HTMLInputElement>('.candidate-preview-cb').forEach(cb => {
-      cb.addEventListener('change', () => {
-        const aid = cb.dataset.assetId || '';
-        if (!aid) return;
-        if (cb.checked) previewedCandidateSelectedIds.add(aid);
-        else previewedCandidateSelectedIds.delete(aid);
-      });
-    });
-
-    gridEl.querySelectorAll<HTMLElement>('.btn-preview-cand-asset').forEach(el => {
-      el.addEventListener('click', () => {
-        const aid = el.dataset.assetId || '';
-        if (aid) {
-          openCleanupPreviewModal(aid, {
-            assetIds: allIds,
-            groupLabel: momentName,
-            hideMarkRemoved: true,
-            selectedIds: previewedCandidateSelectedIds,
-            onSelectionChange: (changedId, checked) => {
-              const cb = gridEl.querySelector<HTMLInputElement>(
-                `.candidate-preview-cb[data-asset-id="${CSS.escape(changedId)}"]`
-              );
-              if (cb) cb.checked = checked;
-            }
-          });
-        }
-      });
-    });
-  } catch (err: any) {
-    titleEl.textContent = `❌ Error previewing "${momentName}"`;
-    gridEl.innerHTML = `<div class="text-red font-mono" style="font-size: 0.7rem;">${escapeHtml(err?.message || 'Unknown error')}</div>`;
   }
 }
 
@@ -1844,38 +1188,6 @@ export async function openResolveDisjointModal(
       summaryEl.innerHTML = `<span class="text-red">❌ Error loading disjoint details: ${escapeHtml(err?.message || 'Unknown error')}</span>`;
     }
   }
-}
-
-function addPreviewedCandidateToCombined(): boolean {
-  if (!previewedCandidateMomentName) return false;
-  const chosenIds = new Set(
-    previewedCandidateSelectedIds.size > 0
-      ? Array.from(previewedCandidateSelectedIds)
-      : previewedCandidateAssets.map(a => a.asset_id)
-  );
-  const clonedTags = candidateTagState.tags.map(t => ({ ...t }));
-  candidateTagsCache.set(previewedCandidateMomentName, {
-    tags: clonedTags,
-    lastSession: candidateTagState.lastSession
-  });
-  combinedExtraMoments.set(previewedCandidateMomentName, {
-    momentName: previewedCandidateMomentName,
-    assetIds: chosenIds,
-    totalAssets: previewedCandidateAssets.length || chosenIds.size,
-    tags: clonedTags,
-    allAssets: previewedCandidateAssets.map(a => ({
-      asset_id: a.asset_id,
-      score_normalized: a.score_normalized,
-      original_filename: a.original_filename,
-      is_duplicate_copy: a.is_duplicate_copy
-    }))
-  });
-  renderResolveDisjointCombineTray();
-  renderCandidateMomentChips(displayedCandidateMomentsList);
-  renderPropagateTagsPreview();
-  updateSingleAssetWarningVisibility();
-  updateResolveDisjointTargetPreview();
-  return true;
 }
 
 

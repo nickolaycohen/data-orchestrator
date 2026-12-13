@@ -1500,6 +1500,9 @@ router.include_router(_cleanup_router)
 from backend.routers.media_modules.all_groupings import router as _all_groupings_router
 
 router.include_router(_all_groupings_router)
+from backend.routers.media_modules.grouping_actions import router as _grouping_actions_router
+
+router.include_router(_grouping_actions_router)
 from backend.routers.media_modules.top_rated_assets import router as _top_rated_assets_router
 
 router.include_router(_top_rated_assets_router)
@@ -1515,6 +1518,10 @@ router.include_router(_sharing_contacts_router)
 from backend.routers.media_modules.executor_metrics import router as _executor_metrics_router
 
 router.include_router(_executor_metrics_router)
+
+from backend.routers.media_modules.media_metrics import router as _media_metrics_router
+
+router.include_router(_media_metrics_router)
 
 from backend.routers.media_modules.disjoint_discovery import router as _disjoint_discovery_router
 
@@ -1569,6 +1576,10 @@ from backend.routers.media_modules.photos_library import (  # noqa: E402,F401
 )
 
 router.include_router(_photos_library_router)
+
+from backend.routers.media_modules.mode_m_dedup import router as _mode_m_dedup_router
+
+router.include_router(_mode_m_dedup_router)
 
 from backend.routers.media_modules.planner_overview import (  # noqa: E402,F401
     router as _planner_overview_router,
