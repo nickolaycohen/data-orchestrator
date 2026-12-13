@@ -119,17 +119,44 @@ export function setupAssetPreviewModal(deps: AssetPreviewModalDeps): void {
           previewAssetTagState.onSavedTags?.(previewAssetTagState.tags);
         }
 
-        const repRes = await fetch('/api/media/memories/v4-publish-single', {
+        const payload = {
+          asset_id: aid,
+          mode: 'asset',
+          moment_name: mName || null,
+          sync_to_photos: true,
+        };
+        let repRes = await fetch('/api/media/memories/v4-publish-single', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            asset_id: aid,
-            mode: 'asset',
-            moment_name: mName || null,
-            sync_to_photos: true
-          })
+          body: JSON.stringify(payload)
         });
-        const repData = await repRes.json();
+        let repData = await repRes.json();
+        if (repData?.legacy_moment_collision && repData.collision) {
+          const col = repData.collision;
+          const okRename = window.confirm(
+            `Legacy Moment Collision Detected\n\n` +
+            `An older Moment named "${col.legacy_moment_name}" already exists in the DB ` +
+            `(${col.assets_count} asset(s), ${col.pub_count} publication(s)).\n\n` +
+            `Click OK to rename the old Moment to "${col.suggested_rename}" in the DB ` +
+            `and keep Featured/${col.legacy_moment_name} clean.\n\n` +
+            `Click Cancel to choose a different Featured category name.`
+          );
+          if (!okRename) {
+            previewAssetTagState.saveStatusOk = false;
+            previewAssetTagState.saveStatusMsg = `⚠️ Choose a different Featured category name (collides with legacy Moment "${col.legacy_moment_name}").`;
+            return;
+          }
+          repRes = await fetch('/api/media/memories/v4-publish-single', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              ...payload,
+              rename_legacy_moment: true,
+              legacy_rename_target: col.suggested_rename,
+            })
+          });
+          repData = await repRes.json();
+        }
         if (!repRes.ok || !repData.ok) {
           previewAssetTagState.saveStatusOk = false;
           previewAssetTagState.saveStatusMsg = `❌ v4 Asset Publish failed: ${repData?.error || `HTTP ${repRes.status}`}`;

@@ -104,10 +104,10 @@ def get_top_rated_assets_status(
                         CASE
                             WHEN moa.parent_folder_name = 'Featured' OR moa.parent_folder_name LIKE 'Featured/%' THEN 0
                             WHEN moa.parent_folder_name = 'Published' THEN 1
-                            WHEN 'Curated' THEN 2
-                            WHEN 'ToBeCurated' THEN 3
-                            WHEN 'Moments' THEN 4
-                            WHEN 'Highrated assets' THEN 5
+                            WHEN moa.parent_folder_name = 'Curated' THEN 2
+                            WHEN moa.parent_folder_name = 'ToBeCurated' THEN 3
+                            WHEN moa.parent_folder_name = 'Moments' THEN 4
+                            WHEN moa.parent_folder_name = 'Highrated assets' THEN 5
                             ELSE 6
                         END AS folder_rank
                     FROM media_organizer_album_assets moaa
@@ -145,7 +145,10 @@ def get_top_rated_assets_status(
                     SELECT
                         asset_id,
                         organizer_moment_name,
-                        organizer_moment_status,
+                        CASE
+                            WHEN any_m500_status = 1 THEN 'M500'
+                            ELSE organizer_moment_status
+                        END AS organizer_moment_status,
                         umbrella_event,
                         subevent,
                         manually_curated,
@@ -161,6 +164,12 @@ def get_top_rated_assets_status(
                             c.photos_curated_exists,
                             c.cm_pipeline_version,
                             c.in_featured,
+                            MAX(
+                                CASE
+                                    WHEN UPPER(TRIM(COALESCE(c.organizer_moment_status, ''))) LIKE 'M500%' THEN 1
+                                    ELSE 0
+                                END
+                            ) OVER (PARTITION BY c.asset_id) AS any_m500_status,
                             MAX(
                                 CASE
                                     WHEN c.is_umbrella = 1 THEN c.organizer_moment_name
@@ -250,9 +259,20 @@ def get_top_rated_assets_status(
                                     lst.append(str(ft_val))
                 except sqlite3.OperationalError:
                     pass
+                published_asset_ids: set[str] = set()
+                try:
+                    for (p_aid,) in cur.execute(
+                        "SELECT DISTINCT asset_uuid FROM publications WHERE TRIM(COALESCE(asset_uuid, '')) != ''"
+                    ).fetchall():
+                        if p_aid:
+                            published_asset_ids.add(str(p_aid).strip())
+                except sqlite3.OperationalError:
+                    pass
                 parsed: list[dict] = []
                 for idx_r, r in enumerate(raw, 1):
                     aid, umb, folders, org_stat, fn, sc, dt_s, mo, dev, mom, sub, cur_alb, org_mom, org_uuid, cm_pce, cm_mc, cm_pv, in_feat = r
+                    aid_str = str(aid or "").strip()
+                    eff_org_stat = "M500" if (aid_str and aid_str in published_asset_ids) else (str(org_stat).strip() if org_stat else None)
                     has_any_moment = bool(mom or org_mom or umb or sub)
                     feat_parts = [
                         part.strip()
@@ -292,7 +312,7 @@ def get_top_rated_assets_status(
                             "asset_id": str(aid or ""),
                             "umbrella_event": str(umb).strip() if umb else None,
                             "media_organizer_folders": str(folders).strip() if folders else None,
-                            "organizer_moment_status": str(org_stat).strip() if org_stat else None,
+                            "organizer_moment_status": eff_org_stat,
                             "original_filename": str(fn or ""),
                             "score_normalized": float(sc or 0.0),
                             "date_created_utc": str(dt_s or "")[:19],

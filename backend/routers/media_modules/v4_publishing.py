@@ -297,12 +297,214 @@ def republish_single_asset_v4(req: RepublishAssetV4Request):
         return {"ok": False, "error": str(e)}
 
 
+def _detect_legacy_moment_collision(cur: sqlite3.Cursor, category_name: str) -> Optional[dict]:
+    """Return collision details if category_name already exists as an All-Media / legacy Moment."""
+    cat = (category_name or "").strip()
+    if not cat:
+        return None
+    assets_count = int(
+        cur.execute(
+            """
+            SELECT COUNT(*) FROM assets
+            WHERE LOWER(TRIM(COALESCE(MomentsAlbumName, ''))) = LOWER(TRIM(?))
+              AND COALESCE(removed_from_source, 0) = 0
+            """,
+            (cat,),
+        ).fetchone()[0]
+        or 0
+    )
+    am_row = cur.execute(
+        """
+        SELECT album_name FROM media_organizer_albums
+        WHERE is_folder = 0
+          AND COALESCE(library_scope, 'all_media') != 'organizer'
+          AND LOWER(TRIM(album_name)) = LOWER(TRIM(?))
+        LIMIT 1
+        """,
+        (cat,),
+    ).fetchone()
+    cm_row = cur.execute(
+        """
+        SELECT moment_name, COALESCE(memory_stage, ''), COALESCE(pipeline_version, '')
+        FROM curated_moments
+        WHERE LOWER(TRIM(moment_name)) = LOWER(TRIM(?))
+        LIMIT 1
+        """,
+        (cat,),
+    ).fetchone()
+    pub_count = int(
+        cur.execute(
+            "SELECT COUNT(*) FROM publications WHERE LOWER(TRIM(moment_name)) = LOWER(TRIM(?))",
+            (cat,),
+        ).fetchone()[0]
+        or 0
+    )
+    if assets_count > 0 or am_row is not None:
+        legacy_name = str(
+            (cm_row[0] if cm_row and cm_row[0] else None)
+            or (am_row[0] if am_row and am_row[0] else None)
+            or cat
+        ).strip()
+        return {
+            "legacy_moment_name": legacy_name,
+            "suggested_rename": f"{legacy_name} (Legacy)",
+            "assets_count": assets_count,
+            "pub_count": pub_count,
+            "has_all_media_album": bool(am_row),
+            "memory_stage": str(cm_row[1] or "") if cm_row else "",
+            "pipeline_version": str(cm_row[2] or "") if cm_row else "",
+        }
+    return None
+
+
+def _rename_legacy_moment_in_db(
+    cur: sqlite3.Cursor,
+    old_name: str,
+    new_name: str,
+    exclude_asset_ids: Optional[set[str]] = None,
+) -> dict:
+    """Rename an All-Media / legacy Moment in SQLite (keeping All-Media.photoslibrary read-only)."""
+    old_clean = (old_name or "").strip()
+    new_clean = (new_name or "").strip()
+    if not old_clean or not new_clean or old_clean.lower() == new_clean.lower():
+        return {"ok": False, "error": "Distinct old_name and new_name are required"}
+
+    cur.execute(
+        """
+        UPDATE assets
+        SET MomentsAlbumName = ?, updated_at_utc = datetime('now')
+        WHERE LOWER(TRIM(COALESCE(MomentsAlbumName, ''))) = LOWER(TRIM(?))
+        """,
+        (new_clean, old_clean),
+    )
+    assets_updated = cur.rowcount
+
+    moa_rows = cur.execute(
+        """
+        SELECT album_pk, album_name, COALESCE(parent_folder_name, ''), COALESCE(full_path, '')
+        FROM media_organizer_albums
+        WHERE is_folder = 0
+          AND COALESCE(library_scope, 'all_media') != 'organizer'
+          AND LOWER(TRIM(album_name)) = LOWER(TRIM(?))
+        """,
+        (old_clean,),
+    ).fetchall()
+    albums_updated = 0
+    for alb_pk, _alb_nm, par_nm, fp in moa_rows:
+        fp_str = str(fp or "").strip()
+        if fp_str and "/" in fp_str:
+            prefix = fp_str.rsplit("/", 1)[0]
+            new_fp = f"{prefix}/{new_clean}"
+        elif par_nm:
+            new_fp = f"{par_nm}/{new_clean}"
+        else:
+            new_fp = new_clean
+        cur.execute(
+            "UPDATE media_organizer_albums SET album_name = ?, full_path = ?, synced_at_utc = datetime('now') WHERE album_pk = ?",
+            (new_clean, new_fp, alb_pk),
+        )
+        albums_updated += 1
+
+    cm_updated = 0
+    exists_new_cm = cur.execute(
+        "SELECT 1 FROM curated_moments WHERE LOWER(TRIM(moment_name)) = LOWER(TRIM(?)) LIMIT 1",
+        (new_clean,),
+    ).fetchone()
+    if not exists_new_cm:
+        cur.execute(
+            """
+            UPDATE curated_moments
+            SET moment_name = ?,
+                pipeline_version = CASE
+                    WHEN LOWER(COALESCE(pipeline_version, '')) = 'v4' THEN NULL
+                    ELSE pipeline_version
+                END
+            WHERE LOWER(TRIM(moment_name)) = LOWER(TRIM(?))
+            """,
+            (new_clean, old_clean),
+        )
+        cm_updated = cur.rowcount
+
+    excl_clean = [str(x).strip() for x in (exclude_asset_ids or set()) if str(x).strip()]
+    if excl_clean:
+        ph = ",".join("?" for _ in excl_clean)
+        cur.execute(
+            f"""
+            UPDATE publications
+            SET moment_name = ?
+            WHERE LOWER(TRIM(moment_name)) = LOWER(TRIM(?))
+              AND COALESCE(asset_uuid, '') NOT IN ({ph})
+            """,
+            [new_clean, old_clean, *excl_clean],
+        )
+    else:
+        cur.execute(
+            "UPDATE publications SET moment_name = ? WHERE LOWER(TRIM(moment_name)) = LOWER(TRIM(?))",
+            (new_clean, old_clean),
+        )
+    pubs_updated = cur.rowcount
+
+    tags_updated = 0
+    try:
+        cur.execute(
+            """
+            INSERT OR IGNORE INTO moment_tags
+                (moment_name, asset_id, category, tag_value, include_in_name, session_id, updated_at_utc)
+            SELECT ?, asset_id, category, tag_value, include_in_name, session_id, updated_at_utc
+            FROM moment_tags
+            WHERE LOWER(TRIM(moment_name)) = LOWER(TRIM(?))
+            """,
+            (new_clean, old_clean),
+        )
+        tags_migrated = cur.rowcount
+        cur.execute("DELETE FROM moment_tags WHERE LOWER(TRIM(moment_name)) = LOWER(TRIM(?))", (old_clean,))
+        tags_updated = max(tags_migrated, cur.rowcount)
+    except sqlite3.OperationalError:
+        pass
+
+    exports_updated = 0
+    try:
+        cur.execute(
+            "UPDATE moment_exports SET album_name = ? WHERE LOWER(TRIM(album_name)) = LOWER(TRIM(?))",
+            (new_clean, old_clean),
+        )
+        exports_updated = cur.rowcount
+    except sqlite3.OperationalError:
+        pass
+
+    disk_dirs_renamed: list[str] = []
+    for base_dir in (m.CURATED_LACIE_DIR, m._get_published_lacie_dir(), m.PUBLISHING_RECOMMENDATION_DIR):
+        try:
+            old_dir = base_dir / old_clean
+            new_dir = base_dir / new_clean
+            if m._safe_is_dir(old_dir) and not m._safe_path_exists(new_dir):
+                old_dir.rename(new_dir)
+                disk_dirs_renamed.append(str(new_dir))
+        except Exception:
+            pass
+
+    return {
+        "ok": True,
+        "old_name": old_clean,
+        "new_name": new_clean,
+        "assets_updated": assets_updated,
+        "albums_updated": albums_updated,
+        "curated_moments_updated": cm_updated,
+        "publications_updated": pubs_updated,
+        "tags_updated": tags_updated,
+        "exports_updated": exports_updated,
+        "disk_dirs_renamed": disk_dirs_renamed,
+    }
+
+
 class PublishSingleV4Request(m.BaseModel):
     asset_id: str
     mode: str = "asset"  # "asset" | "moment"
     moment_name: Optional[str] = None
     featured_category: Optional[str] = None
     sync_to_photos: bool = True
+    rename_legacy_moment: bool = False
+    legacy_rename_target: Optional[str] = None
 
 
 @router.post("/memories/v4-publish-single")
@@ -365,6 +567,22 @@ def publish_single_v4(req: PublishSingleV4Request):
                         "needs_featured_category": True,
                         "error": "No Featured category tag on this asset.",
                     }
+                collision = _detect_legacy_moment_collision(cur, target_album)
+                if collision:
+                    if req.rename_legacy_moment:
+                        rename_to = (req.legacy_rename_target or collision["suggested_rename"]).strip()
+                        _rename_legacy_moment_in_db(cur, collision["legacy_moment_name"], rename_to)
+                    else:
+                        return {
+                            "ok": False,
+                            "legacy_moment_collision": True,
+                            "collision": collision,
+                            "error": (
+                                f"Legacy Moment '{collision['legacy_moment_name']}' already exists "
+                                f"({collision['assets_count']} asset(s), {collision['pub_count']} publication(s)). "
+                                f"Rename it to '{collision['suggested_rename']}' or pick a different Featured category name."
+                            ),
+                        }
             else:
                 target_album = m_name
                 if not target_album:

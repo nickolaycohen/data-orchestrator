@@ -132,8 +132,25 @@ export function setupPublishModal(initDeps: PublishModalDeps): void {
       void openPublishMomentModal(publishMomentName);
     });
   });
-  document.getElementById('publish-moment-sf-url')?.addEventListener('input', () => syncPublishOpenLinks());
-  document.getElementById('publish-moment-yt-url')?.addEventListener('input', () => syncPublishOpenLinks());
+  const sfEl = document.getElementById('publish-moment-sf-url') as HTMLInputElement | null;
+  const ytEl = document.getElementById('publish-moment-yt-url') as HTMLInputElement | null;
+  [sfEl, ytEl].forEach(inp => {
+    if (!inp) return;
+    inp.addEventListener('focus', () => {
+      if (inp.dataset.fullUrl !== undefined) {
+        inp.value = inp.dataset.fullUrl;
+      }
+    });
+    inp.addEventListener('input', () => {
+      const clean = inp.value.trim();
+      inp.dataset.fullUrl = clean;
+      inp.title = clean;
+      syncPublishOpenLinks();
+    });
+    inp.addEventListener('blur', () => {
+      setUrlInputFullValue(inp, inp.value);
+    });
+  });
   document.getElementById('btn-submit-publish-moment')?.addEventListener('click', () => {
     void submitPublishMoment();
   });
@@ -141,6 +158,43 @@ export function setupPublishModal(initDeps: PublishModalDeps): void {
 
 function normalizeUrlForCompare(rawUrl: string): string {
   return (rawUrl || '').trim().replace(/\/+$/, '').toLowerCase();
+}
+
+function formatMiddleEllipsisUrl(rawUrl: string, maxChars = 44): string {
+  const clean = (rawUrl || '').trim();
+  if (!clean || clean.length <= maxChars) return clean;
+  const qIdx = clean.indexOf('?');
+  const lastSlash = clean.lastIndexOf('/');
+  let tail = qIdx > 8 ? clean.slice(qIdx) : (lastSlash > 8 ? clean.slice(lastSlash) : '');
+  if (!qIdx || qIdx < 0) {
+    if (lastSlash > 8) {
+      const prevSlash = clean.lastIndexOf('/', lastSlash - 1);
+      if (prevSlash > 8 && clean.length - prevSlash <= maxChars - 14) {
+        tail = clean.slice(prevSlash);
+      }
+    }
+  }
+  if (!tail || tail.length > maxChars - 10) {
+    const keepHead = Math.min(16, Math.max(8, Math.floor(maxChars * 0.34)));
+    const keepTail = Math.max(12, maxChars - keepHead - 1);
+    return `${clean.slice(0, keepHead)}…${clean.slice(-keepTail)}`;
+  }
+  const headLen = Math.max(8, maxChars - tail.length - 1);
+  return `${clean.slice(0, headLen)}…${tail}`;
+}
+
+function getUrlInputFullValue(inp: HTMLInputElement | null): string {
+  if (!inp) return '';
+  if (document.activeElement === inp) return inp.value.trim();
+  return (inp.dataset.fullUrl ?? inp.value ?? '').trim();
+}
+
+function setUrlInputFullValue(inp: HTMLInputElement | null, rawUrl: string): void {
+  if (!inp) return;
+  const clean = (rawUrl || '').trim();
+  inp.dataset.fullUrl = clean;
+  inp.title = clean;
+  inp.value = document.activeElement === inp ? clean : formatMiddleEllipsisUrl(clean);
 }
 
 function updatePublishSubmitLockState(): void {
@@ -304,9 +358,7 @@ async function confirmArchiveLegacyShutterflyAlbum(): Promise<void> {
     publishArchivedSfUrl = data.archived_shutterfly_url || publishLegacySfUrl;
     publishLegacySfRenamedAlbum = data.archived_moment_name || publishLegacySfRenamedAlbum;
     publishArchiveJustConfirmed = true;
-    if (sfInp) {
-      sfInp.value = '';
-    }
+    setUrlInputFullValue(sfInp, '');
     syncPublishOpenLinks();
     renderPublishShutterflyConflictGate();
     if (sfInp) {
@@ -348,11 +400,11 @@ function syncPublishOpenLinks(): void {
   const sfLink = document.getElementById('publish-sf-open-link') as HTMLAnchorElement | null;
   const ytLink = document.getElementById('publish-yt-open-link') as HTMLAnchorElement | null;
   if (sfLink) {
-    const val = (sfInp?.value || '').trim();
+    const val = getUrlInputFullValue(sfInp);
     sfLink.href = /^https?:\/\//i.test(val) ? val : 'https://photos.shutterfly.com/';
   }
   if (ytLink) {
-    const val = (ytInp?.value || '').trim();
+    const val = getUrlInputFullValue(ytInp);
     ytLink.href = /^https?:\/\//i.test(val) ? val : 'https://www.youtube.com/';
   }
 }
@@ -836,8 +888,8 @@ export async function openPublishMomentModal(momentName: string): Promise<void> 
     publishLegacySfRenamedAlbum = (data.legacy_shutterfly_renamed_album || `${momentName} [All-Media]`).trim();
     publishLegacyPubCount = data.legacy_published_count ?? 0;
     publishArchivedSfUrl = (data.archived_shutterfly_url || '').trim();
-    if (sfInp) sfInp.value = publishLegacySfConflict ? '' : (data.shutterfly_url || '');
-    if (ytInp) ytInp.value = data.youtube_url || '';
+    setUrlInputFullValue(sfInp, publishLegacySfConflict ? '' : (data.shutterfly_url || ''));
+    setUrlInputFullValue(ytInp, data.youtube_url || '');
     syncPublishOpenLinks();
     renderPublishShutterflyConflictGate();
 
@@ -941,7 +993,7 @@ async function submitPublishMoment(): Promise<void> {
     return;
   }
 
-  const enteredSfUrl = (sfInp?.value || '').trim();
+  const enteredSfUrl = getUrlInputFullValue(sfInp);
   if (
     enteredSfUrl &&
     publishArchivedSfUrl &&
@@ -1005,8 +1057,8 @@ async function submitPublishMoment(): Promise<void> {
         moment_name: publishMomentName,
         asset_ids: assetIds,
         skip_publishing_asset_ids: skipIds,
-        shutterfly_url: (sfInp?.value || '').trim() || null,
-        youtube_url: (ytInp?.value || '').trim() || null,
+        shutterfly_url: getUrlInputFullValue(sfInp) || null,
+        youtube_url: getUrlInputFullValue(ytInp) || null,
         account: (accInp?.value || 'nickolay.cohen@gmail.com').trim() || 'nickolay.cohen@gmail.com'
       })
     });

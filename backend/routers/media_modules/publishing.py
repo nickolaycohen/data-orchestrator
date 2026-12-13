@@ -96,11 +96,30 @@ def get_moment_publish_info(moment_name: str):
             pub_rec_dir = m.PUBLISHING_RECOMMENDATION_DIR / m_name
             if is_republish_all and m._safe_path_exists(m.PUBLISHING_RECOMMENDATION_DIR.parent):
                 try:
+                    allowed_stems = {
+                        os.path.splitext(fn or "")[0].lower()
+                        for _aid, fn, _sc in queue_rows
+                        if fn and os.path.splitext(fn or "")[0].strip()
+                    }
+                    scan_dirs = (
+                        (feat_moment_dir,)
+                        if is_asset_featured_cat
+                        else (feat_moment_dir, pub_moment_dir, moment_dir)
+                    )
                     pub_rec_dir.mkdir(parents=True, exist_ok=True)
-                    for scan_d in (feat_moment_dir, pub_moment_dir, moment_dir):
+                    if allowed_stems:
+                        for existing_entry in os.listdir(pub_rec_dir):
+                            if existing_entry.startswith("."):
+                                continue
+                            ep = pub_rec_dir / existing_entry
+                            if ep.is_file() and os.path.splitext(existing_entry)[0].lower() not in allowed_stems:
+                                ep.unlink()
+                    for scan_d in scan_dirs:
                         if m._safe_is_dir(scan_d):
                             for entry in os.listdir(scan_d):
                                 if entry.startswith("."):
+                                    continue
+                                if allowed_stems and os.path.splitext(entry)[0].lower() not in allowed_stems:
                                     continue
                                 sp = scan_d / entry
                                 if sp.is_file():

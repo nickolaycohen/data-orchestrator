@@ -69,6 +69,7 @@ def get_all_unified_groupings():
             org_pub_folder_aids_by_lc: dict[str, set[str]] = {}
             org_tbc_aids_by_lc: dict[str, set[str]] = {}
             org_hr_aids_by_lc: dict[str, set[str]] = {}
+            org_featured_album_aids_by_lc: dict[str, set[str]] = {}
             all_media_cur_aids_by_lc: dict[str, set[str]] = {}
             raw_all_media_moment_aids_by_lc: dict[str, set[str]] = {}
             album_aids_by_lc: dict[str, set[str]] = {}
@@ -136,6 +137,8 @@ def get_all_unified_groupings():
                                 org_tbc_aids_by_lc.setdefault(lc, set()).add(aid)
                             elif par_lc == "highrated assets":
                                 org_hr_aids_by_lc.setdefault(lc, set()).add(aid)
+                            elif par_lc == "featured" or par_lc.startswith("featured/"):
+                                org_featured_album_aids_by_lc.setdefault(lc, set()).add(aid)
                         else:
                             fp_lc = fp_clean.lower()
                             all_media_album_aids_by_fp.setdefault(fp_lc, set()).add(aid)
@@ -185,12 +188,16 @@ def get_all_unified_groupings():
 
             # 4. Curated moments stage, URLs, Subevent hierarchy & Publications
             featured_cat_names_lc: set[str] = set()
+            featured_cat_aids_by_lc: dict[str, set[str]] = {}
             try:
-                for (ft_val,) in cur.execute(
-                    "SELECT DISTINCT LOWER(TRIM(tag_value)) FROM moment_tags WHERE LOWER(COALESCE(category, '')) = 'featured' AND TRIM(COALESCE(tag_value, '')) != ''"
+                for ft_val, ft_aid in cur.execute(
+                    "SELECT LOWER(TRIM(tag_value)), TRIM(COALESCE(asset_id, '')) FROM moment_tags WHERE LOWER(COALESCE(category, '')) = 'featured' AND TRIM(COALESCE(tag_value, '')) != ''"
                 ).fetchall():
                     if ft_val:
-                        featured_cat_names_lc.add(str(ft_val).strip().lower())
+                        ft_lc = str(ft_val).strip().lower()
+                        featured_cat_names_lc.add(ft_lc)
+                        if ft_aid:
+                            featured_cat_aids_by_lc.setdefault(ft_lc, set()).add(str(ft_aid).strip())
             except sqlite3.OperationalError:
                 pass
             cm_by_lc: dict[str, dict] = {}
@@ -462,32 +469,44 @@ def get_all_unified_groupings():
                 parent_lc_grp = parent_moment_grp.lower()
                 child_lcs_for_grp = child_subevent_lcs_by_parent_lc.get(lc, [])
 
-                member_aids = (
-                    moments_col_aids_by_lc.get(lc, set())
-                    | album_aids_by_lc.get(lc, set())
-                    | pub_aids_by_lc.get(lc, set())
-                    | (moment_tag_aids_by_lc.get(lc, set()) if (in_org_lib or lc in cm_by_lc) else set())
-                    | (dedup_entry["saved_aids"] if dedup_entry else set())
+                parents_sorted = sorted(album_parents_by_lc.get(lc, set()))
+                in_featured_parent = any(
+                    str(p or "").strip().lower() == "featured" or str(p or "").strip().lower().startswith("featured/")
+                    for p in parents_sorted
                 )
-                # Include all active assets belonging to THIS Moment (including unmigrated All-Media assets of a same-named prior Moment
-                # and unselected Subevent assets whose Media Organizer album is the Parent Umbrella Event), while omitting assets
-                # migrated away into a DIFFERENT non-parent Media Organizer Moment.
-                if is_deduped_grp:
+                is_asset_featured_cat = bool(in_featured_parent and lc in featured_cat_names_lc)
+
+                if is_asset_featured_cat:
+                    # Strictly scope Asset Featured category buckets to assets in organizer Featured/<Category> or tagged featured:<Category>
+                    member_aids = org_featured_album_aids_by_lc.get(lc, set()) | featured_cat_aids_by_lc.get(lc, set())
                     own_active_aids = [aid for aid in member_aids if aid in asset_info_map]
                 else:
-                    own_active_aids = []
-                    for aid in member_aids:
-                        if aid not in asset_info_map:
-                            continue
-                        aid_mig_lcs = migrated_moment_lcs_by_aid.get(aid, set())
-                        non_umbrella_mig = aid_mig_lcs - umbrella_parent_lcs if not has_subevents_grp else aid_mig_lcs
-                        if (
-                            aid not in migrated_aids
-                            or not non_umbrella_mig
-                            or lc in aid_mig_lcs
-                            or (parent_lc_grp and parent_lc_grp in aid_mig_lcs and not (non_umbrella_mig - {lc}))
-                        ):
-                            own_active_aids.append(aid)
+                    member_aids = (
+                        moments_col_aids_by_lc.get(lc, set())
+                        | album_aids_by_lc.get(lc, set())
+                        | pub_aids_by_lc.get(lc, set())
+                        | (moment_tag_aids_by_lc.get(lc, set()) if (in_org_lib or lc in cm_by_lc) else set())
+                        | (dedup_entry["saved_aids"] if dedup_entry else set())
+                    )
+                    # Include all active assets belonging to THIS Moment (including unmigrated All-Media assets of a same-named prior Moment
+                    # and unselected Subevent assets whose Media Organizer album is the Parent Umbrella Event), while omitting assets
+                    # migrated away into a DIFFERENT non-parent Media Organizer Moment.
+                    if is_deduped_grp:
+                        own_active_aids = [aid for aid in member_aids if aid in asset_info_map]
+                    else:
+                        own_active_aids = []
+                        for aid in member_aids:
+                            if aid not in asset_info_map:
+                                continue
+                            aid_mig_lcs = migrated_moment_lcs_by_aid.get(aid, set())
+                            non_umbrella_mig = aid_mig_lcs - umbrella_parent_lcs if not has_subevents_grp else aid_mig_lcs
+                            if (
+                                aid not in migrated_aids
+                                or not non_umbrella_mig
+                                or lc in aid_mig_lcs
+                                or (parent_lc_grp and parent_lc_grp in aid_mig_lcs and not (non_umbrella_mig - {lc}))
+                            ):
+                                own_active_aids.append(aid)
                 if not own_active_aids:
                     continue
 
@@ -505,7 +524,13 @@ def get_all_unified_groupings():
                     and str(raw_stage or "").upper() in ("M100", "M200", "M300", "M400")
                     and cm.get("manually_curated")
                 )
-                pub_set = set() if is_new_pipeline_unpub else pub_aids_by_lc.get(lc, set())
+                if is_new_pipeline_unpub:
+                    pub_set = set()
+                elif is_asset_featured_cat:
+                    own_active_set = set(own_active_aids)
+                    pub_set = pub_aids_by_lc.get(lc, set()) & own_active_set
+                else:
+                    pub_set = pub_aids_by_lc.get(lc, set())
                 pub_cnt = len(pub_set)
                 org_cur_set = {
                     aid
@@ -543,13 +568,6 @@ def get_all_unified_groupings():
                     src_am_agg.values(),
                     key=lambda x: (0 if x["all_migrated"] else 1, -x["matched_count"], x["full_path"].lower()),
                 )
-
-                parents_sorted = sorted(album_parents_by_lc.get(lc, set()))
-                in_featured_parent = any(
-                    str(p or "").strip().lower() == "featured" or str(p or "").strip().lower().startswith("featured/")
-                    for p in parents_sorted
-                )
-                is_asset_featured_cat = bool(in_featured_parent and lc in featured_cat_names_lc)
 
                 # Never inflate a Child Subevent's pool (or a Moment with an explicit event_total_assets) with its Parent Event's
                 # All-Media folders (nor double-count overlapping All-Media Moments/Curated/ToBeCurated albums).
@@ -733,8 +751,16 @@ def get_all_unified_groupings():
 
                 sf_url_final = "" if is_new_pipeline_unpub else (cm.get("shutterfly_url") or pub_sf_url_by_lc.get(lc, ""))
                 yt_url_final = "" if is_new_pipeline_unpub else (cm.get("youtube_url") or pub_yt_url_by_lc.get(lc, ""))
-                sf_cnt = 0 if is_new_pipeline_unpub else len(pub_sf_aids_by_lc.get(lc, set()))
-                yt_cnt = 0 if is_new_pipeline_unpub else len(pub_yt_aids_by_lc.get(lc, set()))
+                if is_new_pipeline_unpub:
+                    sf_cnt = 0
+                    yt_cnt = 0
+                elif is_asset_featured_cat:
+                    own_a_set = set(own_active_aids)
+                    sf_cnt = len(pub_sf_aids_by_lc.get(lc, set()) & own_a_set)
+                    yt_cnt = len(pub_yt_aids_by_lc.get(lc, set()) & own_a_set)
+                else:
+                    sf_cnt = len(pub_sf_aids_by_lc.get(lc, set()))
+                    yt_cnt = len(pub_yt_aids_by_lc.get(lc, set()))
                 last_pub_raw = "" if is_new_pipeline_unpub else last_pub_by_lc.get(lc, "")
                 pub_local_str = last_pub_raw[:10] if last_pub_raw else ""
 
