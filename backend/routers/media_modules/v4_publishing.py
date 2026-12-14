@@ -80,7 +80,7 @@ def _ensure_featured_tag_on_asset(
             """
             INSERT INTO moment_tags (moment_name, asset_id, category, tag_value, include_in_name, session_id, updated_at_utc)
             VALUES (?, ?, 'featured', ?, 0, NULL, datetime('now'))
-            ON CONFLICT(LOWER(moment_name), asset_id, LOWER(tag_value))
+            ON CONFLICT(LOWER(moment_name), asset_id, LOWER(category), LOWER(tag_value))
             DO UPDATE SET category = excluded.category, include_in_name = excluded.include_in_name, updated_at_utc = datetime('now')
             """,
             (m_name, asset_id, cat_val),
@@ -302,6 +302,19 @@ def _detect_legacy_moment_collision(cur: sqlite3.Cursor, category_name: str) -> 
     cat = (category_name or "").strip()
     if not cat:
         return None
+    existing_featured_org = cur.execute(
+        """
+        SELECT 1 FROM media_organizer_albums
+        WHERE is_folder = 0
+          AND COALESCE(library_scope, 'all_media') = 'organizer'
+          AND (parent_folder_name = 'Featured' OR parent_folder_name LIKE 'Featured/%')
+          AND LOWER(TRIM(album_name)) = LOWER(TRIM(?))
+        LIMIT 1
+        """,
+        (cat,),
+    ).fetchone()
+    if existing_featured_org is not None:
+        return None
     assets_count = int(
         cur.execute(
             """
@@ -313,6 +326,22 @@ def _detect_legacy_moment_collision(cur: sqlite3.Cursor, category_name: str) -> 
         ).fetchone()[0]
         or 0
     )
+    if assets_count == 0:
+        legacy_split_name = f"{cat} (Legacy)"
+        legacy_already_split = cur.execute(
+            """
+            SELECT 1 FROM curated_moments
+            WHERE LOWER(TRIM(moment_name)) = LOWER(TRIM(?))
+            UNION ALL
+            SELECT 1 FROM assets
+            WHERE LOWER(TRIM(COALESCE(MomentsAlbumName, ''))) = LOWER(TRIM(?))
+              AND COALESCE(removed_from_source, 0) = 0
+            LIMIT 1
+            """,
+            (legacy_split_name, legacy_split_name),
+        ).fetchone()
+        if legacy_already_split is not None:
+            return None
     am_row = cur.execute(
         """
         SELECT album_name FROM media_organizer_albums
@@ -541,7 +570,7 @@ def publish_single_v4(req: PublishSingleV4Request):
                         """
                         INSERT INTO moment_tags (moment_name, asset_id, category, tag_value, include_in_name, session_id, updated_at_utc)
                         VALUES (?, ?, 'featured', ?, 1, NULL, datetime('now'))
-                        ON CONFLICT(LOWER(moment_name), asset_id, LOWER(tag_value))
+                        ON CONFLICT(LOWER(moment_name), asset_id, LOWER(category), LOWER(tag_value))
                         DO UPDATE SET category = 'featured', include_in_name = 1, updated_at_utc = datetime('now')
                         """,
                         (m_name, aid, req_cat),
@@ -603,14 +632,45 @@ def publish_single_v4(req: PublishSingleV4Request):
 
             existing_sf = ""
             existing_yt = ""
-            if m_name:
+            link_lookup_name = target_album if mode == "asset" else m_name
+            if link_lookup_name:
                 cm_row = cur.execute(
                     "SELECT COALESCE(shutterfly_url, ''), COALESCE(youtube_url, '') FROM curated_moments WHERE TRIM(LOWER(moment_name)) = TRIM(LOWER(?)) LIMIT 1",
-                    (m_name,),
+                    (link_lookup_name,),
                 ).fetchone()
                 if cm_row:
                     existing_sf = str(cm_row[0] or "").strip()
                     existing_yt = str(cm_row[1] or "").strip()
+                if not existing_sf:
+                    pub_sf_row = cur.execute(
+                        """
+                        SELECT COALESCE(published_url, '')
+                        FROM publications
+                        WHERE TRIM(LOWER(moment_name)) = TRIM(LOWER(?))
+                          AND LOWER(COALESCE(platform, '')) LIKE '%shutterfly%'
+                          AND TRIM(COALESCE(published_url, '')) != ''
+                        ORDER BY id DESC
+                        LIMIT 1
+                        """,
+                        (link_lookup_name,),
+                    ).fetchone()
+                    if pub_sf_row and pub_sf_row[0]:
+                        existing_sf = str(pub_sf_row[0]).strip()
+                if not existing_yt:
+                    pub_yt_row = cur.execute(
+                        """
+                        SELECT COALESCE(published_url, '')
+                        FROM publications
+                        WHERE TRIM(LOWER(moment_name)) = TRIM(LOWER(?))
+                          AND LOWER(COALESCE(platform, '')) LIKE '%youtube%'
+                          AND TRIM(COALESCE(published_url, '')) != ''
+                        ORDER BY id DESC
+                        LIMIT 1
+                        """,
+                        (link_lookup_name,),
+                    ).fetchone()
+                    if pub_yt_row and pub_yt_row[0]:
+                        existing_yt = str(pub_yt_row[0]).strip()
 
             pub_rec_dir = m.PUBLISHING_RECOMMENDATION_DIR / m_name if m_name else None
             moment_dir = m.CURATED_LACIE_DIR / m_name if m_name else None
@@ -713,23 +773,44 @@ def save_v4_publish_links(req: SaveV4PublishLinksRequest):
             m_name = (req.moment_name or str(row[1] or "")).strip()
 
             if m_name:
+                has_any_link = bool(sf or yt)
                 cur.execute(
                     """
                     UPDATE curated_moments
                     SET shutterfly_url = COALESCE(NULLIF(?, ''), shutterfly_url),
                         youtube_url = COALESCE(NULLIF(?, ''), youtube_url),
-                        pipeline_version = 'v4'
+                        pipeline_version = 'v4',
+                        memory_stage = CASE
+                            WHEN ? THEN 'M500'
+                            ELSE COALESCE(NULLIF(TRIM(memory_stage), ''), 'M400')
+                        END,
+                        last_pipeline_sync = datetime('now')
                     WHERE TRIM(LOWER(moment_name)) = TRIM(LOWER(?))
                     """,
-                    (sf, yt, m_name),
+                    (sf, yt, 1 if has_any_link else 0, m_name),
                 )
+                if cur.rowcount == 0:
+                    cur.execute(
+                        """
+                        INSERT INTO curated_moments
+                            (moment_name, memory_stage, pipeline_version, shutterfly_url, youtube_url, manually_curated, curated_count, last_pipeline_sync)
+                        VALUES (?, ?, 'v4', NULLIF(?, ''), NULLIF(?, ''), 1, 1, datetime('now'))
+                        """,
+                        (m_name, "M500" if has_any_link else "M400", sf, yt),
+                    )
 
             for plat, url_val in (("shutterfly", sf), ("youtube", yt)):
                 if not url_val:
                     continue
                 ex = cur.execute(
-                    "SELECT id FROM publications WHERE asset_uuid = ? AND LOWER(platform) = ? LIMIT 1",
-                    (aid, plat),
+                    """
+                    SELECT id FROM publications
+                    WHERE asset_uuid = ?
+                      AND LOWER(platform) = ?
+                      AND LOWER(TRIM(COALESCE(moment_name, ''))) = LOWER(TRIM(?))
+                    LIMIT 1
+                    """,
+                    (aid, plat, m_name),
                 ).fetchone()
                 if ex:
                     cur.execute(
@@ -746,6 +827,16 @@ def save_v4_publish_links(req: SaveV4PublishLinksRequest):
                     )
 
             m._commit_with_retry(conn)
+            try:
+                from .all_groupings import _invalidate_all_groupings_cache
+                _invalidate_all_groupings_cache(invalidate_top_rated=True)
+            except Exception:
+                pass
+            try:
+                from .top_rated_assets import _top_rated_assets_cache
+                _top_rated_assets_cache["ts"] = 0.0
+            except Exception:
+                pass
             return {
                 "ok": True,
                 "asset_id": aid,

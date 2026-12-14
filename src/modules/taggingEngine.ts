@@ -135,7 +135,9 @@ export function buildTagListFromSuggestion(
   const pushUniqueGlobal = (category: MomentTagItem['category'], val: string, include: boolean, taggedCnt?: number): void => {
     const clean = (val || '').replace(/\s+/g, ' ').trim();
     if (!clean) return;
-    const existing = out.find(x => x.tag_value.toLowerCase() === clean.toLowerCase());
+    const existing = out.find(
+      x => x.tag_value.toLowerCase() === clean.toLowerCase() && (x.category === 'featured') === (category === 'featured')
+    );
     if (!existing) {
       out.push({ category, tag_value: clean, include_in_name: include, tagged_asset_count: taggedCnt });
     } else if (category === 'family_member' && existing.category === 'people') {
@@ -179,7 +181,9 @@ export function addTagToEngineState(
   const clean = rawValue.replace(/\s+/g, ' ').trim();
   if (!clean) return;
   const effInclude = includeInName !== undefined ? includeInName : (category !== 'family_member' && category !== 'featured');
-  const existing = state.tags.find(t => t.tag_value.toLowerCase() === clean.toLowerCase());
+  const existing = state.tags.find(
+    t => t.tag_value.toLowerCase() === clean.toLowerCase() && (t.category === 'featured') === (category === 'featured')
+  );
   if (existing) {
     const catNames: Record<MomentTagItem['category'], string> = {
       activity: 'Activity',
@@ -237,7 +241,11 @@ function populateTagCategoryDropdownMenu(
 ): void {
   const catalog = state.tagCatalogByCategory[category] || [];
   const filterLc = filterText.trim().toLowerCase();
-  const presentLc = new Set(state.tags.map(t => t.tag_value.toLowerCase()));
+  const presentLc = new Set(
+    state.tags
+      .filter(t => (t.category === 'featured') === (category === 'featured'))
+      .map(t => t.tag_value.toLowerCase())
+  );
 
   const matching = catalog
     .filter(item => !filterLc || item.tag_value.toLowerCase().includes(filterLc))
@@ -347,7 +355,9 @@ export function renderTaggingEngineCard(state: TaggingEngineState): void {
 
       let extraHtml = '';
       if (c.key === 'family_member' && !isCatLocked) {
-        const presentAllTags = new Set(state.tags.map(t => t.tag_value.toLowerCase()));
+        const presentAllTags = new Set(
+          state.tags.filter(t => t.category !== 'featured').map(t => t.tag_value.toLowerCase())
+        );
         const remaining = state.familyPool.filter(f => !presentAllTags.has(f.toLowerCase()));
         extraHtml = `<div class="disjoint-mini-chips">${remaining
           .map(

@@ -353,12 +353,16 @@ export function openV4PublishLinksModal(ctx: V4PublishLinksCtx): void {
         saveBtn.textContent = 'Saving...';
       }
       try {
+        const targetMomentOrCat =
+          activeV4PubLinksCtx.mode === 'asset'
+            ? (activeV4PubLinksCtx.albumName || activeV4PubLinksCtx.momentName || null)
+            : (activeV4PubLinksCtx.momentName || null);
         const res = await fetch('/api/media/memories/v4-publish-links', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             asset_id: activeV4PubLinksCtx.assetId,
-            moment_name: activeV4PubLinksCtx.momentName || null,
+            moment_name: targetMomentOrCat,
             shutterfly_url: sf || null,
             youtube_url: yt || null,
             account: acc,

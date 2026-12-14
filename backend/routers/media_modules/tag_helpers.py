@@ -309,11 +309,12 @@ def _dedup_moment_tags_table(cur: sqlite3.Cursor) -> int:
         ORDER BY id ASC
         """
     ).fetchall()
-    groups: dict[tuple[str, str, str], list[tuple[int, str, int]]] = {}
+    groups: dict[tuple[str, str, bool, str], list[tuple[int, str, int]]] = {}
     for row_id, m_name, aid, cat, _val, inc in rows:
         val_clean = re.sub(r"\s+", " ", _val or "").strip()
-        key = ((m_name or "").lower(), aid or "", val_clean.lower())
-        groups.setdefault(key, []).append((int(row_id), cat or "", int(inc or 0)))
+        cat_clean = cat or ""
+        key = ((m_name or "").lower(), aid or "", cat_clean == "featured", val_clean.lower())
+        groups.setdefault(key, []).append((int(row_id), cat_clean, int(inc or 0)))
 
     delete_ids: list[int] = []
     for _key, items in groups.items():
@@ -355,13 +356,13 @@ def _build_tag_metadata_struct(
     """Build canonical unified active metadata struct (only current active flags) for asset JSON storage & UI."""
     by_cat: dict[str, list[str]] = {}
     active_flags: list[dict] = []
-    seen_vals: set[str] = set()
+    seen_vals: set[tuple[bool, str]] = set()
     for t in tag_list or []:
         cat = (t.get("category") or "").strip().lower()
         val = re.sub(r"\s+", " ", (t.get("tag_value") or "").strip())
         if cat not in _TAG_CAT_DISPLAY or not val:
             continue
-        k = val.lower()
+        k = (cat == "featured", val.lower())
         if k in seen_vals:
             continue
         seen_vals.add(k)
@@ -708,7 +709,7 @@ def _load_per_asset_tags_map(cur: sqlite3.Cursor, asset_ids: list[str]) -> dict[
     if not clean_ids:
         return {}
     by_aid: dict[str, list[dict]] = {aid: [] for aid in clean_ids}
-    seen_by_aid: dict[str, set[str]] = {aid: set() for aid in clean_ids}
+    seen_by_aid: dict[str, set[tuple[bool, str]]] = {aid: set() for aid in clean_ids}
 
     for off in range(0, len(clean_ids), 400):
         chunk = clean_ids[off : off + 400]
@@ -726,9 +727,9 @@ def _load_per_asset_tags_map(cur: sqlite3.Cursor, asset_ids: list[str]) -> dict[
             v_norm = re.sub(r"\s+", " ", (val or "").strip())
             if not aid or c_norm not in _TAG_CAT_DISPLAY or not v_norm:
                 continue
-            v_lc = v_norm.lower()
-            if v_lc not in seen_by_aid[aid]:
-                seen_by_aid[aid].add(v_lc)
+            v_key = (c_norm == "featured", v_norm.lower())
+            if v_key not in seen_by_aid[aid]:
+                seen_by_aid[aid].add(v_key)
                 by_aid[aid].append({"category": c_norm, "tag_value": v_norm, "include_in_name": bool(inc)})
 
         for aid, raw_json in cur.execute(
@@ -746,9 +747,9 @@ def _load_per_asset_tags_map(cur: sqlite3.Cursor, asset_ids: list[str]) -> dict[
                     v_norm = re.sub(r"\s+", " ", (t.get("tag_value") or "").strip())
                     if c_norm not in _TAG_CAT_DISPLAY or not v_norm:
                         continue
-                    v_lc = v_norm.lower()
-                    if v_lc not in seen_by_aid[aid]:
-                        seen_by_aid[aid].add(v_lc)
+                    v_key = (c_norm == "featured", v_norm.lower())
+                    if v_key not in seen_by_aid[aid]:
+                        seen_by_aid[aid].add(v_key)
                         by_aid[aid].append(
                             {
                                 "category": c_norm,

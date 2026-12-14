@@ -442,11 +442,25 @@ def delete_organizer_moment(req: DeleteOrganizerMomentRequest):
                 cur.execute(f"DELETE FROM media_organizer_album_assets WHERE album_pk IN ({ph})", pks)
                 cur.execute(f"DELETE FROM media_organizer_albums WHERE album_pk IN ({ph})", pks)
 
+            parent_row = cur.execute(
+                "SELECT NULLIF(TRIM(parent_moment_name), '') FROM curated_moments WHERE TRIM(LOWER(moment_name)) = TRIM(LOWER(?)) LIMIT 1",
+                (m_name,),
+            ).fetchone()
+            fallback_parent_moment = str(parent_row[0]).strip() if parent_row and parent_row[0] else None
+
             cur.execute("DELETE FROM curated_moments WHERE TRIM(LOWER(moment_name)) = TRIM(LOWER(?))", (m_name,))
             cur.execute("DELETE FROM moment_tags WHERE TRIM(LOWER(moment_name)) = TRIM(LOWER(?))", (m_name,))
             cur.execute("DELETE FROM moment_tag_sessions WHERE TRIM(LOWER(moment_name)) = TRIM(LOWER(?))", (m_name,))
             cur.execute(
-                "UPDATE assets SET MomentsAlbumName = NULL WHERE TRIM(LOWER(COALESCE(MomentsAlbumName, ''))) = TRIM(LOWER(?))",
+                "UPDATE assets SET MomentsAlbumName = ?, updated_at_utc = datetime('now') WHERE TRIM(LOWER(COALESCE(MomentsAlbumName, ''))) = TRIM(LOWER(?))",
+                (fallback_parent_moment, m_name),
+            )
+            cur.execute(
+                "UPDATE assets SET curated_album = NULL, updated_at_utc = datetime('now') WHERE TRIM(LOWER(COALESCE(curated_album, ''))) = TRIM(LOWER(?))",
+                (m_name,),
+            )
+            cur.execute(
+                "UPDATE assets SET to_be_curated_album = NULL, updated_at_utc = datetime('now') WHERE TRIM(LOWER(COALESCE(to_be_curated_album, ''))) = TRIM(LOWER(?))",
                 (m_name,),
             )
 

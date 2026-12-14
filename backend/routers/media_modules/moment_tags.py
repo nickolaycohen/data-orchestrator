@@ -349,16 +349,18 @@ def _ensure_moment_tag_tables(cur: sqlite3.Cursor) -> int:
         """
     )
     removed_on_upgrade = 0
-    has_val_idx = cur.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_moment_tags_unique_val'"
+    idx_row = cur.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_moment_tags_unique_val'"
     ).fetchone()
-    if not has_val_idx:
+    idx_sql_lc = str(idx_row[0] or "").lower() if idx_row else ""
+    if not idx_row or "lower(category)" not in idx_sql_lc:
         removed_on_upgrade = _media_mod._dedup_moment_tags_table(cur)
+        cur.execute("DROP INDEX IF EXISTS idx_moment_tags_unique_val")
         cur.execute("DROP INDEX IF EXISTS idx_moment_tags_unique")
     cur.execute(
         """
         CREATE UNIQUE INDEX IF NOT EXISTS idx_moment_tags_unique_val
-        ON moment_tags(LOWER(moment_name), asset_id, LOWER(tag_value))
+        ON moment_tags(LOWER(moment_name), asset_id, LOWER(category), LOWER(tag_value))
         """
     )
     cur.execute(
@@ -960,9 +962,9 @@ _VALID_MOMENT_TAG_CATS = {"activity", "location", "people", "when", "family_memb
 
 
 def _normalize_unique_moment_tags(items: list) -> list[dict]:
-    """Deduplicate tags by normalized value (and category) so an asset/Moment is never double-tagged with the same tag."""
-    by_val_lc: dict[str, dict] = {}
-    ordered_keys: list[str] = []
+    """Deduplicate tags by (is_featured, normalized value) so Featured tags can reuse Moment tag names."""
+    by_val_lc: dict[tuple[bool, str], dict] = {}
+    ordered_keys: list[tuple[bool, str]] = []
     for t in items or []:
         if isinstance(t, dict):
             raw_cat = t.get("category")
@@ -976,7 +978,7 @@ def _normalize_unique_moment_tags(items: list) -> list[dict]:
         val = re.sub(r"\s+", " ", (raw_val or "").strip())
         if cat not in _VALID_MOMENT_TAG_CATS or not val:
             continue
-        k = val.lower()
+        k = (cat == "featured", val.lower())
         if k not in by_val_lc:
             by_val_lc[k] = {"category": cat, "tag_value": val, "include_in_name": inc}
             ordered_keys.append(k)
@@ -1037,16 +1039,20 @@ def _compute_tag_catalog_by_category(cur: sqlite3.Cursor) -> dict[str, list[dict
 
 
 def _merge_tag_lists(existing_tags: list[dict], incoming_tags: list[dict], removed_lc: set[str]) -> tuple[list[dict], int]:
-    """Merge existing DB tags with incoming UI tags, letting incoming win on category/include_in_name."""
-    merged_by_val: dict[str, dict] = {}
-    ordered_keys: list[str] = []
+    """Merge existing DB tags with incoming UI tags, keeping featured orthogonal to descriptive tags."""
+    merged_by_val: dict[tuple[bool, str], dict] = {}
+    ordered_keys: list[tuple[bool, str]] = []
     preserved_existing = 0
-    incoming_keys = {t["tag_value"].lower() for t in incoming_tags}
+    incoming_keys = {(t["category"] == "featured", t["tag_value"].lower()) for t in incoming_tags}
 
     for et in existing_tags:
-        k = (et.get("tag_value") or "").strip().lower()
-        if not k or k in removed_lc:
+        val_clean = (et.get("tag_value") or "").strip()
+        val_lc = val_clean.lower()
+        cat_lc = str(et.get("category") or "").strip().lower()
+        is_feat = cat_lc == "featured"
+        if not val_lc or (not is_feat and val_lc in removed_lc):
             continue
+        k = (is_feat, val_lc)
         if k not in merged_by_val:
             merged_by_val[k] = {
                 "category": et["category"],
@@ -1058,7 +1064,7 @@ def _merge_tag_lists(existing_tags: list[dict], incoming_tags: list[dict], remov
                 preserved_existing += 1
 
     for nt in incoming_tags:
-        k = nt["tag_value"].lower()
+        k = (nt["category"] == "featured", nt["tag_value"].lower())
         merged_by_val[k] = {
             "category": nt["category"],
             "tag_value": nt["tag_value"],
@@ -1103,12 +1109,15 @@ def save_moment_tags(req: SaveMomentTagsRequest):
 
 
     clean_tags = _normalize_unique_moment_tags(req.tags or [])
-    incoming_lc = {t["tag_value"].lower() for t in clean_tags}
-    removed_lc = {
+    raw_removed_lc = {
         re.sub(r"\s+", " ", (rt or "").strip()).lower()
         for rt in (req.removed_tags or [])
         if (rt or "").strip()
-    } - incoming_lc
+    }
+    incoming_lc = {t["tag_value"].lower() for t in clean_tags if t["category"] != "featured"}
+    incoming_feat_lc = {t["tag_value"].lower() for t in clean_tags if t["category"] == "featured"}
+    incoming_any_lc = incoming_lc | incoming_feat_lc
+    removed_lc = raw_removed_lc - incoming_lc
 
     clean_aids: list[str] = []
     seen_aids: set[str] = set()
@@ -1129,7 +1138,16 @@ def save_moment_tags(req: SaveMomentTagsRequest):
                 moment_is_tagged = _is_moment_tagged(cur, m_name)
                 if not clean_aids:
                     return {"ok": False, "error": "asset_ids is required for asset-level tagging"}
-                feat_removed_lc = removed_lc
+                feat_removed_lc = (
+                    (raw_removed_lc - incoming_feat_lc)
+                    if moment_is_tagged
+                    else (raw_removed_lc - incoming_any_lc)
+                )
+                removed_lc_for_asset = (
+                    (raw_removed_lc - incoming_feat_lc)
+                    if moment_is_tagged
+                    else (raw_removed_lc - incoming_any_lc)
+                )
                 for off in range(0, len(clean_aids), 400):
                     chunk_ids = clean_aids[off : off + 400]
                     ph_ids = ",".join("?" for _ in chunk_ids)
@@ -1171,7 +1189,7 @@ def save_moment_tags(req: SaveMomentTagsRequest):
                         ]
                         incoming_feat = [t for t in clean_tags if t["category"] == "featured"]
                         final_feat = (
-                            _merge_tag_lists(existing_feat, incoming_feat, removed_lc)[0]
+                            _merge_tag_lists(existing_feat, incoming_feat, set())[0]
                             if req.merge_existing
                             else incoming_feat
                         )
@@ -1190,7 +1208,7 @@ def save_moment_tags(req: SaveMomentTagsRequest):
                             )
                     else:
                         aid_tags = (
-                            _merge_tag_lists(existing_aid_tags, clean_tags, removed_lc)[0]
+                            _merge_tag_lists(existing_aid_tags, clean_tags, removed_lc_for_asset)[0]
                             if req.merge_existing
                             else clean_tags
                         )
@@ -1259,6 +1277,7 @@ def save_moment_tags(req: SaveMomentTagsRequest):
                             DELETE FROM moment_tags
                             WHERE TRIM(LOWER(moment_name)) = TRIM(LOWER(?))
                               AND asset_id IN ({ph_ids})
+                              AND LOWER(COALESCE(category, '')) != 'featured'
                               AND LOWER(tag_value) IN ({ph_rem})
                             """,
                             [m_name, *chunk_ids, *sorted_rem],
@@ -1268,6 +1287,7 @@ def save_moment_tags(req: SaveMomentTagsRequest):
                             f"""
                             DELETE FROM moment_tags
                             WHERE asset_id IN ({ph_ids})
+                              AND LOWER(COALESCE(category, '')) != 'featured'
                               AND LOWER(tag_value) IN ({ph_rem})
                             """,
                             [*chunk_ids, *sorted_rem],
@@ -1307,7 +1327,7 @@ def save_moment_tags(req: SaveMomentTagsRequest):
                             "tag_value": re.sub(r"\s+", " ", (val or "").strip()),
                             "include_in_name": bool(inc),
                         }
-                        if not item["tag_value"] or item["tag_value"].lower() in removed_lc:
+                        if not item["tag_value"] or (item["category"] != "featured" and item["tag_value"].lower() in removed_lc):
                             continue
                         existing_by_aid.setdefault(row_aid or "", []).append(item)
                         all_target_existing.append(item)
@@ -1316,7 +1336,7 @@ def save_moment_tags(req: SaveMomentTagsRequest):
                 for aid in clean_aids:
                     meta_items = _media_mod._read_asset_metadata_tags(cur, aid)
                     for m_item in meta_items:
-                        if m_item["tag_value"].lower() in removed_lc:
+                        if m_item["category"] != "featured" and m_item["tag_value"].lower() in removed_lc:
                             continue
                         existing_by_aid.setdefault(aid, []).append(m_item)
                         all_target_existing.append(m_item)

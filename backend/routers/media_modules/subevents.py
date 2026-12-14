@@ -570,7 +570,7 @@ def create_subevent_from_parent(req: m.CreateSubeventRequest):
                             """
                             INSERT INTO moment_tags (moment_name, asset_id, category, tag_value, include_in_name, session_id, updated_at_utc)
                             VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
-                            ON CONFLICT(LOWER(moment_name), asset_id, LOWER(tag_value))
+                            ON CONFLICT(LOWER(moment_name), asset_id, LOWER(category), LOWER(tag_value))
                             DO UPDATE SET category = excluded.category, include_in_name = excluded.include_in_name, session_id = excluded.session_id, updated_at_utc = datetime('now')
                             """,
                             (
