@@ -1039,8 +1039,12 @@ export interface UnifiedGroupingItem {
     avg_score: number;
   }>;
   manually_curated?: boolean;
-  pipeline_version?: 'v1' | 'v2' | 'v3' | 'v4' | null;
+  is_personal_album?: boolean;
+  pipeline_version?: 'v1' | 'v2' | 'v3' | 'v4' | 'personal' | null;
   featured_kind?: 'asset' | 'moment' | 'both' | null;
+  personal_count?: number;
+  personal_album?: string | null;
+  personal_status?: 'queued' | 'exported' | 'imported' | null;
   creators?: string[];
   creator_counts?: Record<string, number>;
   shared_with?: string[];
@@ -1275,7 +1279,7 @@ export interface TopRatedAssetStatusItem {
   curated_album?: string | null;
   organizer_moment_name?: string | null;
   organizer_asset_uuid?: string | null;
-  pipeline_version?: 'v1' | 'v2' | 'v3' | 'v4' | null;
+  pipeline_version?: 'v1' | 'v2' | 'v3' | 'v4' | 'personal' | null;
   featured_kind?: 'asset' | 'moment' | 'both' | null;
   creators?: string[];
   creator_counts?: Record<string, number>;
@@ -1283,6 +1287,8 @@ export interface TopRatedAssetStatusItem {
   pipeline_label?: string | null;
   featured_folders?: string[];
   asset_featured_tags?: string[];
+  personal_album?: string | null;
+  personal_status?: 'queued' | 'exported' | 'imported' | null;
 }
 
 export interface TopRatedAssetsResponse {
@@ -1294,6 +1300,7 @@ export interface TopRatedAssetsResponse {
     unassigned_count: number;
     subevent_count: number;
     umbrella_only_count: number;
+    personal_count?: number;
     filtered_total: number;
   };
   limit?: number;

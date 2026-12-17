@@ -10,6 +10,7 @@ import type {
   UnifiedGroupingItem,
 } from '../types/api.ts';
 import { escapeHtml, formatBytes, formatDuration } from '../utils/formatters.ts';
+import { openPersonalOutboxFolder } from './assetStatusList.ts';
 import { openCleanupPreviewModal } from './cleanup.ts';
 import { openSplitSubeventsModal } from './splitSubeventsModal.ts';
 
@@ -51,6 +52,7 @@ export async function ensureGroupingAssetsLoaded(g: UnifiedGroupingItem): Promis
   }
   if (g.inline_assets) {
     assetsCache.set(g.grouping_id, g.inline_assets);
+    deps.registerUnifiedAssetsForPreview(g.inline_assets, g.name, deps.getAllGroupingsData()?.historical_min || 0.5315);
     return g.inline_assets;
   }
   const qs = new URLSearchParams({ moment_name: g.name });
@@ -104,7 +106,8 @@ export function renderExpandedGroupingBodyHtml(g: UnifiedGroupingItem, assets: U
   if (!assets.length) {
     return '<div class="text-muted font-mono" style="padding: 0.6rem;">No active assets found in this grouping.</div>';
   }
-  const isTaggingCompleteExp = g.kind === 'moment' && Boolean(g.is_tagged);
+  const isPersonalAlbumExp = Boolean(g.is_personal_album);
+  const isTaggingCompleteExp = g.kind === 'moment' && Boolean(g.is_tagged) && !isPersonalAlbumExp;
   const selSet = getOrInitGroupingSelectedSet(
     g.grouping_id,
     assets,
@@ -149,7 +152,9 @@ export function renderExpandedGroupingBodyHtml(g: UnifiedGroupingItem, assets: U
       : '';
 
   const lockedCurateExpBtn = `<button type="button" class="btn btn-xs btn-outline" disabled style="opacity: 0.45; cursor: not-allowed;" title="Locked — complete Moment Tagging (Step 1: Tagging &amp; Moment Creation · Step 2: Merge Event Assets) first before Manual Curation">🔒 Curate (${effectiveExpExp})</button>`;
-  const primaryActionBtn = g.is_deduped_group
+  const primaryActionBtn = isPersonalAlbumExp
+    ? `<button type="button" class="btn btn-xs btn-cyan btn-ugrp-exp-open-personal-outbox" data-album-name="${escapeHtml(g.personal_album || '')}" title="Open Personal Outbox folder for 'Personal/${escapeHtml(g.personal_album || '')}' in Finder">📂 Open Outbox</button>`
+    : g.is_deduped_group
     ? `<button type="button" class="btn btn-xs btn-red btn-ugrp-exp-open-photos" data-is-remove-link="1" data-library-scope="all_media" data-album-name="${escapeHtml(expRemoveAlbum)}" data-full-path="${escapeHtml(expRemovePath)}" data-sample-aid="${escapeHtml(expSampleAid)}" title="${escapeHtml(`Deduped into '${g.duplicate_of_moment || ''}' — open '${expRemoveAlbum}' in All-Media.photoslibrary to manually delete this Moment in Photos`)}">🗑️ Remove in All-Media ↗</button>`
     : g.has_subevents
       ? `${
@@ -333,7 +338,9 @@ export function renderExpandedGroupingBodyHtml(g: UnifiedGroupingItem, assets: U
           <span>Select All</span>
         </label>
         <span class="badge badge-xs badge-green font-mono">${selCount} / ${assets.length} selected</span>
-        ${isTaggingCompleteExp
+        ${isPersonalAlbumExp
+      ? `<span class="badge badge-xs badge-cyan font-mono" title="Routed to MBP Private.photoslibrary — excluded from v4 Featured DB">🔒 MBP Personal/${escapeHtml(g.personal_album || '')}</span>`
+      : isTaggingCompleteExp
       ? `<span class="badge badge-xs badge-purple font-mono" title="Expected curated count = round(ln(${evTotExp})) = ${effectiveLnExp.toFixed(2)}">🎯 Expected Curated: ${effectiveExpExp} (ln ${evTotExp} = ${effectiveLnExp.toFixed(2)})</span>
                <button type="button" class="btn btn-xs ${curatedOnly ? 'btn-purple' : 'btn-outline'} btn-ugrp-curated-only" data-grouping-id="${escapeHtml(g.grouping_id)}">
                  ${curatedOnly ? `★ Curated Only (${selCount})` : '👁️ Curated Only'}
@@ -529,6 +536,13 @@ export function wireExpandedGroupingBodyEvents(bodyEl: HTMLElement, g: UnifiedGr
   bodyEl.querySelector<HTMLButtonElement>('.btn-ugrp-tag-merge')?.addEventListener('click', () => {
     const ids = assets.filter(a => selSet.has(a.asset_id)).map(a => a.asset_id);
     void deps.openResolveDisjointModal(g.name, '', { assetIds: ids, isHistoricalMoment: true });
+  });
+
+  bodyEl.querySelectorAll<HTMLButtonElement>('.btn-ugrp-exp-open-personal-outbox').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      void openPersonalOutboxFolder(btn.dataset.albumName || null, btn);
+    });
   });
 }
 

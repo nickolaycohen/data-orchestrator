@@ -1512,6 +1512,9 @@ router.include_router(_publishing_router)
 from backend.routers.media_modules.v4_publishing import router as _v4_publishing_router
 
 router.include_router(_v4_publishing_router)
+from backend.routers.media_modules.personal_branch import router as _personal_branch_router
+
+router.include_router(_personal_branch_router)
 from backend.routers.media_modules.sharing_contacts import router as _sharing_contacts_router
 
 router.include_router(_sharing_contacts_router)

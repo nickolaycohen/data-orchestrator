@@ -88,6 +88,7 @@ def get_all_unified_groupings():
                     FROM media_organizer_albums moa
                     LEFT JOIN media_organizer_album_assets moaa ON moaa.album_pk = moa.album_pk
                     WHERE moa.is_folder = 0
+                      AND LOWER(TRIM(COALESCE(moa.parent_folder_name, ''))) != 'printout'
                       AND LOWER(TRIM(COALESCE(moa.album_name, ''))) NOT IN ('', 'ignore', 'skippublishing', 'topscore excluded', 'highrated assets')
                     """
                 ).fetchall():
@@ -295,6 +296,16 @@ def get_all_unified_groupings():
                             pub_sf_url_by_lc[lc] = purl_clean
                     if pub_utc and pub_utc > last_pub_by_lc.get(lc, ""):
                         last_pub_by_lc[lc] = pub_utc
+            except sqlite3.OperationalError:
+                pass
+
+            personal_by_aid: dict[str, tuple[str, str]] = {}
+            try:
+                for pr_aid, pr_alb, pr_st in cur.execute(
+                    "SELECT asset_id, album_name, status FROM personal_library_routing WHERE TRIM(COALESCE(asset_id, '')) != ''"
+                ).fetchall():
+                    if pr_aid and pr_alb:
+                        personal_by_aid[str(pr_aid).strip()] = (str(pr_alb).strip(), str(pr_st or "queued").strip())
             except sqlite3.OperationalError:
                 pass
 
@@ -867,6 +878,25 @@ def get_all_unified_groupings():
                 man_cur_flag = bool(curation_matches_log and (cm.get("manually_curated") or (in_org_lib and cur_cnt > 0)))
                 photos_cur_exists = bool(cm.get("curated_exists") or 0)
                 explicit_pv = str(cm.get("pipeline_version") or "").strip().lower()
+                personal_alb_counts: dict[str, int] = {}
+                personal_statuses: set[str] = set()
+                personal_count_grp = 0
+                for aid in valid_members:
+                    p_info = personal_by_aid.get(aid)
+                    if p_info:
+                        personal_count_grp += 1
+                        personal_alb_counts[p_info[0]] = personal_alb_counts.get(p_info[0], 0) + 1
+                        personal_statuses.add(p_info[1])
+                personal_album_grp = (
+                    max(personal_alb_counts.items(), key=lambda kv: (kv[1], kv[0].lower()))[0]
+                    if personal_alb_counts
+                    else None
+                )
+                personal_status_grp = (
+                    "imported"
+                    if personal_statuses == {"imported"}
+                    else ("exported" if "exported" in personal_statuses else ("queued" if "queued" in personal_statuses else None))
+                )
                 if explicit_pv == "v4" or in_featured_parent:
                     pipeline_ver = "v4"
                     pipeline_lbl = "v4 · Featured DB"
@@ -875,6 +905,10 @@ def get_all_unified_groupings():
                         if (in_featured_parent and lc in featured_cat_names_lc)
                         else ("moment" if in_featured_parent else None)
                     )
+                elif personal_count_grp > 0 and personal_count_grp >= max(1, cur_cnt if cur_cnt > 0 else total_cnt):
+                    pipeline_ver = "personal"
+                    pipeline_lbl = "🔒 Personal"
+                    featured_kind = None
                 elif not in_org_lib and not bool(cm.get("manually_curated")):
                     pipeline_ver = "v1"
                     pipeline_lbl = "v1 · All-Media"
@@ -984,6 +1018,9 @@ def get_all_unified_groupings():
                         "pipeline_version": pipeline_ver,
                         "pipeline_label": pipeline_lbl,
                         "featured_kind": featured_kind,
+                        "personal_count": personal_count_grp,
+                        "personal_album": personal_album_grp,
+                        "personal_status": personal_status_grp,
                         "creators": mom_creators_sorted,
                         "creator_counts": mom_creator_counts,
                         "shared_with": cm.get("shared_with") or [],
@@ -1231,6 +1268,194 @@ def get_all_unified_groupings():
                     }
                 )
 
+            # 7. Add standalone Personal Library Branch cards from personal_library_routing (keeps curated_moments untouched)
+            personal_albums_by_lc: dict[str, dict] = {}
+            for p_aid, (p_alb, p_st) in personal_by_aid.items():
+                if p_aid not in asset_info_map:
+                    continue
+                p_lc = p_alb.strip().lower()
+                if not p_lc:
+                    continue
+                bucket = personal_albums_by_lc.setdefault(
+                    p_lc,
+                    {"album_name": p_alb.strip(), "members": []},
+                )
+                bucket["members"].append((p_aid, p_st))
+
+            for p_lc, p_bucket in personal_albums_by_lc.items():
+                p_alb_name = p_bucket["album_name"]
+                members_sorted = sorted(
+                    p_bucket["members"],
+                    key=lambda item: (-asset_info_map[item[0]][1], asset_info_map[item[0]][2], asset_info_map[item[0]][0]),
+                )
+                if not members_sorted:
+                    continue
+                p_scores = [asset_info_map[aid][1] for aid, _ in members_sorted]
+                p_total = len(members_sorted)
+                p_qual_scores = [s for s in p_scores if s > hist_min]
+                p_qual = len(p_qual_scores)
+                p_avg = sum(p_scores) / p_total if p_total else 0.0
+                p_qual_avg = sum(p_qual_scores) / len(p_qual_scores) if p_qual_scores else p_avg
+                p_min = min(p_scores) if p_scores else 0.0
+                p_max = max(p_scores) if p_scores else 0.0
+                p_rank = p_qual_avg * math.log(max(1, p_total) + 1)
+
+                p_dates = sorted(
+                    asset_info_map[aid][2][:10]
+                    for aid, _ in members_sorted
+                    if asset_info_map[aid][2] and len(asset_info_map[aid][2]) >= 10
+                )
+                p_earliest = p_dates[0] if p_dates else ""
+                p_date_range = (
+                    f"{p_dates[0]} .. {p_dates[-1]}"
+                    if len(p_dates) > 1 and p_dates[0] != p_dates[-1]
+                    else (p_dates[0] if p_dates else "—")
+                )
+
+                p_b_counts: dict[str, int] = {}
+                p_creator_counts: dict[str, int] = {}
+                p_inline_assets: list[dict] = []
+                p_st_counts = {"imported": 0, "exported": 0, "queued": 0}
+                for aid, st_val in members_sorted:
+                    fn_p, sc_p, dt_p, mo_p, _, m_type_p = asset_info_map[aid]
+                    if mo_p:
+                        p_b_counts[mo_p] = p_b_counts.get(mo_p, 0) + 1
+                    c_nm_p = asset_creator_map.get(aid, "Shared/Other")
+                    p_creator_counts[c_nm_p] = p_creator_counts.get(c_nm_p, 0) + 1
+                    st_k = st_val if st_val in p_st_counts else "queued"
+                    p_st_counts[st_k] += 1
+                    org_refs_p = org_folders_by_src_aid.get(aid, [])
+                    p_inline_assets.append(
+                        {
+                            "asset_id": aid,
+                            "original_filename": fn_p,
+                            "score_normalized": round(sc_p, 4),
+                            "qualified": sc_p > hist_min,
+                            "date_created_utc": dt_p,
+                            "month": mo_p,
+                            "batch_status": batch_status_by_month.get(mo_p, "—"),
+                            "media_type": m_type_p,
+                            "primary_owner": c_nm_p,
+                            "is_duplicate_copy": False,
+                            "duplicate_keeper_filename": "",
+                            "duplicate_keeper_moment": "",
+                            "in_moments": False,
+                            "in_to_be_curated": False,
+                            "in_curated": False,
+                            "is_published": False,
+                            "in_organizer_library": aid in mapped_src_aids,
+                            "organizer_folders": [x["full_path"] for x in org_refs_p],
+                            "asset_tags": [],
+                        }
+                    )
+
+                p_creators_sorted = sorted(
+                    p_creator_counts.keys(),
+                    key=lambda c: (1 if c == "Shared/Other" else 0, -p_creator_counts[c], c.lower()),
+                )
+                p_batches = [
+                    {"month": mo_k, "status_code": batch_status_by_month.get(mo_k, "—"), "count": p_b_counts[mo_k]}
+                    for mo_k in sorted(p_b_counts.keys())
+                ]
+                status_parts = [
+                    f"{p_st_counts[k]} {k}"
+                    for k in ("imported", "exported", "queued")
+                    if p_st_counts[k] > 0
+                ]
+                eff_p_status = (
+                    "imported"
+                    if p_st_counts["imported"] == p_total
+                    else ("exported" if p_st_counts["exported"] > 0 else "queued")
+                )
+                by_status_counts["Personal"] = by_status_counts.get("Personal", 0) + 1
+                unified_groupings.append(
+                    {
+                        "grouping_id": f"personal::{p_alb_name}",
+                        "kind": "moment",
+                        "is_personal_album": True,
+                        "name": f"Personal/{p_alb_name}",
+                        "moment_status": "Personal",
+                        "status_detail": f"MBP Private.photoslibrary · {', '.join(status_parts) if status_parts else f'{p_total} routed'}",
+                        "is_disjoint": False,
+                        "is_duplicate_group": False,
+                        "is_deduped_group": False,
+                        "has_subevents": False,
+                        "parent_moment_name": "",
+                        "unsplit_assets_count": 0,
+                        "subevents": [],
+                        "manually_curated": False,
+                        "pipeline_version": "personal",
+                        "pipeline_label": "🔒 Personal",
+                        "featured_kind": None,
+                        "personal_count": p_total,
+                        "personal_album": p_alb_name,
+                        "personal_status": eff_p_status,
+                        "creators": p_creators_sorted,
+                        "creator_counts": p_creator_counts,
+                        "shared_with": [],
+                        "curation_matches_log": False,
+                        "curation_mismatch_count": 0,
+                        "can_publish_str": "—",
+                        "can_publish_ok": False,
+                        "pending_publish_count": 0,
+                        "propose_next_count": 0,
+                        "propose_next_str": "—",
+                        "proposed_publish_preview": [],
+                        "parent_folders": [],
+                        "photos_folders": [],
+                        "organizer_target_folders": [],
+                        "source_all_media_folders": [],
+                        "in_organizer_library": False,
+                        "organizer_mapped_count": 0,
+                        "curated_folder_exists": False,
+                        "published_folder_exists": False,
+                        "pub_rec_folder_exists": False,
+                        "total_assets": p_total,
+                        "event_total_assets": p_total,
+                        "expected_curated_count": p_total,
+                        "expected_curated_ln": round(math.log(max(1, p_total)), 2),
+                        "qualified_assets": p_qual,
+                        "unique_count": p_total,
+                        "curated_count": 0,
+                        "to_be_curated_count": 0,
+                        "published_count": 0,
+                        "shutterfly_count": 0,
+                        "youtube_count": 0,
+                        "shutterfly_url": "",
+                        "youtube_url": "",
+                        "published_at_local": "",
+                        "duplicate_count": 0,
+                        "avg_score": round(p_avg, 4),
+                        "curated_avg_score": 0.0,
+                        "featured_count": 0,
+                        "featured_avg_score": 0.0,
+                        "featured_min_score": 0.0,
+                        "featured_max_score": 0.0,
+                        "qualified_avg_score": round(p_qual_avg, 4),
+                        "min_score": round(p_min, 4),
+                        "max_score": round(p_max, 4),
+                        "rank_score": round(p_rank, 4),
+                        "earliest_date": p_earliest,
+                        "date_range": p_date_range,
+                        "batches": p_batches,
+                        "is_tagged": True,
+                        "paradigm_confirmed": True,
+                        "tag_summary": f"MBP Personal/{p_alb_name}",
+                        "asset_filenames": [x["original_filename"] for x in p_inline_assets if x["original_filename"]],
+                        "asset_ids": [x["asset_id"] for x in p_inline_assets if x["asset_id"]],
+                        "preview_assets": [
+                            {
+                                "asset_id": x["asset_id"],
+                                "filename": x["original_filename"],
+                                "score": x["score_normalized"],
+                                "media_type": x["media_type"],
+                            }
+                            for x in p_inline_assets[:6]
+                        ],
+                        "inline_assets": p_inline_assets,
+                    }
+                )
+
             # Initial canonical sort before detecting subset / duplicate All-Media Moment groups:
             # Prefer new-format Moment names (e.g. 'Fishing at Manasquan Inlet - Summer 2024') over legacy date-prefixed names ('2024-06-21 - Manasquan')
             def _canonical_group_sort_key(g: dict) -> tuple:
@@ -1276,7 +1501,7 @@ def get_all_unified_groupings():
 
             seen_true_moments: list[tuple[str, set[str], bool]] = []
             for g in unified_groupings:
-                if g.get("kind") != "moment":
+                if g.get("kind") != "moment" or g.get("is_personal_album"):
                     continue
                 lc_g = g["name"].lower()
                 if g.get("is_deduped_group"):

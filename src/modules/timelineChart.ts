@@ -4,30 +4,30 @@ import { openCleanupPreviewModal } from './cleanup.ts';
 export interface TimelineRawRow {
   month: string;
   total: number;
+  enriched: number;
   featured: number;
-  published?: number;
 }
 
 interface TimelineBucket {
   label: string;
   shortLabel?: string;
   total: number;
+  enriched: number;
   featured: number;
-  published: number;
 }
 
 interface TimelineDailyBucket {
   day: string;
   total: number;
+  enriched: number;
   featured: number;
-  published: number;
 }
 
 interface TimelineDetailMoment {
   moment_name: string;
   total_assets: number;
+  enriched_assets: number;
   featured_assets: number;
-  published_assets: number;
   avg_score: number;
   memory_stage: string;
   pipeline_version: string;
@@ -43,8 +43,8 @@ interface TimelineDetailAsset {
   day: string;
   score_normalized: number;
   moment_name: string;
+  is_enriched: boolean;
   is_featured: boolean;
-  is_published: boolean;
   featured_folders: string[];
   camera_model: string;
   media_type: 'photo' | 'video';
@@ -57,8 +57,8 @@ interface TimelineDetailResponse {
     period: string;
     granularity: 'month' | 'year';
     total: number;
+    enriched: number;
     featured: number;
-    published: number;
     moments_count: number;
     avg_score: number;
     date_min: string;
@@ -86,7 +86,7 @@ let mediaTimelineGranularity: 'month' | 'year' = 'month';
 let zoomYear: string | null = null;
 let selectedPeriod: string | null = null;
 let selectedDay: string | null = null;
-let detailFilter: 'all' | 'published' | 'featured' = 'all';
+let detailFilter: 'all' | 'featured' | 'enriched' = 'all';
 let isDetailOpen = false;
 let detailLoadingPeriod: string | null = null;
 const detailCache = new Map<string, TimelineDetailResponse>();
@@ -225,8 +225,8 @@ function selectPeriodAndZoom(label: string): void {
 export function renderMediaTimelineChart(): void {
   const chartEl = document.getElementById('media-stats-timeline-chart');
   const totPill = document.getElementById('media-timeline-total-pill');
+  const enrPill = document.getElementById('media-timeline-enriched-pill');
   const featPill = document.getElementById('media-timeline-featured-pill');
-  const pubPill = document.getElementById('media-timeline-published-pill');
   const readoutEl = document.getElementById('media-timeline-hover-readout');
   if (!chartEl) return;
 
@@ -252,8 +252,8 @@ export function renderMediaTimelineChart(): void {
         label: mKey,
         shortLabel: abbr,
         total: row?.total || 0,
+        enriched: row?.enriched || 0,
         featured: row?.featured || 0,
-        published: row?.published || 0,
       };
     });
   } else if (mediaTimelineGranularity === 'year') {
@@ -261,10 +261,10 @@ export function renderMediaTimelineChart(): void {
     mediaTimelineRaw.forEach(r => {
       const y = (r.month || '').slice(0, 4);
       if (!y) return;
-      const cur = byYear.get(y) || { label: y, total: 0, featured: 0, published: 0 };
+      const cur = byYear.get(y) || { label: y, total: 0, enriched: 0, featured: 0 };
       cur.total += r.total || 0;
+      cur.enriched += r.enriched || 0;
       cur.featured += r.featured || 0;
-      cur.published += r.published || 0;
       byYear.set(y, cur);
     });
     buckets = Array.from(byYear.values()).sort((a, b) => a.label.localeCompare(b.label));
@@ -272,32 +272,32 @@ export function renderMediaTimelineChart(): void {
     buckets = mediaTimelineRaw.map(r => ({
       label: r.month,
       total: r.total || 0,
+      enriched: r.enriched || 0,
       featured: r.featured || 0,
-      published: r.published || 0,
     }));
   }
 
   const sumTotal = buckets.reduce((s, b) => s + b.total, 0);
+  const sumEnriched = buckets.reduce((s, b) => s + b.enriched, 0);
   const sumFeatured = buckets.reduce((s, b) => s + b.featured, 0);
-  const sumPublished = buckets.reduce((s, b) => s + b.published, 0);
+  const enrPctAll = sumTotal > 0 ? ((sumEnriched / sumTotal) * 100).toFixed(1) : '0.0';
   const featPctAll = sumTotal > 0 ? ((sumFeatured / sumTotal) * 100).toFixed(1) : '0.0';
-  const pubPctAll = sumTotal > 0 ? ((sumPublished / sumTotal) * 100).toFixed(1) : '0.0';
   if (totPill) {
     totPill.textContent = `${zoomYear ? `${zoomYear} ` : ''}Tot: ${sumTotal.toLocaleString()}`;
-    totPill.title = `Total Assets: ${sumTotal.toLocaleString()}`;
+    totPill.title = `Total Assets in Library: ${sumTotal.toLocaleString()}`;
+  }
+  if (enrPill) {
+    enrPill.textContent = `Enr: ${sumEnriched.toLocaleString()} (${enrPctAll}%)`;
+    enrPill.title = `Google AI Enriched Assets: ${sumEnriched.toLocaleString()} (${enrPctAll}%)`;
   }
   if (featPill) {
     featPill.textContent = `Feat: ${sumFeatured.toLocaleString()} (${featPctAll}%)`;
-    featPill.title = `Featured Assets: ${sumFeatured.toLocaleString()} (${featPctAll}%)`;
-  }
-  if (pubPill) {
-    pubPill.textContent = `Pub: ${sumPublished.toLocaleString()} (${pubPctAll}%)`;
-    pubPill.title = `Published (v3/v4) Assets: ${sumPublished.toLocaleString()} (${pubPctAll}%)`;
+    featPill.title = `Featured Assets (v3/v4): ${sumFeatured.toLocaleString()} (${featPctAll}%)`;
   }
 
   const maxTotal = Math.max(1, ...buckets.map(b => b.total));
+  const maxEnriched = Math.max(1, ...buckets.map(b => b.enriched));
   const maxFeatured = Math.max(1, ...buckets.map(b => b.featured));
-  const maxPublished = Math.max(1, ...buckets.map(b => b.published));
 
   const n = buckets.length;
   const colStep = zoomYear
@@ -314,13 +314,13 @@ export function renderMediaTimelineChart(): void {
   const padR = 14;
   const svgW = Math.max(680, padL + n * colStep + padR);
 
-  const pubTop = 12;
-  const pubH = 42;
-  const pubBase = pubTop + pubH;
-
-  const featTop = 68;
-  const featH = 52;
+  const featTop = 12;
+  const featH = 42;
   const featBase = featTop + featH;
+
+  const enrTop = 68;
+  const enrH = 52;
+  const enrBase = enrTop + enrH;
 
   const totTop = 136;
   const totH = 90;
@@ -334,30 +334,30 @@ export function renderMediaTimelineChart(): void {
   buckets.forEach((b, idx) => {
     const x = padL + idx * colStep;
     const barX = zoomYear ? x + Math.floor((colStep - barW) / 2) : x;
-    const pBarH = b.published > 0 ? Math.max(2, Math.round((b.published / maxPublished) * pubH)) : 0;
     const fBarH = b.featured > 0 ? Math.max(2, Math.round((b.featured / maxFeatured) * featH)) : 0;
+    const eBarH = b.enriched > 0 ? Math.max(2, Math.round((b.enriched / maxEnriched) * enrH)) : 0;
     const tBarH = b.total > 0 ? Math.max(2, Math.round((b.total / maxTotal) * totH)) : 0;
-    const pY = pubBase - pBarH;
     const fY = featBase - fBarH;
+    const eY = enrBase - eBarH;
     const tY = totBase - tBarH;
-    const pct = b.total > 0 ? ((b.featured / b.total) * 100).toFixed(1) : '0.0';
+    const enrPct = b.total > 0 ? ((b.enriched / b.total) * 100).toFixed(1) : '0.0';
     const isSelected = Boolean(selectedPeriod && (b.label === selectedPeriod || (zoomYear === selectedPeriod && selectedPeriod.length === 4)));
     const backdropRect = b.label === selectedPeriod
-      ? `<rect class="tl-col-sel" x="${x + 1}" y="${pubTop - 4}" width="${Math.max(4, colStep - 2)}" height="${totBase - pubTop + 8}" rx="3" fill="rgba(56, 189, 248, 0.14)" stroke="rgba(56, 189, 248, 0.48)" stroke-width="1" />`
-      : `<rect x="${x}" y="${pubTop}" width="${colStep}" height="${totBase - pubTop}" fill="transparent" />`;
+      ? `<rect class="tl-col-sel" x="${x + 1}" y="${featTop - 4}" width="${Math.max(4, colStep - 2)}" height="${totBase - featTop + 8}" rx="3" fill="rgba(56, 189, 248, 0.14)" stroke="rgba(56, 189, 248, 0.48)" stroke-width="1" />`
+      : `<rect x="${x}" y="${featTop}" width="${colStep}" height="${totBase - featTop}" fill="transparent" />`;
 
     const labelTopSvg = zoomYear && b.total > 0
       ? `<text x="${barX + barW / 2}" y="${tY - 3}" text-anchor="middle" fill="#94a3b8" font-size="8.5" font-family="ui-monospace, monospace">${b.total >= 1000 ? `${(b.total / 1000).toFixed(1)}k` : b.total}</text>`
       : '';
 
     barsSvg.push(
-      `<g class="tl-col" data-label="${escapeHtml(b.label)}" data-total="${b.total}" data-featured="${b.featured}" data-published="${b.published}" data-pct="${pct}" data-selected="${isSelected ? '1' : '0'}" style="cursor: pointer;">` +
+      `<g class="tl-col" data-label="${escapeHtml(b.label)}" data-total="${b.total}" data-enriched="${b.enriched}" data-featured="${b.featured}" data-enr-pct="${enrPct}" data-selected="${isSelected ? '1' : '0'}" style="cursor: pointer;">` +
         backdropRect +
-        (pBarH > 0
-          ? `<rect class="tl-bar-pub" x="${barX}" y="${pY}" width="${barW}" height="${pBarH}" rx="1.5" fill="#fbbf24" opacity="${isSelected ? '1' : '0.92'}" />`
-          : '') +
         (fBarH > 0
-          ? `<rect class="tl-bar-feat" x="${barX}" y="${fY}" width="${barW}" height="${fBarH}" rx="1.5" fill="#34d399" opacity="${isSelected ? '1' : '0.92'}" />`
+          ? `<rect class="tl-bar-feat" x="${barX}" y="${fY}" width="${barW}" height="${fBarH}" rx="1.5" fill="#fbbf24" opacity="${isSelected ? '1' : '0.92'}" />`
+          : '') +
+        (eBarH > 0
+          ? `<rect class="tl-bar-enr" x="${barX}" y="${eY}" width="${barW}" height="${eBarH}" rx="1.5" fill="#34d399" opacity="${isSelected ? '1' : '0.92'}" />`
           : '') +
         (tBarH > 0
           ? `<rect class="tl-bar-tot" x="${barX}" y="${tY}" width="${barW}" height="${tBarH}" rx="1.5" fill="#818cf8" opacity="${isSelected ? '1' : '0.88'}" />`
@@ -387,13 +387,13 @@ export function renderMediaTimelineChart(): void {
 
   chartEl.innerHTML = `
     <svg width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" style="display: block; min-width: 100%;">
-      <text x="4" y="${pubTop + 8}" fill="#fbbf24" font-size="9" font-family="ui-monospace, monospace">📢 ${maxPublished.toLocaleString()}</text>
-      <text x="4" y="${pubBase - 2}" fill="#64748b" font-size="8.5" font-family="ui-monospace, monospace">Pub (v3/4)</text>
-      <line x1="${padL}" y1="${pubBase}" x2="${svgW - padR}" y2="${pubBase}" stroke="rgba(251,191,36,0.28)" stroke-width="1" />
-
-      <text x="4" y="${featTop + 8}" fill="#34d399" font-size="9" font-family="ui-monospace, monospace">★ ${maxFeatured.toLocaleString()}</text>
+      <text x="4" y="${featTop + 8}" fill="#fbbf24" font-size="9" font-family="ui-monospace, monospace">🌟 ${maxFeatured.toLocaleString()}</text>
       <text x="4" y="${featBase - 2}" fill="#64748b" font-size="8.5" font-family="ui-monospace, monospace">Featured</text>
-      <line x1="${padL}" y1="${featBase}" x2="${svgW - padR}" y2="${featBase}" stroke="rgba(52,211,153,0.28)" stroke-width="1" />
+      <line x1="${padL}" y1="${featBase}" x2="${svgW - padR}" y2="${featBase}" stroke="rgba(251,191,36,0.28)" stroke-width="1" />
+
+      <text x="4" y="${enrTop + 8}" fill="#34d399" font-size="9" font-family="ui-monospace, monospace">✨ ${maxEnriched.toLocaleString()}</text>
+      <text x="4" y="${enrBase - 2}" fill="#64748b" font-size="8.5" font-family="ui-monospace, monospace">Enriched</text>
+      <line x1="${padL}" y1="${enrBase}" x2="${svgW - padR}" y2="${enrBase}" stroke="rgba(52,211,153,0.28)" stroke-width="1" />
 
       <text x="4" y="${totTop + 8}" fill="#a5b4fc" font-size="9" font-family="ui-monospace, monospace">${maxTotal.toLocaleString()}</text>
       <text x="4" y="${totBase - 2}" fill="#64748b" font-size="8.5" font-family="ui-monospace, monospace">Total</text>
@@ -408,21 +408,21 @@ export function renderMediaTimelineChart(): void {
     g.addEventListener('mouseenter', () => {
       const lbl = g.dataset.label || '';
       const tot = Number(g.dataset.total || '0');
+      const enr = Number(g.dataset.enriched || '0');
       const feat = Number(g.dataset.featured || '0');
-      const pub = Number(g.dataset.published || '0');
-      const pct = g.dataset.pct || '0.0';
+      const enrPct = g.dataset.enrPct || '0.0';
       if (readoutEl) {
-        const msg = `${lbl} · Tot: ${tot.toLocaleString()} · Feat: ${feat.toLocaleString()} (${pct}%) · Pub: ${pub.toLocaleString()}`;
+        const msg = `${lbl} · Tot: ${tot.toLocaleString()} · Enr: ${enr.toLocaleString()} (${enrPct}%) · Feat: ${feat.toLocaleString()}`;
         readoutEl.textContent = msg;
         readoutEl.title = `${msg} · Click to inspect`;
         readoutEl.style.color = '#e2e8f0';
       }
-      g.querySelectorAll('rect.tl-bar-pub, rect.tl-bar-feat, rect.tl-bar-tot').forEach(r => r.setAttribute('opacity', '1'));
+      g.querySelectorAll('rect.tl-bar-feat, rect.tl-bar-enr, rect.tl-bar-tot').forEach(r => r.setAttribute('opacity', '1'));
     });
     g.addEventListener('mouseleave', () => {
       const keepBright = g.dataset.selected === '1';
-      g.querySelectorAll('rect.tl-bar-pub').forEach(r => r.setAttribute('opacity', keepBright ? '1' : '0.92'));
       g.querySelectorAll('rect.tl-bar-feat').forEach(r => r.setAttribute('opacity', keepBright ? '1' : '0.92'));
+      g.querySelectorAll('rect.tl-bar-enr').forEach(r => r.setAttribute('opacity', keepBright ? '1' : '0.92'));
       g.querySelectorAll('rect.tl-bar-tot').forEach(r => r.setAttribute('opacity', keepBright ? '1' : '0.88'));
     });
     g.addEventListener('click', () => {
@@ -504,16 +504,16 @@ function renderDailyMiniSvg(daily: TimelineDailyBucket[]): string {
   const cols = daily.map((d, idx) => {
     const x = 8 + idx * step;
     const hTot = d.total > 0 ? Math.max(3, Math.round((d.total / maxTot) * 34)) : 0;
+    const hEnr = d.enriched > 0 ? Math.max(3, Math.round((d.enriched / maxTot) * 34)) : 0;
     const hFeat = d.featured > 0 ? Math.max(3, Math.round((d.featured / maxTot) * 34)) : 0;
-    const hPub = d.published > 0 ? Math.max(3, Math.round((d.published / maxTot) * 34)) : 0;
     const dayNum = d.day.slice(8, 10) || d.day;
     const isSel = selectedDay === d.day;
     return `
-      <g class="tl-day-col" data-day="${escapeHtml(d.day)}" style="cursor: pointer;" title="${escapeHtml(d.day)} · Total: ${d.total} · Featured: ${d.featured} · Published: ${d.published}">
+      <g class="tl-day-col" data-day="${escapeHtml(d.day)}" style="cursor: pointer;" title="${escapeHtml(d.day)} · Total: ${d.total} · Enriched: ${d.enriched} · Featured: ${d.featured}">
         <rect x="${x - 1}" y="4" width="${step}" height="${svgH - 4}" rx="2" fill="${isSel ? 'rgba(56, 189, 248, 0.18)' : 'transparent'}" stroke="${isSel ? 'rgba(56, 189, 248, 0.55)' : 'none'}" />
         ${hTot > 0 ? `<rect x="${x}" y="${base - hTot}" width="${bw}" height="${hTot}" rx="1.5" fill="#818cf8" opacity="0.72" />` : ''}
-        ${hFeat > 0 ? `<rect x="${x}" y="${base - hFeat}" width="${bw}" height="${hFeat}" rx="1.5" fill="#34d399" opacity="0.92" />` : ''}
-        ${hPub > 0 ? `<rect x="${x}" y="${base - hPub}" width="${bw}" height="${hPub}" rx="1.5" fill="#fbbf24" opacity="0.96" />` : ''}
+        ${hEnr > 0 ? `<rect x="${x}" y="${base - hEnr}" width="${bw}" height="${hEnr}" rx="1.5" fill="#34d399" opacity="0.92" />` : ''}
+        ${hFeat > 0 ? `<rect x="${x}" y="${base - hFeat}" width="${bw}" height="${hFeat}" rx="1.5" fill="#fbbf24" opacity="0.96" />` : ''}
         <text x="${x + bw / 2}" y="${base + 12}" text-anchor="middle" fill="${isSel ? '#38bdf8' : '#94a3b8'}" font-weight="${isSel ? '700' : '400'}" font-size="8.5" font-family="ui-monospace, monospace">${escapeHtml(dayNum)}</text>
       </g>
     `;
@@ -522,7 +522,7 @@ function renderDailyMiniSvg(daily: TimelineDailyBucket[]): string {
   return `
     <div style="margin-bottom: 0.65rem; padding: 0.45rem 0.55rem; border-radius: var(--radius-sm); background: rgba(2, 6, 23, 0.42); border: 1px solid var(--border-subtle); overflow-x: auto;">
       <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.3rem; flex-wrap: wrap;">
-        <span class="font-mono text-muted" style="font-size: 0.68rem;">📆 Daily Breakdown — click a day bar to filter Featured &amp; Published assets below</span>
+        <span class="font-mono text-muted" style="font-size: 0.68rem;">📆 Daily Breakdown — click a day bar to filter Featured &amp; Enriched assets below</span>
         ${selectedDay ? `<button type="button" class="btn btn-xs btn-outline" id="tl-clear-day-filter">Day: ${escapeHtml(selectedDay)} ✕</button>` : ''}
       </div>
       <svg width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" style="display: block;">${cols}</svg>
@@ -541,13 +541,13 @@ function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
 
   const filteredAssets = allAssets.filter(a => {
     if (selectedDay && a.day !== selectedDay) return false;
-    if (detailFilter === 'published') return a.is_published;
     if (detailFilter === 'featured') return a.is_featured;
+    if (detailFilter === 'enriched') return a.is_enriched;
     return true;
   });
 
-  const pubCnt = allAssets.filter(a => (!selectedDay || a.day === selectedDay) && a.is_published).length;
   const featCnt = allAssets.filter(a => (!selectedDay || a.day === selectedDay) && a.is_featured).length;
+  const enrCnt = allAssets.filter(a => (!selectedDay || a.day === selectedDay) && a.is_enriched).length;
   const allCnt = allAssets.filter(a => !selectedDay || a.day === selectedDay).length;
 
   const momentsHtml = !moments.length
@@ -578,7 +578,7 @@ function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
                   <div style="display: flex; align-items: center; gap: 0.3rem; flex-wrap: wrap; margin-top: 0.18rem;">
                     <span class="badge badge-xs badge-outline font-mono">${escapeHtml(m.memory_stage)}</span>
                     <span class="badge badge-xs ${pipeBadgeClass} font-mono">${escapeHtml(m.pipeline_version)}</span>
-                    <span class="font-mono text-muted" style="font-size: 0.64rem;">★ ${m.featured_assets} · 📢 ${m.published_assets} · ${m.total_assets} tot · ${m.avg_score.toFixed(3)}</span>
+                    <span class="font-mono text-muted" style="font-size: 0.64rem;">🌟 ${m.featured_assets} · ✨ ${m.enriched_assets} · ${m.total_assets} tot · ${m.avg_score.toFixed(3)}</span>
                   </div>
                 </div>
               </div>
@@ -594,12 +594,12 @@ function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
         .join('')}</div>`;
 
   const assetsHtml = !filteredAssets.length
-    ? '<div class="text-muted font-mono" style="font-size: 0.7rem; padding: 0.35rem 0;">No Featured or Published assets match the current filter in this period.</div>'
+    ? '<div class="text-muted font-mono" style="font-size: 0.7rem; padding: 0.35rem 0;">No Featured or Enriched assets match the current filter in this period.</div>'
     : `<div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 0.45rem;">${filteredAssets
         .map(a => {
           const statusBadges = [
-            a.is_published ? '<span class="badge badge-xs badge-amber font-mono">📢 Pub</span>' : '',
-            a.is_featured ? '<span class="badge badge-xs badge-green font-mono">★ Feat</span>' : '',
+            a.is_featured ? '<span class="badge badge-xs badge-amber font-mono">🌟 Feat</span>' : '',
+            a.is_enriched ? '<span class="badge badge-xs badge-green font-mono">✨ Enr</span>' : '',
           ].filter(Boolean).join('');
           const folderNote = a.featured_folders.length
             ? `<div class="font-mono" style="font-size: 0.61rem; color: #6ee7b7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(a.featured_folders.join(' | '))}">📁 ${escapeHtml(a.featured_folders[0])}</div>`
@@ -633,8 +633,8 @@ function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
         <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
           <strong style="font-size: 0.82rem; color: #f8fafc;">📅 ${escapeHtml(s.period)} Breakdown</strong>
           <span class="badge badge-xs badge-purple font-mono">Total: ${s.total.toLocaleString()}</span>
-          <span class="badge badge-xs badge-green font-mono">Featured: ${s.featured.toLocaleString()}</span>
-          <span class="badge badge-xs badge-amber font-mono">Published: ${s.published.toLocaleString()}</span>
+          <span class="badge badge-xs badge-green font-mono">Enriched: ${s.enriched.toLocaleString()}</span>
+          <span class="badge badge-xs badge-amber font-mono">Featured: ${s.featured.toLocaleString()}</span>
           <span class="badge badge-xs badge-cyan font-mono">Moments: ${s.moments_count.toLocaleString()}</span>
           <span class="badge badge-xs badge-outline font-mono">Avg Score: ${s.avg_score.toFixed(4)}</span>
         </div>
@@ -650,11 +650,11 @@ function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
 
       <div>
         <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.4rem;">
-          <span class="font-mono text-muted" style="font-size: 0.7rem; font-weight: 600;">🌟 Featured &amp; Published Assets (${filteredAssets.length})</span>
+          <span class="font-mono text-muted" style="font-size: 0.7rem; font-weight: 600;">🌟 Featured &amp; Enriched Assets (${filteredAssets.length})</span>
           <div class="cleanup-filter-group" style="padding: 0.1rem 0.22rem;">
             <button type="button" class="cleanup-preview-sort-btn tl-asset-filter-btn ${detailFilter === 'all' ? 'active' : ''}" data-tl-filter="all">All (${allCnt})</button>
-            <button type="button" class="cleanup-preview-sort-btn tl-asset-filter-btn ${detailFilter === 'published' ? 'active' : ''}" data-tl-filter="published">📢 Published (${pubCnt})</button>
-            <button type="button" class="cleanup-preview-sort-btn tl-asset-filter-btn ${detailFilter === 'featured' ? 'active' : ''}" data-tl-filter="featured">★ Featured (${featCnt})</button>
+            <button type="button" class="cleanup-preview-sort-btn tl-asset-filter-btn ${detailFilter === 'featured' ? 'active' : ''}" data-tl-filter="featured">🌟 Featured (${featCnt})</button>
+            <button type="button" class="cleanup-preview-sort-btn tl-asset-filter-btn ${detailFilter === 'enriched' ? 'active' : ''}" data-tl-filter="enriched">✨ Enriched (${enrCnt})</button>
           </div>
         </div>
         ${assetsHtml}
@@ -676,7 +676,7 @@ function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
   });
   detailEl.querySelectorAll<HTMLButtonElement>('.tl-asset-filter-btn').forEach(btn => {
     btn.addEventListener('click', () => {
-      detailFilter = (btn.dataset.tlFilter || 'all') as 'all' | 'published' | 'featured';
+      detailFilter = (btn.dataset.tlFilter || 'all') as 'all' | 'featured' | 'enriched';
       renderTimelineDetailDrawer(data);
     });
   });

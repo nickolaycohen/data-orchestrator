@@ -74,13 +74,15 @@ def _detect_legacy_shutterfly_conflict(cur: sqlite3.Cursor, moment_name: str) ->
     cm_stage = ""
     cm_sf_url = ""
     cm_manual = False
+    cm_pipeline_version = ""
     try:
         cm_cols = {r[1] for r in cur.execute("PRAGMA table_info(curated_moments)").fetchall()}
         mc_expr = "COALESCE(manually_curated, 0)" if "manually_curated" in cm_cols else "0"
         sf_expr = "COALESCE(shutterfly_url, '')" if "shutterfly_url" in cm_cols else "''"
+        pv_expr = "COALESCE(pipeline_version, '')" if "pipeline_version" in cm_cols else "''"
         r_cm = cur.execute(
             f"""
-            SELECT COALESCE(memory_stage, ''), {sf_expr}, {mc_expr}
+            SELECT COALESCE(memory_stage, ''), {sf_expr}, {mc_expr}, {pv_expr}
             FROM curated_moments
             WHERE TRIM(LOWER(moment_name)) = TRIM(LOWER(?))
             LIMIT 1
@@ -91,6 +93,7 @@ def _detect_legacy_shutterfly_conflict(cur: sqlite3.Cursor, moment_name: str) ->
             cm_stage = str(r_cm[0] or "").strip().upper()
             cm_sf_url = str(r_cm[1] or "").strip()
             cm_manual = bool(r_cm[2])
+            cm_pipeline_version = str(r_cm[3] or "").strip()
 
         r_arch = cur.execute(
             f"""
@@ -191,8 +194,33 @@ def _detect_legacy_shutterfly_conflict(cur: sqlite3.Cursor, moment_name: str) ->
     except sqlite3.OperationalError:
         pass
 
+    has_org_featured_album = False
+    try:
+        has_org_featured_album = bool(
+            cur.execute(
+                """
+                SELECT 1
+                FROM media_organizer_albums
+                WHERE is_folder = 0
+                  AND COALESCE(library_scope, 'all_media') = 'organizer'
+                  AND (
+                      LOWER(COALESCE(parent_folder_name, '')) = 'featured'
+                      OR LOWER(COALESCE(parent_folder_name, '')) LIKE 'featured/%'
+                  )
+                  AND TRIM(LOWER(album_name)) = TRIM(LOWER(?))
+                LIMIT 1
+                """,
+                (m_name,),
+            ).fetchone()
+        )
+    except sqlite3.OperationalError:
+        pass
+
     existing_sf_url = cm_sf_url or pub_sf_url
     if not existing_sf_url:
+        return base_res
+
+    if cm_pipeline_version.lower() == "v4" or has_org_featured_album:
         return base_res
 
     is_conflict = (

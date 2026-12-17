@@ -3,6 +3,25 @@ import { candidateAssetMeta, escapeHtml } from '../utils/formatters.ts';
 import { openCleanupPreviewModal } from './cleanup.ts';
 import { openCuratedFolderForPublish } from './publishModal.ts';
 
+export async function openPersonalOutboxFolder(albumName?: string | null, btn?: HTMLButtonElement | null): Promise<void> {
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch('/api/media/personal/open-outbox', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ album_name: albumName || null }),
+    });
+    const d = await res.json();
+    if (!res.ok || !d?.ok) {
+      alert(`Could not open Outbox folder: ${d?.error || `HTTP ${res.status}`}`);
+    }
+  } catch (err: any) {
+    alert(`Network error: ${err?.message || 'Unknown error'}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 export type OpenResolveDisjointModalFn = (
   momentName: string,
   suggestedTarget?: string,
@@ -135,7 +154,14 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
             ? `<span class="badge badge-xs badge-blue font-mono" title="v2 (Media Organizer Photos Library) pipeline">📦 v2 · Media Organizer Lib</span>`
             : a.pipeline_version === 'v4'
               ? `<span class="badge badge-xs badge-purple font-mono" title="v4 (Featured DB) pipeline">🚀 v4 · Featured DB</span>`
-              : `<span class="badge badge-xs badge-green font-mono" title="v3 (Media Organizer DB-first) pipeline">🗄️ v3 · Media Organizer DB</span>`
+              : a.pipeline_version === 'personal'
+                ? `<span class="badge badge-xs badge-cyan font-mono" title="Branched to Personal Library (MBP Outbox) — excluded from v4 Featured DB">🔒 Personal</span>`
+                : `<span class="badge badge-xs badge-green font-mono" title="v3 (Media Organizer DB-first) pipeline">🗄️ v3 · Media Organizer DB</span>`
+        : '';
+      const personalAlbumPill = a.personal_album
+        ? `<button type="button" class="badge badge-xs badge-cyan font-mono btn-asset-status-open-personal" data-album-name="${escapeHtml(a.personal_album)}" title="Personal Outbox album 'Personal/${escapeHtml(a.personal_album)}' (${escapeHtml(a.personal_status || 'queued')}) — click to open in Finder" style="cursor: pointer; border: none;">${
+            a.personal_status === 'imported' ? '✅' : a.personal_status === 'exported' ? '📦' : '⏳'
+          } Personal/${escapeHtml(a.personal_album)}</button>`
         : '';
       const featuredKindPill =
         a.featured_kind === 'both'
@@ -152,14 +178,23 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
         )
         .join(' ');
       const thirdLineHtml =
-        featuredFolderPills || pipelinePill || featuredKindPill || assetFeaturedTagPills || orgFolders
-          ? `<div style="margin-top: 0.12rem; display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">${featuredFolderPills}${pipelinePill}${featuredKindPill}${assetFeaturedTagPills}${orgFolders}</div>`
+        featuredFolderPills || pipelinePill || personalAlbumPill || featuredKindPill || assetFeaturedTagPills || orgFolders
+          ? `<div style="margin-top: 0.12rem; display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">${featuredFolderPills}${pipelinePill}${personalAlbumPill}${featuredKindPill}${assetFeaturedTagPills}${orgFolders}</div>`
+          : '';
+
+      const defaultPersonalAlbum = a.subevent || a.organizer_moment_name || a.moment_name || 'Unsorted';
+      const personalActionBtn = a.personal_album
+        ? `<button type="button" class="btn btn-xs btn-outline btn-asset-status-unroute-personal" data-asset-id="${escapeHtml(a.asset_id)}" data-filename="${escapeHtml(a.original_filename)}" title="Remove from Personal Outbox routing" style="padding: 0.18rem 0.42rem; font-size: 0.68rem;">↩️</button>`
+        : a.pipeline_version !== 'v4'
+          ? `<button type="button" class="btn btn-xs btn-outline btn-asset-status-route-personal" data-asset-id="${escapeHtml(a.asset_id)}" data-default-album="${escapeHtml(defaultPersonalAlbum)}" data-filename="${escapeHtml(a.original_filename)}" title="Branch off v4 into Personal/[Album] (MBP Outbox)" style="padding: 0.18rem 0.45rem; font-size: 0.68rem;">🔒 Personal</button>`
           : '';
 
       const rightActionHtml =
-        isInCuratedMoment && targetCuratedMoment
-          ? `<button type="button" class="badge badge-xs ${isTargetSubevent ? 'badge-purple' : 'badge-blue'} font-mono btn-asset-status-focus-pill" data-moment-name="${escapeHtml(targetCuratedMoment)}" title="Included in Curated assets for '${escapeHtml(targetCuratedMoment)}' — Asset Publishing disabled. Click to jump to this Moment in Unified Groupings Explorer to Feature the Moment instead." style="cursor: pointer; border: none;">${isTargetSubevent ? '🌿' : '🏷️'} ${escapeHtml(targetCuratedMoment)}</button>`
-          : `<button type="button" class="btn btn-xs btn-purple btn-asset-status-publish-v4" data-mode="asset" data-asset-id="${escapeHtml(a.asset_id)}" data-moment-name="${escapeHtml(a.organizer_moment_name || a.moment_name || '')}" data-filename="${escapeHtml(a.original_filename)}" title="Open Asset Preview &amp; Tagging to confirm Featured tag and publish to Featured/[Category]" style="padding: 0.18rem 0.48rem; font-size: 0.68rem;">🌟 Asset Publish</button>`;
+        a.personal_album
+          ? personalActionBtn
+          : isInCuratedMoment && targetCuratedMoment
+            ? `<button type="button" class="badge badge-xs ${isTargetSubevent ? 'badge-purple' : 'badge-blue'} font-mono btn-asset-status-focus-pill" data-moment-name="${escapeHtml(targetCuratedMoment)}" title="Included in Curated assets for '${escapeHtml(targetCuratedMoment)}' — Asset Publishing disabled. Click to jump to this Moment in Unified Groupings Explorer to Feature the Moment instead." style="cursor: pointer; border: none;">${isTargetSubevent ? '🌿' : '🏷️'} ${escapeHtml(targetCuratedMoment)}</button>${personalActionBtn}`
+            : `<button type="button" class="btn btn-xs btn-purple btn-asset-status-publish-v4" data-mode="asset" data-asset-id="${escapeHtml(a.asset_id)}" data-moment-name="${escapeHtml(a.organizer_moment_name || a.moment_name || '')}" data-filename="${escapeHtml(a.original_filename)}" title="Open Asset Preview &amp; Tagging to confirm Featured tag and publish to Featured/[Category]" style="padding: 0.18rem 0.48rem; font-size: 0.68rem;">🌟 Asset Publish</button>${personalActionBtn}`;
 
       return `
         <div class="publish-asset-row${hasEvent || hasSub || hasUmb ? ' is-selected' : ' is-unselected-grey'}" style="justify-content: space-between; gap: 0.65rem;">
@@ -261,6 +296,75 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
           if (mutated && onRefresh) onRefresh();
         },
       });
+    });
+  });
+
+  listEl.querySelectorAll<HTMLButtonElement>('.btn-asset-status-route-personal').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const aid = btn.dataset.assetId || '';
+      const defAlb = btn.dataset.defaultAlbum || 'Unsorted';
+      const fn = btn.dataset.filename || aid;
+      if (!aid) return;
+      const chosen = window.prompt(
+        `Branch "${fn}" off v4 into Personal Library (MBP Outbox).\n\nTarget album under Personal/:`,
+        defAlb
+      );
+      if (chosen === null) return;
+      const origTxt = btn.textContent || '🔒 Personal';
+      btn.disabled = true;
+      btn.textContent = '⏳';
+      try {
+        const res = await fetch('/api/media/personal/route-asset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ asset_id: aid, album_name: chosen.trim() || defAlb, export_now: true }),
+        });
+        const d = await res.json();
+        if (!res.ok || !d?.ok) {
+          alert(`Failed routing to Personal: ${d?.error || `HTTP ${res.status}`}`);
+          return;
+        }
+        if (d.warning) alert(d.warning);
+        if (onRefresh) onRefresh();
+      } catch (err: any) {
+        alert(`Network error: ${err?.message || 'Unknown error'}`);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = origTxt;
+      }
+    });
+  });
+
+  listEl.querySelectorAll<HTMLButtonElement>('.btn-asset-status-unroute-personal').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const aid = btn.dataset.assetId || '';
+      const fn = btn.dataset.filename || aid;
+      if (!aid) return;
+      if (!window.confirm(`Remove "${fn}" from Personal Outbox routing and delete its staged file?`)) return;
+      btn.disabled = true;
+      try {
+        const res = await fetch('/api/media/personal/unroute', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ asset_ids: [aid], delete_staged_files: true }),
+        });
+        const d = await res.json();
+        if (!res.ok || !d?.ok) {
+          alert(`Failed unrouting: ${d?.error || `HTTP ${res.status}`}`);
+          return;
+        }
+        if (onRefresh) onRefresh();
+      } catch (err: any) {
+        alert(`Network error: ${err?.message || 'Unknown error'}`);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+
+  listEl.querySelectorAll<HTMLButtonElement>('.btn-asset-status-open-personal').forEach(btn => {
+    btn.addEventListener('click', () => {
+      void openPersonalOutboxFolder(btn.dataset.albumName || null, btn);
     });
   });
 }

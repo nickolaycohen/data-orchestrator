@@ -74,6 +74,7 @@ def get_top_rated_assets_status(
                         ON LOWER(TRIM(cm.moment_name)) = LOWER(TRIM(moa.album_name))
                     WHERE COALESCE(moa.library_scope, 'all_media') = 'organizer'
                       AND moa.is_folder = 0
+                      AND LOWER(TRIM(COALESCE(moa.parent_folder_name, ''))) != 'printout'
                       AND LOWER(TRIM(COALESCE(moa.album_name, ''))) NOT IN (
                           '', 'ignore', 'skippublishing', 'topscore excluded', 'highrated assets'
                       )
@@ -87,6 +88,7 @@ def get_top_rated_assets_status(
                     JOIN media_organizer_albums moa ON moa.album_pk = moaa.album_pk
                     WHERE COALESCE(moa.library_scope, 'all_media') = 'organizer'
                       AND moa.is_folder = 0
+                      AND LOWER(TRIM(COALESCE(moa.parent_folder_name, ''))) != 'printout'
                     GROUP BY moaa.asset_id
                 ),
                 org_asset_candidates AS (
@@ -115,6 +117,7 @@ def get_top_rated_assets_status(
                     JOIN org_moments om ON om.moment_key = LOWER(TRIM(moa.album_name))
                     WHERE COALESCE(moa.library_scope, 'all_media') = 'organizer'
                       AND moa.is_folder = 0
+                      AND LOWER(TRIM(COALESCE(moa.parent_folder_name, ''))) != 'printout'
 
                     UNION ALL
 
@@ -268,6 +271,15 @@ def get_top_rated_assets_status(
                             published_asset_ids.add(str(p_aid).strip())
                 except sqlite3.OperationalError:
                     pass
+                personal_by_aid: dict[str, tuple[str, str]] = {}
+                try:
+                    for pr_aid, pr_alb, pr_st in cur.execute(
+                        "SELECT asset_id, album_name, status FROM personal_library_routing WHERE TRIM(COALESCE(asset_id, '')) != ''"
+                    ).fetchall():
+                        if pr_aid and pr_alb:
+                            personal_by_aid[str(pr_aid).strip()] = (str(pr_alb).strip(), str(pr_st or "queued").strip())
+                except sqlite3.OperationalError:
+                    pass
                 parsed: list[dict] = []
                 for idx_r, r in enumerate(raw, 1):
                     aid, umb, folders, org_stat, fn, sc, dt_s, mo, dev, mom, sub, cur_alb, org_mom, org_uuid, cm_pce, cm_mc, cm_pv, in_feat = r
@@ -280,6 +292,9 @@ def get_top_rated_assets_status(
                         if part.strip().startswith("Featured/") or part.strip() == "Featured"
                     ]
                     asset_in_featured = bool(feat_parts)
+                    p_alb_info = personal_by_aid.get(aid_str)
+                    p_alb = p_alb_info[0] if p_alb_info else None
+                    p_st = p_alb_info[1] if p_alb_info else None
                     has_asset_feat = False
                     has_moment_feat = False
                     for fp_part in feat_parts:
@@ -296,7 +311,9 @@ def get_top_rated_assets_status(
                         if (has_asset_feat and has_moment_feat)
                         else ("asset" if has_asset_feat else ("moment" if has_moment_feat else None))
                     )
-                    if not has_any_moment:
+                    if p_alb and not asset_in_featured:
+                        p_ver, p_lbl = "personal", "🔒 Personal"
+                    elif not has_any_moment:
                         p_ver, p_lbl = None, None
                     elif asset_in_featured:
                         p_ver, p_lbl = "v4", "v4 · Featured DB"
@@ -327,6 +344,8 @@ def get_top_rated_assets_status(
                             "pipeline_label": p_lbl,
                             "featured_kind": f_kind,
                             "asset_featured_tags": asset_feat_tags_by_aid.get(str(aid or ""), []),
+                            "personal_album": p_alb,
+                            "personal_status": p_st,
                         }
                     )
                 cached_rows = parsed
@@ -342,6 +361,7 @@ def get_top_rated_assets_status(
     subevent_cnt = 0
     umbrella_only_cnt = 0
     unassigned_cnt = 0
+    personal_cnt = 0
     for item in cached_rows:
         has_sub = bool(item["subevent"])
         has_umb = bool(item["umbrella_event"])
@@ -354,6 +374,8 @@ def get_top_rated_assets_status(
             assigned_cnt += 1
         else:
             unassigned_cnt += 1
+        if item.get("pipeline_version") == "personal" or item.get("personal_album"):
+            personal_cnt += 1
 
     f_mode = (filter_status or "all").strip().lower()
     p_mode = (pipeline_filter or "all").strip().lower()
@@ -376,7 +398,9 @@ def get_top_rated_assets_status(
         p_ver = item.get("pipeline_version")
         if p_mode == "v4" and p_ver != "v4":
             continue
-        elif p_mode == "non_v4" and p_ver == "v4":
+        elif p_mode == "personal" and p_ver != "personal":
+            continue
+        elif p_mode == "non_v4" and p_ver in ("v4", "personal"):
             continue
         elif p_mode == "v3" and p_ver != "v3":
             continue
@@ -400,6 +424,7 @@ def get_top_rated_assets_status(
                     item["month"],
                     item["media_organizer_folders"] or "",
                     item.get("pipeline_label") or "",
+                    item.get("personal_album") or "",
                 ]
             ).lower()
             if q_lc not in hay:
@@ -416,6 +441,7 @@ def get_top_rated_assets_status(
             "unassigned_count": unassigned_cnt,
             "subevent_count": subevent_cnt,
             "umbrella_only_count": umbrella_only_cnt,
+            "personal_count": personal_cnt,
             "filtered_total": len(filtered),
         },
         "limit": safe_limit,

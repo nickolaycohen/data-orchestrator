@@ -307,12 +307,9 @@ def get_media_metrics():
         """)
         recent_triage = [dict(r) for r in cur.fetchall()]
 
-        # Monthly timeline (total assets vs featured vs published assets)
-        cur.execute("PRAGMA table_info(assets)")
-        asset_cols = {r[1] for r in cur.fetchall()}
-        org_feat_expr = "COALESCE(a.organizer_featured, 0) = 1" if "organizer_featured" in asset_cols else "0"
+        # Monthly timeline (total assets vs Google AI enriched vs Featured/Published v3/v4 assets)
         cur.execute(
-            f"""
+            """
             WITH pub_assets AS (
                 SELECT DISTINCT moaa.asset_id
                 FROM media_organizer_album_assets moaa
@@ -336,16 +333,15 @@ def get_media_metrics():
                    COUNT(*) AS total_cnt,
                    SUM(
                        CASE
-                           WHEN COALESCE(a.google_favorite, 0) = 1
-                             OR COALESCE(a.apple_favorite, 0) = 1
-                             OR COALESCE(a.apple_photos_monthly_selection, 0) = 1
-                             OR COALESCE(a.mobile_apple_photos_featured_photos, 0) = 1
-                             OR {org_feat_expr}
+                           WHEN COALESCE(a.uploaded_to_google, 0) = 1
+                             OR COALESCE(a.google_favorite, 0) = 1
+                             OR mb.status_code = '650'
                            THEN 1 ELSE 0
                        END
-                   ) AS featured_cnt,
-                   SUM(CASE WHEN pa.asset_id IS NOT NULL THEN 1 ELSE 0 END) AS published_cnt
+                   ) AS enriched_cnt,
+                   SUM(CASE WHEN pa.asset_id IS NOT NULL THEN 1 ELSE 0 END) AS featured_cnt
             FROM assets a
+            LEFT JOIN month_batches mb ON mb.month = a.month
             LEFT JOIN pub_assets pa ON pa.asset_id = a.asset_id
             WHERE a.month IS NOT NULL AND TRIM(a.month) != ''
               AND COALESCE(a.removed_from_source, 0) = 0
@@ -357,8 +353,8 @@ def get_media_metrics():
             {
                 "month": str(r[0]),
                 "total": int(r[1] or 0),
-                "featured": int(r[2] or 0),
-                "published": int(r[3] or 0),
+                "enriched": int(r[2] or 0),
+                "featured": int(r[3] or 0),
             }
             for r in cur.fetchall()
         ]
@@ -417,16 +413,11 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
 
     try:
         cur = conn.cursor()
-        cur.execute("PRAGMA table_info(assets)")
-        asset_cols = {r[1] for r in cur.fetchall()}
-        org_feat_expr = "COALESCE(a.organizer_featured, 0) = 1" if "organizer_featured" in asset_cols else "0"
-        feat_case = f"""
+        enriched_case = """
             CASE
-                WHEN COALESCE(a.google_favorite, 0) = 1
-                  OR COALESCE(a.apple_favorite, 0) = 1
-                  OR COALESCE(a.apple_photos_monthly_selection, 0) = 1
-                  OR COALESCE(a.mobile_apple_photos_featured_photos, 0) = 1
-                  OR {org_feat_expr}
+                WHEN COALESCE(a.uploaded_to_google, 0) = 1
+                  OR COALESCE(a.google_favorite, 0) = 1
+                  OR mb.status_code = '650'
                 THEN 1 ELSE 0
             END
         """
@@ -464,14 +455,15 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
             {pub_cte}
             SELECT
                 COUNT(*) AS total_cnt,
-                SUM({feat_case}) AS feat_cnt,
-                SUM(CASE WHEN pa.asset_id IS NOT NULL THEN 1 ELSE 0 END) AS pub_cnt,
+                SUM({enriched_case}) AS enr_cnt,
+                SUM(CASE WHEN pa.asset_id IS NOT NULL THEN 1 ELSE 0 END) AS feat_cnt,
                 COUNT(DISTINCT NULLIF(TRIM(COALESCE(a.MomentsAlbumName, '')), '')) AS moments_cnt,
                 AVG({score_expr}) AS avg_score,
                 MIN(SUBSTR(COALESCE(a.date_created_utc, ''), 1, 10)) AS d_min,
                 MAX(SUBSTR(COALESCE(a.date_created_utc, ''), 1, 10)) AS d_max
             FROM assets a
             {score_join}
+            LEFT JOIN month_batches mb ON mb.month = a.month
             LEFT JOIN pub_assets pa ON pa.asset_id = a.asset_id
             WHERE {period_where}
               AND COALESCE(a.removed_from_source, 0) = 0
@@ -483,8 +475,8 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
             "period": clean_period,
             "granularity": granularity,
             "total": int((s_row[0] if s_row else 0) or 0),
-            "featured": int((s_row[1] if s_row else 0) or 0),
-            "published": int((s_row[2] if s_row else 0) or 0),
+            "enriched": int((s_row[1] if s_row else 0) or 0),
+            "featured": int((s_row[2] if s_row else 0) or 0),
             "moments_count": int((s_row[3] if s_row else 0) or 0),
             "avg_score": round(float((s_row[4] if s_row else 0.0) or 0.0), 4),
             "date_min": (s_row[5] or "") if s_row else "",
@@ -500,9 +492,10 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
                 SELECT
                     SUBSTR(COALESCE(a.date_created_utc, ''), 1, 10) AS day_str,
                     COUNT(*) AS total_cnt,
-                    SUM({feat_case}) AS feat_cnt,
-                    SUM(CASE WHEN pa.asset_id IS NOT NULL THEN 1 ELSE 0 END) AS pub_cnt
+                    SUM({enriched_case}) AS enr_cnt,
+                    SUM(CASE WHEN pa.asset_id IS NOT NULL THEN 1 ELSE 0 END) AS feat_cnt
                 FROM assets a
+                LEFT JOIN month_batches mb ON mb.month = a.month
                 LEFT JOIN pub_assets pa ON pa.asset_id = a.asset_id
                 WHERE {period_where}
                   AND COALESCE(a.removed_from_source, 0) = 0
@@ -516,8 +509,8 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
                 {
                     "day": str(r[0]),
                     "total": int(r[1] or 0),
-                    "featured": int(r[2] or 0),
-                    "published": int(r[3] or 0),
+                    "enriched": int(r[2] or 0),
+                    "featured": int(r[3] or 0),
                 }
                 for r in cur.fetchall()
                 if r[0]
@@ -624,15 +617,16 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
                 COALESCE(a.date_created_utc, ''),
                 {score_expr} AS score_val,
                 TRIM(COALESCE(a.MomentsAlbumName, '')) AS moment_name,
-                {feat_case} AS is_featured,
-                CASE WHEN pa.asset_id IS NOT NULL THEN 1 ELSE 0 END AS is_published,
+                {enriched_case} AS is_enriched,
+                CASE WHEN pa.asset_id IS NOT NULL THEN 1 ELSE 0 END AS is_featured,
                 COALESCE(NULLIF(TRIM(a.resolved_camera_model), ''), a.carrier_device, 'Library') AS camera_model
             FROM assets a
             {score_join}
+            LEFT JOIN month_batches mb ON mb.month = a.month
             LEFT JOIN pub_assets pa ON pa.asset_id = a.asset_id
             WHERE {period_where}
               AND COALESCE(a.removed_from_source, 0) = 0
-            ORDER BY is_published DESC, score_val DESC, a.date_created_utc ASC
+            ORDER BY is_featured DESC, score_val DESC, a.date_created_utc ASC
             """,
             (period_param,),
         )
@@ -641,9 +635,9 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
         moment_acc: dict[str, dict] = {}
         featured_assets: list[dict] = []
 
-        for aid, orig_fn, dt_utc, score_val, mom_name, is_feat_i, is_pub_i, cam_model in period_rows:
-            is_feat = bool(is_feat_i)
-            is_pub = bool(is_pub_i)
+        for aid, orig_fn, dt_utc, score_val, mom_name, is_enr_i, is_feat_i, cam_model in period_rows:
+            is_enriched = bool(is_enr_i)
+            is_featured = bool(is_feat_i)
             sc_f = round(float(score_val or 0.0), 4)
             folders = asset_org_folders.get(aid, [])
 
@@ -663,8 +657,8 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
                     rec = {
                         "moment_name": mn,
                         "total_assets": 0,
+                        "enriched_assets": 0,
                         "featured_assets": 0,
-                        "published_assets": 0,
                         "score_sum": 0.0,
                         "has_v4": False,
                         "has_pub_cur": False,
@@ -674,10 +668,10 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
                     }
                     moment_acc[mk] = rec
                 rec["total_assets"] += 1
-                if is_feat:
+                if is_enriched:
+                    rec["enriched_assets"] += 1
+                if is_featured:
                     rec["featured_assets"] += 1
-                if is_pub:
-                    rec["published_assets"] += 1
                 rec["score_sum"] += sc_f
                 if aid in asset_in_featured_lib:
                     rec["has_v4"] = True
@@ -690,7 +684,7 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
                     rec["cover_asset_id"] = aid
                     rec["cover_score"] = sc_f
 
-            if (is_feat or is_pub) and len(featured_assets) < eff_limit:
+            if (is_featured or is_enriched) and len(featured_assets) < eff_limit:
                 ext = Path(orig_fn or "").suffix.lower()
                 featured_assets.append(
                     {
@@ -700,8 +694,8 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
                         "day": (dt_utc or "")[:10],
                         "score_normalized": sc_f,
                         "moment_name": mom_name or (asset_featured_only_albums.get(aid, [""])[0] if asset_featured_only_albums.get(aid) else ""),
-                        "is_featured": is_feat,
-                        "is_published": is_pub,
+                        "is_enriched": is_enriched,
+                        "is_featured": is_featured,
                         "featured_folders": folders,
                         "camera_model": cam_model or "Library",
                         "media_type": "video" if ext in _TIMELINE_VIDEO_EXTS else "photo",
@@ -720,15 +714,15 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
             else:
                 pipe_ver = "v1"
             m_stage = cm_info.get("memory_stage") or (
-                "M500" if rec["published_assets"] > 0 else ("M400" if rec["has_pub_cur"] else "M100")
+                "M500" if rec["featured_assets"] > 0 else ("M400" if rec["has_pub_cur"] else "M100")
             )
             cnt = max(1, rec["total_assets"])
             moments_out.append(
                 {
                     "moment_name": rec["moment_name"],
                     "total_assets": rec["total_assets"],
+                    "enriched_assets": rec["enriched_assets"],
                     "featured_assets": rec["featured_assets"],
-                    "published_assets": rec["published_assets"],
                     "avg_score": round(rec["score_sum"] / cnt, 4),
                     "memory_stage": m_stage,
                     "pipeline_version": pipe_ver,
@@ -739,7 +733,7 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
             )
 
         moments_out.sort(
-            key=lambda m: (-m["published_assets"], -m["featured_assets"], -m["avg_score"], -m["total_assets"], m["moment_name"].lower())
+            key=lambda m: (-m["featured_assets"], -m["enriched_assets"], -m["avg_score"], -m["total_assets"], m["moment_name"].lower())
         )
         moments_out = moments_out[:30]
         summary["moments_count"] = max(summary["moments_count"], len(moment_acc))

@@ -321,14 +321,14 @@
                 <div class="stat-phase-list" id="stat-media-triage-phases"></div>
               </div>
             </div>
-            <!-- Library & Pipeline Timeline Control (Featured Assets on top + Total Assets below on shared time axis) -->
+            <!-- Library & Pipeline Timeline Control (Featured on top + Enriched in middle + Total in Library below) -->
             <div id="media-stats-timeline-panel" style="margin-top: 0.75rem; padding: 0.75rem 0.9rem; border-radius: var(--radius-sm); background: rgba(15, 23, 42, 0.55); border: 1px solid var(--border-subtle);">
               <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: nowrap; min-height: 26px; margin-bottom: 0.55rem;">
                 <div style="display: flex; align-items: center; gap: 0.35rem; flex: 1 1 0; min-width: 0; flex-wrap: nowrap; overflow: hidden;">
                   <strong style="font-size: 0.74rem; color: var(--text-primary); white-space: nowrap; flex-shrink: 0;">📈 Library Timeline</strong>
-                  <span class="badge badge-xs badge-purple font-mono" id="media-timeline-total-pill" title="Total Assets" style="white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem;">Tot: —</span>
-                  <span class="badge badge-xs badge-green font-mono" id="media-timeline-featured-pill" title="Featured Assets" style="white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem;">Feat: —</span>
-                  <span class="badge badge-xs badge-amber font-mono" id="media-timeline-published-pill" title="Published (v3/v4) Assets" style="white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem;">Pub: —</span>
+                  <span class="badge badge-xs badge-purple font-mono" id="media-timeline-total-pill" title="Total Assets in Library" style="white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem;">Tot: —</span>
+                  <span class="badge badge-xs badge-green font-mono" id="media-timeline-enriched-pill" title="Enriched Assets (Processed by Google AI)" style="white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem;">Enr: —</span>
+                  <span class="badge badge-xs badge-amber font-mono" id="media-timeline-featured-pill" title="Featured Assets (v3/v4 Published &amp; Featured)" style="white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem;">Feat: —</span>
                   <span class="font-mono text-muted" style="font-size: 0.68rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 auto;" id="media-timeline-hover-readout">Hover to inspect · Click bar to zoom</span>
                 </div>
                 <div style="display: flex; align-items: center; gap: 0.4rem; flex-shrink: 0; white-space: nowrap;">
@@ -954,6 +954,12 @@
               </div>
             </div>
             <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
+              <div id="top-rated-personal-outbox-bar" style="display: none; align-items: center; gap: 0.35rem; flex-wrap: wrap;">
+                <span class="badge badge-xs badge-cyan font-mono" id="top-rated-personal-outbox-pill" title="Personal Library Outbox for MacBook Pro">🔒 Personal: 0</span>
+                <button type="button" class="btn btn-xs btn-outline" id="btn-top-rated-open-personal-outbox" title="Open Personal Outbox folder in Finder (contains staged albums + import_to_personal_photos.py for MBP)">📂 Outbox</button>
+                <button type="button" class="btn btn-xs btn-purple" id="btn-top-rated-push-mbp" style="display: none;" title="Run import_to_personal_photos.py on MacBook Pro via SSH and auto-reconcile">🚀 Push to MBP</button>
+                <button type="button" class="btn btn-xs btn-outline" id="btn-top-rated-reconcile-personal" title="Reconcile imported_receipt.json (or mark exported Personal assets as imported) after running import_to_personal_photos.py on MBP">✅ Reconcile MBP</button>
+              </div>
               <button type="button" class="btn btn-xs btn-outline" id="btn-refresh-top-rated" style="display: none;">🔄 Refresh</button>
               <button type="button" class="btn btn-xs btn-cyan" id="btn-toggle-top-rated-pane">▾ Expand Top Rated</button>
             </div>
@@ -973,6 +979,7 @@
                 <div class="cleanup-filter-group" style="padding: 0.14rem 0.28rem;" title="Filter by publishing pipeline version">
                   <button type="button" class="cleanup-preview-sort-btn top-rated-pipeline-btn active" data-tr-pipeline="all">All Pipelines</button>
                   <button type="button" class="cleanup-preview-sort-btn top-rated-pipeline-btn" data-tr-pipeline="v4">🚀 v4</button>
+                  <button type="button" class="cleanup-preview-sort-btn top-rated-pipeline-btn" data-tr-pipeline="personal">🔒 Personal</button>
                   <button type="button" class="cleanup-preview-sort-btn top-rated-pipeline-btn" data-tr-pipeline="non_v4">⏳ Older (v1–v3)</button>
                   <button type="button" class="cleanup-preview-sort-btn top-rated-pipeline-btn" data-tr-pipeline="v3">🗄️ v3</button>
                   <button type="button" class="cleanup-preview-sort-btn top-rated-pipeline-btn" data-tr-pipeline="non_v3">⏳ Non-v3</button>
@@ -1146,6 +1153,7 @@
                   title="Filter Moments by publishing pipeline version">
                   <option value="all">🚀 All Pipelines</option>
                   <option value="v4">🚀 v4 · Featured DB</option>
+                  <option value="personal">🔒 Personal (MBP Outbox)</option>
                   <option value="older">⏳ Older Pipelines (v1–v3)</option>
                   <option value="v3">🗄️ v3 · Media Organizer DB</option>
                   <option value="v2">📦 v2 · Media Organizer Lib</option>

@@ -4,11 +4,12 @@ import type {
   UnifiedGroupingItem,
 } from '../types/api.ts';
 import { candidateAssetMeta, escapeHtml, formatBytes, renderPaneLoadingProgress } from '../utils/formatters.ts';
+import { openPersonalOutboxFolder } from './assetStatusList.ts';
 import { openCleanupPreviewModal } from './cleanup.ts';
 import { setupPruneOrganizerModal } from './pruneOrganizerModal.ts';
 import { openShareMomentModal } from './publishModal.ts';
 import { openSplitSubeventsModal, removeSplitUmbrellaAlbum } from './splitSubeventsModal.ts';
-import { setupTopRatedAssetsPane } from './topRatedAssetsPane.ts';
+import { refreshTopRatedAssetsIfActive, setupTopRatedAssetsPane } from './topRatedAssetsPane.ts';
 import { setupHistoricalFeaturedPane } from './historicalFeaturedPane.ts';
 import {
   deleteOrganizerMomentGrouping,
@@ -45,7 +46,7 @@ let allGroupingsSortMode: 'avg_score' | 'qual_avg' | 'count' | 'rank_score' | 'd
 let allGroupingsStatusFilter = 'all';
 let allGroupingsBatchFilter: 'all' | '600_plus' | 'under_600' = 'all';
 let allGroupingsLibraryFilter: 'all' | 'organizer' | 'source_only' = 'all';
-let allGroupingsPipelineFilter: 'all' | 'v4' | 'older' | 'v3' | 'v2' | 'v1' = 'all';
+let allGroupingsPipelineFilter: 'all' | 'v4' | 'personal' | 'older' | 'v3' | 'v2' | 'v1' = 'all';
 let allGroupingsFeaturedKindFilter: 'all' | 'asset' | 'moment' = 'all';
 let allGroupingsCreatorFilter = 'all';
 let allGroupingsSearchQuery = '';
@@ -159,7 +160,7 @@ export function setupAllGroupingsListeners(initDeps: AllGroupingsDeps): void {
   pipeSel?.addEventListener('change', () => {
     const v = pipeSel.value;
     allGroupingsPipelineFilter =
-      v === 'v4' || v === 'older' || v === 'v3' || v === 'v2' || v === 'v1' ? v : 'all';
+      v === 'v4' || v === 'personal' || v === 'older' || v === 'v3' || v === 'v2' || v === 'v1' ? v : 'all';
     renderAllUnifiedGroupings();
   });
 
@@ -278,6 +279,8 @@ function groupingMomentStatusBadgeClass(status: string): string {
       return 'badge-purple';
     case 'M200':
       return 'badge-amber';
+    case 'Personal':
+      return 'badge-cyan';
     case 'Unassigned':
       return 'badge-purple';
     default:
@@ -480,6 +483,7 @@ export function renderAllUnifiedGroupings(): void {
   const statusPillsDef: Array<{ key: string; label: string }> = [
     { key: 'all', label: `All (${allItems.length})` },
     { key: 'ReadyToPublish', label: `🚀 Ready to Publish (${bySt['ReadyToPublish'] || 0})` },
+    ...(bySt['Personal'] ? [{ key: 'Personal', label: `🔒 Personal (${bySt['Personal']})` }] : []),
     { key: 'Unassigned', label: `🟣 Unassigned (${bySt['Unassigned'] || 0})` },
     { key: 'M100', label: `📁 M100 (${bySt['M100'] || 0})` },
     { key: 'M200', label: `🟡 M200 TBC (${bySt['M200'] || 0})` },
@@ -546,7 +550,7 @@ export function renderAllUnifiedGroupings(): void {
     if (allGroupingsPipelineFilter !== 'all') {
       const pv = g.pipeline_version || '';
       if (allGroupingsPipelineFilter === 'older') {
-        if (!pv || pv === 'v4') return false;
+        if (!pv || pv === 'v4' || pv === 'personal') return false;
       } else if (pv !== allGroupingsPipelineFilter) {
         return false;
       }
@@ -630,12 +634,14 @@ export function renderAllUnifiedGroupings(): void {
 
   listEl.innerHTML = filtered
     .map((g, idx) => {
+      const isPersonalAlbum = Boolean(g.is_personal_album);
       const isExpanded = expandedUnifiedGroupingIds.has(g.grouping_id);
       const stCls = groupingMomentStatusBadgeClass(g.moment_status);
-      const taggedHtml = deps.renderMomentTaggedBadge(g.is_tagged, g.paradigm_confirmed, g.tag_summary);
-      const disjHtml = g.is_disjoint
-        ? '<span class="badge badge-xs badge-red font-mono" title="Fewer than 2 qualified assets">🔀 &lt;2 Qual</span>'
-        : '';
+      const taggedHtml = isPersonalAlbum ? '' : deps.renderMomentTaggedBadge(g.is_tagged, g.paradigm_confirmed, g.tag_summary);
+      const disjHtml =
+        !isPersonalAlbum && g.is_disjoint
+          ? '<span class="badge badge-xs badge-red font-mono" title="Fewer than 2 qualified assets">🔀 &lt;2 Qual</span>'
+          : '';
 
       const batchesHtml =
         g.batches.length <= 3
@@ -767,7 +773,9 @@ export function renderAllUnifiedGroupings(): void {
       const childSubs = g.subevents || [];
       const unsplitCntRow = g.unsplit_assets_count ?? g.total_assets;
       const mismatchCurCnt = g.curation_mismatch_count || 0;
-      const expCurPillHtml = isUmbrellaRow
+      const expCurPillHtml = isPersonalAlbum
+        ? ''
+        : isUmbrellaRow
         ? `<span class="badge badge-xs badge-cyan font-mono" title="${escapeHtml(
             `Umbrella Multi-Day / Composite Event — locked from advancing to Curation/Publishing directly.\nClick '🌿 Split Subevents' to curate Subevents individually (${childSubs.length} Subevent(s) created · ${unsplitCntRow}/${g.total_assets} assets unsplit).`
           )}">🗂️ Umbrella · Subevents (${childSubs.length})</span>`
@@ -796,7 +804,7 @@ export function renderAllUnifiedGroupings(): void {
               .join(' ') + (childSubs.length > 3 ? ` <span class="badge badge-xs badge-outline font-mono">+${childSubs.length - 3} more</span>` : '')
           : '';
       const pubProgressPillHtml =
-        g.kind === 'moment' && !g.is_deduped_group
+        g.kind === 'moment' && !g.is_deduped_group && !isPersonalAlbum
           ? g.published_count > 0
             ? `<span class="badge badge-xs ${isCompletedM500Row ? 'badge-green' : 'badge-amber'} font-mono" title="${escapeHtml(
                 `${g.published_count} asset(s) published so far${isCuratedRow ? ` out of ${g.curated_count} curated keeper(s)` : ''}`
@@ -821,7 +829,15 @@ export function renderAllUnifiedGroupings(): void {
                           ? ` <span class="badge badge-xs badge-cyan font-mono" title="Moment Featured (Featured/[Moment])">🏛️ Moment Featured</span>`
                           : ''
                   }`
-                : `<span class="badge badge-xs badge-green font-mono" title="Curated/Published via v3 (Media Organizer DB-first)">🗄️ v3 · Media Organizer DB</span>`
+                : g.pipeline_version === 'personal'
+                  ? `<span class="badge badge-xs badge-cyan font-mono" title="Branched to Personal Library (MBP Outbox) — excluded from v4 Featured DB">🔒 Personal</span>`
+                  : `<span class="badge badge-xs badge-green font-mono" title="Curated/Published via v3 (Media Organizer DB-first)">🗄️ v3 · Media Organizer DB</span>`
+          : '';
+      const personalOutboxPillHtml =
+        g.kind === 'moment' && g.personal_count && g.personal_album
+          ? `<button type="button" class="badge badge-xs badge-cyan font-mono btn-ugrp-open-personal-outbox" data-album-name="${escapeHtml(g.personal_album)}" title="Personal Outbox: Personal/${escapeHtml(g.personal_album)} (${g.personal_count} asset(s), status: ${escapeHtml(g.personal_status || 'queued')}) — click to open in Finder" style="cursor: pointer; border: none;">${
+              g.personal_status === 'imported' ? '✅' : g.personal_status === 'exported' ? '📦' : '⏳'
+            } Personal/${escapeHtml(g.personal_album)} (${g.personal_count})</button>`
           : '';
       const mismatchPillHtml =
         !isCuratedRow && !isCompletedM500Row && mismatchCurCnt > 0
@@ -847,10 +863,12 @@ export function renderAllUnifiedGroupings(): void {
         g.featured_count && g.featured_count > 0 && (g.pipeline_version === 'v4' || g.published_count > 0)
       );
       const countsParts: string[] = [
-        `<strong>${g.total_assets}</strong> ${g.kind === 'moment' ? 'in moment' : 'total'}`,
+        `<strong>${g.total_assets}</strong> ${isPersonalAlbum ? 'in Personal' : g.kind === 'moment' ? 'in moment' : 'total'}`,
         `<span class="text-green">★ ${g.qualified_assets} qual</span>`
       ];
-      if (isUmbrellaRow) {
+      if (isPersonalAlbum) {
+        // Standalone MBP Private.photoslibrary album card; Moment curation/publishing counts do not apply
+      } else if (isUmbrellaRow) {
         countsParts.push(
           `<span style="color:#67e8f9;" title="Umbrella Event: ${unsplitCntRow} of ${g.total_assets} asset(s) not yet assigned to a Subevent">🌿 <strong>${unsplitCntRow}</strong>/${g.total_assets} unsplit</span>`
         );
@@ -881,7 +899,7 @@ export function renderAllUnifiedGroupings(): void {
         countsParts.push(
           `<span class="text-green">📢 <strong>${g.published_count}</strong>${isCuratedRow ? `/${g.curated_count}` : ''} published</span>`
         );
-      } else if (g.kind === 'moment' && !g.is_deduped_group && !isUmbrellaRow) {
+      } else if (g.kind === 'moment' && !g.is_deduped_group && !isUmbrellaRow && !isPersonalAlbum) {
         countsParts.push(
           `<span class="text-muted">📤 <strong>0</strong> published${pendingPubCnt > 0 && isCuratedRow ? ` (${pendingPubCnt} pending)` : ''}</span>`
         );
@@ -945,7 +963,10 @@ export function renderAllUnifiedGroupings(): void {
             `Deduplicate '${g.name}' into '${g.duplicate_of_moment}' — merges DB tags & changes button to Remove (All-Media link)`
           )}">♻️ Dedup</button>`
           : '';
-      const quickActionHtml = g.is_deduped_group
+      const quickActionHtml = isPersonalAlbum
+        ? `<button type="button" class="btn btn-xs btn-outline btn-ugrp-open-personal-outbox" data-album-name="${escapeHtml(g.personal_album || '')}" title="Open Personal Outbox folder for 'Personal/${escapeHtml(g.personal_album || '')}' in Finder">📂 Outbox</button>
+           <button type="button" class="btn btn-xs btn-icon btn-outline btn-ugrp-row-action" data-action="unroute_personal_album" data-grouping-id="${escapeHtml(g.grouping_id)}" title="Remove '${escapeHtml(g.name)}' routing from DB &amp; delete staged Outbox files">↩️</button>`
+        : g.is_deduped_group
         ? `<button type="button" class="btn btn-xs btn-red btn-ugrp-open-photos" data-grouping-id="${escapeHtml(g.grouping_id)}" data-is-remove-link="1" data-library-scope="all_media" data-album-name="${escapeHtml(removeAlbumName)}" data-full-path="${escapeHtml(removeFullPath)}" data-sample-aid="${escapeHtml(sampleAid)}" title="${escapeHtml(
           `Deduped into '${g.duplicate_of_moment || ''}' — click to open '${removeAlbumName}' in All-Media.photoslibrary (Read-Only) so you can manually delete the Moment from Apple Photos`
         )}">🗑️ Remove</button>
@@ -981,13 +1002,17 @@ export function renderAllUnifiedGroupings(): void {
                 }`
               : `${dedupRowBtnHtml}
                  <button type="button" class="btn btn-xs btn-purple btn-ugrp-row-action" data-action="curate" data-grouping-id="${escapeHtml(g.grouping_id)}" title="Manually curate ${expCurCnt} keepers (ln ${evTot}) into Curated &amp; Ready to Publish">🎨 Curate (${expCurCnt})</button>`;
+      const routePersonalBtnHtml =
+        g.kind === 'moment' && !g.is_deduped_group && !isUmbrellaRow && !isPersonalAlbum
+          ? ` <button type="button" class="btn btn-xs btn-icon btn-outline btn-ugrp-row-action" data-action="route_personal" data-grouping-id="${escapeHtml(g.grouping_id)}" title="Branch '${escapeHtml(g.name)}' to Personal/[Album] (MBP Outbox)">🔒</button>`
+          : '';
       const deleteMomentBtnHtml =
-        g.kind === 'moment' && !g.is_deduped_group && g.in_organizer_library
+        g.kind === 'moment' && !g.is_deduped_group && !isPersonalAlbum && g.in_organizer_library
           ? ` <button type="button" class="btn btn-xs btn-icon btn-red btn-ugrp-row-action" data-action="delete_moment" data-grouping-id="${escapeHtml(g.grouping_id)}" title="Delete '${escapeHtml(g.name)}' from Media Organizer Photos Library &amp; DB">🗑️</button>`
           : '';
       const sharedList = g.shared_with || [];
       const shareMomentBtnHtml =
-        g.kind === 'moment' && (isCompletedM500Row || g.published_count > 0 || g.pipeline_version === 'v4')
+        g.kind === 'moment' && !isPersonalAlbum && (isCompletedM500Row || g.published_count > 0 || g.pipeline_version === 'v4')
           ? ` <button type="button" class="btn btn-xs ${sharedList.length ? 'btn-green' : 'btn-outline'} btn-ugrp-row-action" data-action="share" data-grouping-id="${escapeHtml(g.grouping_id)}" title="${escapeHtml(
               sharedList.length
                 ? `Shared with: ${sharedList.join(', ')} (click to edit)`
@@ -1066,6 +1091,7 @@ export function renderAllUnifiedGroupings(): void {
                   <strong style="font-size: 0.85rem; color: var(--text-primary);">${escapeHtml(g.name)}</strong>
                   <span class="badge badge-xs ${stCls} font-mono">${escapeHtml(g.moment_status)}</span>
                   ${pipelineBadgeHtml}
+                  ${personalOutboxPillHtml}
                   ${creatorBadgeHtml}
                   ${matchedAssetPillHtml}
                   ${expCurPillHtml}
@@ -1107,7 +1133,7 @@ export function renderAllUnifiedGroupings(): void {
                 ${thumbsHtml}
                 ${extraThumbCnt > 0 ? `<span class="badge badge-xs badge-outline font-mono">+${extraThumbCnt}</span>` : ''}
               </div>
-              ${quickActionHtml}${shareMomentBtnHtml}${deleteMomentBtnHtml}
+              ${quickActionHtml}${routePersonalBtnHtml}${shareMomentBtnHtml}${deleteMomentBtnHtml}
             </div>
           </div>
           ${pubUrlEditorHtml}
@@ -1133,7 +1159,7 @@ export function renderAllUnifiedGroupings(): void {
     hdrEl.addEventListener('click', async e => {
       if (
         (e.target as HTMLElement).closest(
-          '.btn-ugrp-row-action, .ugrp-inline-thumb, .pub-badge-link, .btn-ugrp-edit-pub-urls, .btn-ugrp-open-photos, .btn-ugrp-open-curated, .btn-ugrp-open-parent-subevents, .btn-ugrp-filter-creator, a'
+          '.btn-ugrp-row-action, .ugrp-inline-thumb, .pub-badge-link, .btn-ugrp-edit-pub-urls, .btn-ugrp-open-photos, .btn-ugrp-open-curated, .btn-ugrp-open-parent-subevents, .btn-ugrp-filter-creator, .btn-ugrp-open-personal-outbox, a'
         )
       ) {
         return;
@@ -1230,6 +1256,78 @@ export function renderAllUnifiedGroupings(): void {
         void removeSplitUmbrellaAlbum(g.name, btn);
       } else if (act === 'delete_moment') {
         void deleteOrganizerMomentGrouping(g, btn);
+      } else if (act === 'route_personal') {
+        void (async () => {
+          const albName = window.prompt(
+            `Branch Moment "${g.name}" (${g.total_assets} asset(s)) to Personal Library (MBP Outbox).\n\nTarget album under Personal/:`,
+            g.personal_album || g.name
+          );
+          if (albName === null) return;
+          let scope: 'all' | 'curated' = 'all';
+          if (g.curated_count > 0 && g.curated_count < g.total_assets) {
+            const useCurated = window.confirm(
+              `This Moment has ${g.curated_count} curated keeper(s) out of ${g.total_assets} total assets.\n\nClick OK to route ONLY the ${g.curated_count} curated keeper(s), or Cancel to route ALL ${g.total_assets} assets.`
+            );
+            if (useCurated) scope = 'curated';
+          }
+          const origTxt = btn.textContent || '🔒';
+          btn.disabled = true;
+          btn.textContent = '⏳';
+          try {
+            const res = await fetch('/api/media/personal/route-moment', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                moment_name: g.name,
+                album_name: albName.trim() || g.name,
+                scope,
+                export_now: true,
+              }),
+            });
+            const d = await res.json();
+            if (!res.ok || !d?.ok) {
+              alert(`Failed routing Moment "${g.name}": ${d?.error || `HTTP ${res.status}`}`);
+              return;
+            }
+            alert(
+              `Routed "${d.moment_name}" → Personal/${d.album_name} (${d.scope}):\n• Routed: ${d.routed_count}\n• Exported to Outbox: ${d.exported_count}\n• Already Imported: ${d.skipped_existing}`
+            );
+            await fetchAllUnifiedGroupings(true);
+            refreshTopRatedAssetsIfActive();
+          } catch (err: any) {
+            alert(`Network error: ${err?.message || 'Unknown error'}`);
+          } finally {
+            btn.disabled = false;
+            btn.textContent = origTxt;
+          }
+        })();
+      } else if (act === 'unroute_personal_album') {
+        const albTarget = (g.personal_album || g.name.replace(/^Personal\//i, '')).trim();
+        if (!albTarget) return;
+        if (!window.confirm(`Remove "${g.name}" (${g.total_assets} asset(s)) from Personal Library routing and delete any staged Outbox files?`)) {
+          return;
+        }
+        void (async () => {
+          btn.disabled = true;
+          try {
+            const res = await fetch('/api/media/personal/unroute', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ album_name: albTarget, delete_staged_files: true }),
+            });
+            const d = await res.json();
+            if (!res.ok || !d?.ok) {
+              alert(`Failed removing Personal album "${albTarget}": ${d?.error || `HTTP ${res.status}`}`);
+              return;
+            }
+            await fetchAllUnifiedGroupings(true);
+            refreshTopRatedAssetsIfActive();
+          } catch (err: any) {
+            alert(`Network error: ${err?.message || 'Unknown error'}`);
+          } finally {
+            btn.disabled = false;
+          }
+        })();
       } else if (act === 'share') {
         void openShareMomentModal(g.name, updated => {
           g.shared_with = updated;
@@ -1246,6 +1344,13 @@ export function renderAllUnifiedGroupings(): void {
       } else {
         void deps.openResolveDisjointModal(g.name, '', { isHistoricalMoment: true });
       }
+    });
+  });
+
+  listEl.querySelectorAll<HTMLButtonElement>('.btn-ugrp-open-personal-outbox').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      void openPersonalOutboxFolder(btn.dataset.albumName || null, btn);
     });
   });
 
