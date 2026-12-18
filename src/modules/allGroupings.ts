@@ -47,7 +47,7 @@ let allGroupingsStatusFilter = 'all';
 let allGroupingsBatchFilter: 'all' | '600_plus' | 'under_600' = 'all';
 let allGroupingsLibraryFilter: 'all' | 'organizer' | 'source_only' = 'all';
 let allGroupingsPipelineFilter: 'all' | 'v4' | 'personal' | 'older' | 'v3' | 'v2' | 'v1' = 'all';
-let allGroupingsFeaturedKindFilter: 'all' | 'asset' | 'moment' = 'all';
+let allGroupingsFeaturedKindFilter: 'all' | 'asset' | 'moment' | 'personal' = 'all';
 let allGroupingsCreatorFilter = 'all';
 let allGroupingsSearchQuery = '';
 const expandedUnifiedGroupingIds = new Set<string>();
@@ -173,7 +173,7 @@ export function setupAllGroupingsListeners(initDeps: AllGroupingsDeps): void {
   document.querySelectorAll<HTMLButtonElement>('.all-groupings-featured-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       const k = btn.dataset.featuredKind;
-      allGroupingsFeaturedKindFilter = k === 'asset' || k === 'moment' ? k : 'all';
+      allGroupingsFeaturedKindFilter = k === 'asset' || k === 'moment' || k === 'personal' ? k : 'all';
       document.querySelectorAll<HTMLButtonElement>('.all-groupings-featured-btn').forEach(b => {
         b.classList.toggle('active', (b.dataset.featuredKind || 'all') === allGroupingsFeaturedKindFilter);
       });
@@ -556,9 +556,15 @@ export function renderAllUnifiedGroupings(): void {
       }
     }
     if (allGroupingsFeaturedKindFilter !== 'all') {
-      const fk = g.featured_kind || '';
-      if (fk !== allGroupingsFeaturedKindFilter && fk !== 'both') {
-        return false;
+      if (allGroupingsFeaturedKindFilter === 'personal') {
+        if (!g.is_personal_album && g.pipeline_version !== 'personal') {
+          return false;
+        }
+      } else {
+        const fk = g.featured_kind || '';
+        if (fk !== allGroupingsFeaturedKindFilter && fk !== 'both') {
+          return false;
+        }
       }
     }
     if (allGroupingsCreatorFilter !== 'all') {
