@@ -1,4 +1,4 @@
-import type { TopRatedAssetsResponse } from '../types/api.ts';
+import type { NextUnfeaturedAssetSummary, TopRatedAssetsResponse } from '../types/api.ts';
 import { escapeHtml, renderPaneLoadingProgress } from '../utils/formatters.ts';
 import { openPersonalOutboxFolder, renderAssetStatusList, type OpenResolveDisjointModalFn } from './assetStatusList.ts';
 
@@ -12,6 +12,8 @@ let topRatedLimit = 100;
 let topRatedSearchQuery = '';
 let topRatedSearchTimer: number | null = null;
 let lastTopRatedData: TopRatedAssetsResponse | null = null;
+let currentNextUnfeatured: NextUnfeaturedAssetSummary | null = null;
+let nextUnfeaturedLoaded = false;
 
 let topRatedOpenResolveDisjointModal: OpenResolveDisjointModalFn | null = null;
 
@@ -22,7 +24,13 @@ export function setupTopRatedAssetsPane(
   openResolveDisjointModal?: (
     momentName: string,
     suggestedTarget?: string,
-    options?: { assetIds?: string[]; isUnassignedCluster?: boolean; isHistoricalMoment?: boolean; isCurateM200?: boolean }
+    options?: {
+      assetIds?: string[];
+      isUnassignedCluster?: boolean;
+      isHistoricalMoment?: boolean;
+      isCurateM200?: boolean;
+      defaultTimeframeDays?: number;
+    }
   ) => Promise<void>,
   focusUnifiedGroupingByName?: (momentName: string) => void,
   onRefreshGroupings?: (() => Promise<void> | void) | null
@@ -91,6 +99,10 @@ export function setupTopRatedAssetsPane(
     topRatedSearchTimer = window.setTimeout(() => {
       void fetchTopRatedAssets(false);
     }, 220);
+  });
+
+  document.getElementById('btn-top-rated-next-unfeatured')?.addEventListener('click', () => {
+    void jumpToNextUnfeaturedAsset();
   });
 
   document.getElementById('btn-top-rated-open-personal-outbox')?.addEventListener('click', () => {
@@ -237,7 +249,128 @@ function syncTopRatedPaneVisibility(): void {
 
 let topRatedAbortCtrl: AbortController | null = null;
 
-export async function fetchTopRatedAssets(refresh = false): Promise<void> {
+function renderNextUnfeaturedBadge(nextAsset: NextUnfeaturedAssetSummary | null, loaded: boolean): void {
+  const btn = document.getElementById('btn-top-rated-next-unfeatured') as HTMLButtonElement | null;
+  currentNextUnfeatured = nextAsset;
+  if (!btn) return;
+  if (nextAsset) {
+    btn.style.display = 'inline-flex';
+    btn.disabled = false;
+    btn.className = 'badge badge-xs badge-purple font-mono';
+    btn.textContent = `⏭️ Next: #${nextAsset.rank} · ${nextAsset.original_filename} · ⭐ ${nextAsset.score_normalized.toFixed(4)}`;
+    const tipParts = [
+      `First ranked asset not yet Featured or completed in v4 pipeline`,
+      `Position: #${nextAsset.rank}`,
+      `Asset: ${nextAsset.original_filename}`,
+      `Score: ${nextAsset.score_normalized.toFixed(4)}`,
+      nextAsset.moment_name ? `Moment: ${nextAsset.moment_name}` : '',
+      nextAsset.pipeline_label ? `Current Pipeline: ${nextAsset.pipeline_label}` : '',
+      `Click to jump to this asset in Top Rated Assets`,
+    ].filter(Boolean);
+    btn.title = tipParts.join('\n');
+  } else if (loaded) {
+    btn.style.display = 'inline-flex';
+    btn.disabled = true;
+    btn.className = 'badge badge-xs badge-green font-mono';
+    btn.textContent = '✅ All v4 Featured';
+    btn.title = 'All ranked assets are already Featured in v4 or routed to Personal';
+  } else {
+    btn.style.display = 'none';
+  }
+}
+
+export async function refreshTopRatedNextUnfeatured(refresh = false): Promise<void> {
+  if (!refresh && (topRatedLoaded || nextUnfeaturedLoaded)) return;
+  try {
+    const res = await fetch(`/api/media/planner/top-rated-next-unfeatured?refresh=${refresh ? 'true' : 'false'}`);
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.ok) {
+      nextUnfeaturedLoaded = true;
+      renderNextUnfeaturedBadge(data.next_unfeatured_asset ?? null, true);
+    }
+  } catch {
+    // non-fatal
+  }
+}
+
+async function jumpToNextUnfeaturedAsset(): Promise<void> {
+  const target = currentNextUnfeatured;
+  if (!target) return;
+
+  if (!topRatedExpanded) {
+    topRatedExpanded = true;
+    syncTopRatedPaneVisibility();
+  }
+
+  let filtersReset = false;
+  if (topRatedFilter !== 'all') {
+    topRatedFilter = 'all';
+    document.querySelectorAll<HTMLButtonElement>('.top-rated-filter-btn').forEach(b => {
+      b.classList.toggle('active', b.dataset.trFilter === 'all');
+    });
+    filtersReset = true;
+  }
+  if (topRatedPipelineFilter !== 'all' && topRatedPipelineFilter !== 'non_v4') {
+    topRatedPipelineFilter = 'all';
+    document.querySelectorAll<HTMLButtonElement>('.top-rated-pipeline-btn').forEach(b => {
+      b.classList.toggle('active', b.dataset.trPipeline === 'all');
+    });
+    filtersReset = true;
+  }
+  if (topRatedStageFilter !== 'all') {
+    topRatedStageFilter = 'all';
+    document.querySelectorAll<HTMLButtonElement>('.top-rated-stage-btn').forEach(b => {
+      b.classList.toggle('active', b.dataset.trStage === 'all');
+    });
+    filtersReset = true;
+  }
+  if (topRatedSearchQuery !== '') {
+    topRatedSearchQuery = '';
+    const searchInp = document.getElementById('top-rated-search-input') as HTMLInputElement | null;
+    if (searchInp) searchInp.value = '';
+    filtersReset = true;
+  }
+
+  let neededOffset = 0;
+  if (target.rank <= 500) {
+    if (topRatedLimit < target.rank) {
+      const nextLimit = [50, 100, 250, 500].find(l => l >= target.rank) || 500;
+      topRatedLimit = nextLimit;
+      const limitSel = document.getElementById('top-rated-limit-select') as HTMLSelectElement | null;
+      if (limitSel) limitSel.value = String(nextLimit);
+    }
+    neededOffset = 0;
+  } else {
+    neededOffset = Math.max(0, target.rank - 10);
+  }
+
+  const findTargetRow = (): HTMLElement | undefined => {
+    const listEl = document.getElementById('top-rated-assets-list');
+    if (!listEl) return undefined;
+    return Array.from(listEl.querySelectorAll<HTMLElement>('.publish-asset-row')).find(
+      el => el.dataset.assetId === target.asset_id
+    );
+  };
+
+  let row = filtersReset || !topRatedLoaded ? undefined : findTargetRow();
+  if (!row) {
+    await fetchTopRatedAssets(false, neededOffset);
+    row = findTargetRow();
+  }
+  if (row) {
+    row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const prevBorder = row.style.borderColor;
+    const prevShadow = row.style.boxShadow;
+    row.style.borderColor = '#a855f7';
+    row.style.boxShadow = '0 0 0 2px rgba(168, 85, 247, 0.8), 0 0 18px rgba(168, 85, 247, 0.35)';
+    window.setTimeout(() => {
+      row!.style.borderColor = prevBorder;
+      row!.style.boxShadow = prevShadow;
+    }, 2400);
+  }
+}
+
+export async function fetchTopRatedAssets(refresh = false, offset = 0): Promise<void> {
   topRatedAbortCtrl?.abort();
   const ctrl = new AbortController();
   topRatedAbortCtrl = ctrl;
@@ -262,7 +395,7 @@ export async function fetchTopRatedAssets(refresh = false): Promise<void> {
   try {
     const qs = new URLSearchParams({
       limit: String(topRatedLimit),
-      offset: '0',
+      offset: String(Math.max(0, offset)),
       filter_status: topRatedFilter,
       pipeline_filter: topRatedPipelineFilter,
       stage_filter: topRatedStageFilter,
@@ -305,6 +438,8 @@ export function refreshTopRatedAssetsIfActive(): void {
   void refreshPersonalOutboxSummary();
   if (topRatedExpanded || topRatedLoaded) {
     void fetchTopRatedAssets(true);
+  } else if (nextUnfeaturedLoaded) {
+    void refreshTopRatedNextUnfeatured(true);
   }
 }
 
@@ -335,6 +470,8 @@ export function renderTopRatedAssets(data: TopRatedAssetsResponse): void {
       const items = data.assets || [];
       visPill.textContent = `${items.length} of ${s.filtered_total.toLocaleString()} shown`;
     }
+    nextUnfeaturedLoaded = true;
+    renderNextUnfeaturedBadge(s.next_unfeatured_asset ?? null, true);
   }
 
   if (!listEl) return;

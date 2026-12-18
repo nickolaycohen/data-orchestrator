@@ -40,6 +40,7 @@ import {
 import {
   type CombinedExtraMomentEntry,
   resetAndFetchDisjointTimeframeDevices,
+  setDisjointTimeframeWindowDays,
   setupDisjointTimeframeDevices,
 } from './disjointTimeframeDevices.ts';
 import {
@@ -179,6 +180,40 @@ export function setupDisjointModal(initDeps: DisjointModalDeps): void {
     getSourceAssets: () => resolveDisjointAssets,
     getSourceTagState: () => sourceTagState,
     getCombinedExtraMoments: () => combinedExtraMoments,
+    getIsCurateMode: () => resolveDisjointIsCurateM200 && !resolveDisjointRetagExpanded,
+    onAddTimeframeAssetsToPool: chosenAssets => {
+      const existingIds = new Set(resolveDisjointAssets.map(a => a.asset_id));
+      let added = 0;
+      chosenAssets.forEach(a => {
+        if (!a.asset_id || existingIds.has(a.asset_id)) return;
+        existingIds.add(a.asset_id);
+        resolveDisjointAssets.push({
+          asset_id: a.asset_id,
+          original_filename: a.original_filename,
+          score_normalized: a.score_normalized,
+          date_created_utc: a.date_created_utc || '',
+          month: (a.date_created_utc || '').slice(0, 7),
+          media_type: a.media_type || 'photo',
+          duration: a.duration || 0,
+          width: 0,
+          height: 0,
+          file_size_bytes: a.file_size_bytes || 0,
+          camera_model: a.camera_model || 'Unknown Device',
+          primary_owner: a.owner_name || '',
+          qualified: Boolean(a.qualified),
+          asset_tags: a.asset_tags,
+        });
+        resolveDisjointSelectedIds.add(a.asset_id);
+        added += 1;
+      });
+      if (added > 0) {
+        resolveDisjointAssets.sort((a, b) => b.score_normalized - a.score_normalized);
+        syncResolveDisjointWorkflowStepUI();
+        renderResolveDisjointAssets();
+        updateResolveDisjointSelectionSummary();
+        updateResolveDisjointTargetPreview();
+      }
+    },
     onCandidateMomentPreview: (momentName: string) => openCandidateMomentPreview(momentName),
     onConsolidationUpdated: () => {
       refreshExpectedCuratedUI();
@@ -832,7 +867,13 @@ function updateResolveDisjointTargetPreview(): void {
 export async function openResolveDisjointModal(
   momentName: string,
   suggestedTarget = '',
-  options?: { assetIds?: string[]; isUnassignedCluster?: boolean; isHistoricalMoment?: boolean; isCurateM200?: boolean }
+  options?: {
+    assetIds?: string[];
+    isUnassignedCluster?: boolean;
+    isHistoricalMoment?: boolean;
+    isCurateM200?: boolean;
+    defaultTimeframeDays?: number;
+  }
 ): Promise<void> {
   const isUnassigned = Boolean(options?.isUnassignedCluster);
   const isHistorical = Boolean(options?.isHistoricalMoment);
@@ -1002,7 +1043,7 @@ export async function openResolveDisjointModal(
     resolveDisjointAssets = assets;
     const histMinVal = data.historical_min ?? 0.5315;
     assets.forEach(a => {
-      if ((isHistorical ? !a.is_duplicate_copy : a.qualified && !a.is_duplicate_copy)) {
+      if (explicitIds.length === 1 || (isHistorical ? !a.is_duplicate_copy : a.qualified && !a.is_duplicate_copy)) {
         resolveDisjointSelectedIds.add(a.asset_id);
       }
       const sizeBytes = a.file_size_bytes || 0;
@@ -1182,6 +1223,7 @@ export async function openResolveDisjointModal(
     updateResolveDisjointTargetPreview();
     renderResolveDisjointAssets();
 
+    setDisjointTimeframeWindowDays(options?.defaultTimeframeDays ?? (resolveDisjointIsCurateM200 ? 0 : 1));
     resetAndFetchDisjointTimeframeDevices();
   } catch (err: any) {
     if (summaryEl) {

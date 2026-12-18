@@ -35,6 +35,7 @@ export interface TaggingEngineState {
   hasPeopleTags?: boolean;
   republishV4Label?: string;
   onRepublishAssetV4?: () => Promise<void>;
+  onCreateMomentFromAsset?: () => void;
   onSavedTags?: (savedTags: MomentTagItem[]) => void;
   getSelectedAssetIds: () => string[];
   onTagsChanged: () => void;
@@ -467,6 +468,12 @@ export function renderTaggingEngineCard(state: TaggingEngineState): void {
             ${state.republishV4Label || '🚀 Republish v4'}
           </button>`
       : '';
+  const createMomentBtnHtml =
+    state.isAssetLevel && state.onCreateMomentFromAsset
+      ? `<button type="button" class="btn btn-xs btn-cyan btn-engine-create-moment" ${state.isSaving ? 'disabled' : ''} title="Create a new Moment seeded with just this 1 asset (instead of an Asset Featured folder), then add same-day assets during Curation">
+            ✨ Create Moment
+          </button>`
+      : '';
 
   mountEl.innerHTML = `
     <div class="disjoint-suggestion-box">
@@ -479,6 +486,7 @@ export function renderTaggingEngineCard(state: TaggingEngineState): void {
           ${copyBtnHtml}
           ${saveOnlyBtnHtml}
           ${republishV4BtnHtml}
+          ${createMomentBtnHtml}
           ${saveUseBtnHtml}
         </div>
       </div>
@@ -665,6 +673,9 @@ export function renderTaggingEngineCard(state: TaggingEngineState): void {
   });
   mountEl.querySelector('.btn-engine-republish-v4')?.addEventListener('click', () => {
     if (state.onRepublishAssetV4) void state.onRepublishAssetV4();
+  });
+  mountEl.querySelector('.btn-engine-create-moment')?.addEventListener('click', () => {
+    if (state.onCreateMomentFromAsset) state.onCreateMomentFromAsset();
   });
   mountEl.querySelector('.btn-engine-save-use')?.addEventListener('click', () => {
     void saveMomentTagsForState(state, true);

@@ -26,6 +26,8 @@ export interface DisjointTimeframeDevicesDeps {
   getSourceAssets: () => DisjointDetailAsset[];
   getSourceTagState: () => TaggingEngineState;
   getCombinedExtraMoments: () => Map<string, CombinedExtraMomentEntry>;
+  getIsCurateMode: () => boolean;
+  onAddTimeframeAssetsToPool: (assets: TimeframeDeviceAssetItem[]) => void;
   onCandidateMomentPreview: (momentName: string) => Promise<void> | void;
   onConsolidationUpdated: () => void;
 }
@@ -65,6 +67,13 @@ export function setupDisjointTimeframeDevices(initDeps: DisjointTimeframeDevices
 
   document.getElementById('btn-disjoint-device-add-checked')?.addEventListener('click', () => {
     addCheckedTimeframeDeviceAssetsToConsolidation();
+  });
+}
+
+export function setDisjointTimeframeWindowDays(days: number): void {
+  disjointTimeframeWindowDays = days;
+  document.querySelectorAll<HTMLButtonElement>('.disjoint-tf-window-btn').forEach(btn => {
+    btn.classList.toggle('active', Number(btn.dataset.tfDays || '1') === days);
   });
 }
 
@@ -194,12 +203,23 @@ export function renderDisjointTimeframeDevicesUI(): void {
   const addCheckedBtn = document.getElementById('btn-disjoint-device-add-checked') as HTMLButtonElement | null;
   if (!chipsEl || !disjointTimeframeData) return;
 
+  const isCurate = deps.getIsCurateMode();
+  const headingEl = document.getElementById('resolve-disjoint-timeframe-heading');
+  if (headingEl) {
+    headingEl.textContent = isCurate
+      ? '📱 Add Same-Day / Timeframe Assets to Moment'
+      : '📱 Devices in Same Timeframe';
+  }
   if (rangePillEl) {
     rangePillEl.textContent = `📅 ${disjointTimeframeData.window_label} · ${disjointTimeframeData.total_assets} assets`;
   }
 
-  // Naming clues strip (1-click add to Location / Family Member / People / Activity tags or preview nearby Moment)
+  // Naming clues strip (hidden when tags are locked in Manual Curation)
   if (hintsEl) {
+    if (isCurate) {
+      hintsEl.style.display = 'none';
+      hintsEl.innerHTML = '';
+    } else {
     const nh = disjointTimeframeData.naming_hints;
     const sourceTagState = deps.getSourceTagState();
     const presentTagLc = new Set(sourceTagState.tags.map(t => t.tag_value.toLowerCase()));
@@ -260,6 +280,7 @@ export function renderDisjointTimeframeDevicesUI(): void {
     } else {
       hintsEl.style.display = 'none';
       hintsEl.innerHTML = '';
+    }
     }
   }
 
@@ -335,10 +356,17 @@ export function renderDisjointTimeframeDevicesUI(): void {
     qualToggleBtn.textContent = disjointTimeframeQualOnly ? '★ Showing Qualified Only' : '★ Qualified Only';
   }
   if (addCheckedBtn) {
-    addCheckedBtn.textContent =
-      checkedOutsideCnt > 0
+    const isCurate = deps.getIsCurateMode();
+    addCheckedBtn.textContent = isCurate
+      ? checkedOutsideCnt > 0
+        ? `➕ Add Checked (${checkedOutsideCnt}) to Moment`
+        : '➕ Add Checked to Moment'
+      : checkedOutsideCnt > 0
         ? `➕ Include Checked (${checkedOutsideCnt}) in Consolidation`
         : '➕ Include Checked in Consolidation';
+    addCheckedBtn.title = isCurate
+      ? 'Add checked same-day / timeframe assets directly to this Moment pool and keep them selected for Curation'
+      : 'Include checked photos from this timeframe into this Moment consolidation';
     addCheckedBtn.disabled = checkedOutsideCnt === 0;
   }
 
@@ -420,6 +448,16 @@ function addCheckedTimeframeDeviceAssetsToConsolidation(): void {
     a => !a.in_source && disjointTimeframeCheckedIds.has(a.asset_id)
   );
   if (!chosenAssets.length) return;
+
+  if (deps.getIsCurateMode()) {
+    chosenAssets.forEach(a => {
+      a.in_source = true;
+      disjointTimeframeCheckedIds.delete(a.asset_id);
+    });
+    deps.onAddTimeframeAssetsToPool(chosenAssets);
+    renderDisjointTimeframeDevicesUI();
+    return;
+  }
 
   const keyLabel = `📱 Timeframe (${disjointTimeframeData.window_label.split(' (')[0]})`;
   const combinedExtraMoments = deps.getCombinedExtraMoments();

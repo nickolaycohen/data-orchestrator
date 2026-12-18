@@ -947,6 +947,7 @@
                   <span class="badge badge-xs badge-green font-mono" id="top-rated-badge-assigned" style="display: none;">0 assigned</span>
                   <span class="badge badge-xs badge-cyan font-mono" id="top-rated-badge-subevent" style="display: none;">0 subevent</span>
                   <span class="badge badge-xs badge-red font-mono" id="top-rated-badge-unassigned" style="display: none;">0 unassigned</span>
+                  <button type="button" class="badge badge-xs badge-purple font-mono" id="btn-top-rated-next-unfeatured" style="display: none; cursor: pointer; border: none;" title="Jump to the first asset not yet Featured or completed in v4 pipeline"></button>
                 </h3>
                 <p class="card-subtitle" style="font-size: 0.72rem;">
                   Highest-scoring assets ordered by <code>score_normalized</code> showing Umbrella Event, Event, Subevent, and Media Organizer folder status.
@@ -1027,6 +1028,7 @@
                   <span class="badge badge-xs badge-green font-mono" id="historical-featured-badge-assigned" style="display: none;">0 assigned</span>
                   <span class="badge badge-xs badge-cyan font-mono" id="historical-featured-badge-subevent" style="display: none;">0 subevent</span>
                   <span class="badge badge-xs badge-red font-mono" id="historical-featured-badge-unassigned" style="display: none;">0 unassigned</span>
+                  <button type="button" class="badge badge-xs badge-blue font-mono" id="btn-historical-featured-next-unpublished" style="display: none; cursor: pointer; border: none;" title="Jump to the first unpublished asset in Historical Featured Photos or People Selection"></button>
                 </h3>
                 <p class="card-subtitle" style="font-size: 0.72rem;">
                   Assets in <code>Historical Featured Photos</code> &amp; <code>People Selection</code> ordered by <code>score_normalized</code>, showing folder membership and Event / Moment status.
@@ -1081,14 +1083,14 @@
                 🗂️</div>
               <div>
                 <h3 style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap;">
-                  Unified Groupings Explorer
+                  Moment Picker
                   <span class="badge badge-sm badge-purple font-mono" id="all-groupings-badge-total">Loading...</span>
                   <span class="badge badge-sm badge-blue font-mono" id="all-groupings-badge-assets">0 assets</span>
                   <span class="badge badge-sm badge-amber font-mono" id="all-groupings-badge-avg">Avg —</span>
+                  <button type="button" class="badge badge-sm badge-purple font-mono" id="btn-all-groupings-next-v4-moment" style="display: none; cursor: pointer; border: none;" title="Jump to the first Moment not yet published with the v4 pipeline"></button>
                 </h3>
                 <p class="card-subtitle">
-                  Combined view of every Grouping (Unassigned Clusters + M100–M500 Moments + Disjoint) ordered by
-                  average score, with counts, batch &amp; moment statuses, and expandable interactive asset curation.
+                  Pick the next Moment to add to the Media Organizer DB and publish via the v4 pipeline — ordered by score, with counts, batch &amp; moment statuses, and expandable interactive curation.
                 </p>
               </div>
             </div>
@@ -3087,43 +3089,6 @@
               <div id="resolve-disjoint-candidate-tagging-mount"></div>
             </div>
 
-            <!-- Devices Active in Same Timeframe (Naming Clues + Cross-Device Photo Explorer) -->
-            <div id="resolve-disjoint-timeframe-devices-section"
-              style="padding: 0.55rem 0.65rem; border-radius: 6px; background: rgba(8, 15, 30, 0.65); border: 1px solid rgba(56, 189, 248, 0.24); display: flex; flex-direction: column; gap: 0.45rem;">
-              <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;">
-                <div style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap;">
-                  <span class="font-mono" style="font-size: 0.71rem; font-weight: 600; color: #bae6fd;">📱 Devices in Same Timeframe</span>
-                  <span class="badge badge-xs badge-outline font-mono" id="resolve-disjoint-timeframe-range-pill">—</span>
-                </div>
-                <div class="cleanup-filter-group" style="padding: 0.1rem 0.22rem;">
-                  <button type="button" class="cleanup-preview-sort-btn disjoint-tf-window-btn" data-tf-days="0">Same Day</button>
-                  <button type="button" class="cleanup-preview-sort-btn disjoint-tf-window-btn active" data-tf-days="1">±1d</button>
-                  <button type="button" class="cleanup-preview-sort-btn disjoint-tf-window-btn" data-tf-days="3">±3d</button>
-                  <button type="button" class="cleanup-preview-sort-btn disjoint-tf-window-btn" data-tf-days="7">±7d</button>
-                </div>
-              </div>
-              <div id="resolve-disjoint-timeframe-hints" style="display: none; flex-wrap: wrap; gap: 0.3rem; align-items: center;"></div>
-              <div class="disjoint-target-chips" id="resolve-disjoint-device-chips">
-                <span class="text-muted font-mono" style="font-size: 0.68rem;">Loading nearby device activity...</span>
-              </div>
-              <div id="resolve-disjoint-device-preview-panel" class="tag-db-query-panel" style="display: none; margin-top: 0.15rem;">
-                <div class="tag-db-query-header" style="flex-wrap: wrap; gap: 0.4rem;">
-                  <span id="resolve-disjoint-device-preview-title" class="font-mono" style="font-size: 0.72rem; font-weight: 600;">📱 Device Photos</span>
-                  <div style="display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">
-                    <button type="button" class="btn btn-xs btn-outline" id="btn-disjoint-device-select-all"
-                      title="Select or deselect all visible photos in this timeframe view">☑️ Select All</button>
-                    <button type="button" class="btn btn-xs btn-outline" id="btn-disjoint-device-qual-toggle">★ Qualified Only</button>
-                    <button type="button" class="btn btn-xs btn-cyan" id="btn-disjoint-device-add-checked"
-                      title="Include checked photos from this timeframe into this Moment consolidation">
-                      ➕ Include Checked in Consolidation
-                    </button>
-                    <button type="button" class="btn btn-xs btn-icon" id="btn-close-disjoint-device-panel" aria-label="Close Device Photos">✕</button>
-                  </div>
-                </div>
-                <div id="resolve-disjoint-device-assets-grid" class="tag-db-assets-grid" style="max-height: 230px; overflow-y: auto;"></div>
-              </div>
-            </div>
-
             <div id="resolve-disjoint-propagate-tags-box"
               style="padding: 0.45rem 0.6rem; border-radius: 6px; background: rgba(139, 92, 246, 0.1); border: 1px solid rgba(139, 92, 246, 0.3); display: flex; flex-direction: column; gap: 0.32rem;">
               <label
@@ -3147,6 +3112,43 @@
               allowed but discouraged. Search or click an existing Moment pill above to combine two or more Moments
               into
               a multi-asset New Moment.
+            </div>
+          </div>
+
+          <!-- Devices Active in Same Timeframe (Naming Clues + Cross-Device Photo Explorer) -->
+          <div id="resolve-disjoint-timeframe-devices-section"
+            style="padding: 0.55rem 0.65rem; border-radius: 6px; background: rgba(8, 15, 30, 0.65); border: 1px solid rgba(56, 189, 248, 0.24); display: flex; flex-direction: column; gap: 0.45rem;">
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;">
+              <div style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap;">
+                <span id="resolve-disjoint-timeframe-heading" class="font-mono" style="font-size: 0.71rem; font-weight: 600; color: #bae6fd;">📱 Devices in Same Timeframe</span>
+                <span class="badge badge-xs badge-outline font-mono" id="resolve-disjoint-timeframe-range-pill">—</span>
+              </div>
+              <div class="cleanup-filter-group" style="padding: 0.1rem 0.22rem;">
+                <button type="button" class="cleanup-preview-sort-btn disjoint-tf-window-btn" data-tf-days="0">Same Day</button>
+                <button type="button" class="cleanup-preview-sort-btn disjoint-tf-window-btn active" data-tf-days="1">±1d</button>
+                <button type="button" class="cleanup-preview-sort-btn disjoint-tf-window-btn" data-tf-days="3">±3d</button>
+                <button type="button" class="cleanup-preview-sort-btn disjoint-tf-window-btn" data-tf-days="7">±7d</button>
+              </div>
+            </div>
+            <div id="resolve-disjoint-timeframe-hints" style="display: none; flex-wrap: wrap; gap: 0.3rem; align-items: center;"></div>
+            <div class="disjoint-target-chips" id="resolve-disjoint-device-chips">
+              <span class="text-muted font-mono" style="font-size: 0.68rem;">Loading nearby device activity...</span>
+            </div>
+            <div id="resolve-disjoint-device-preview-panel" class="tag-db-query-panel" style="display: none; margin-top: 0.15rem;">
+              <div class="tag-db-query-header" style="flex-wrap: wrap; gap: 0.4rem;">
+                <span id="resolve-disjoint-device-preview-title" class="font-mono" style="font-size: 0.72rem; font-weight: 600;">📱 Device Photos</span>
+                <div style="display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">
+                  <button type="button" class="btn btn-xs btn-outline" id="btn-disjoint-device-select-all"
+                    title="Select or deselect all visible photos in this timeframe view">☑️ Select All</button>
+                  <button type="button" class="btn btn-xs btn-outline" id="btn-disjoint-device-qual-toggle">★ Qualified Only</button>
+                  <button type="button" class="btn btn-xs btn-cyan" id="btn-disjoint-device-add-checked"
+                    title="Include checked photos from this timeframe into this Moment consolidation">
+                    ➕ Include Checked in Consolidation
+                  </button>
+                  <button type="button" class="btn btn-xs btn-icon" id="btn-close-disjoint-device-panel" aria-label="Close Device Photos">✕</button>
+                </div>
+              </div>
+              <div id="resolve-disjoint-device-assets-grid" class="tag-db-assets-grid" style="max-height: 230px; overflow-y: auto;"></div>
             </div>
           </div>
 

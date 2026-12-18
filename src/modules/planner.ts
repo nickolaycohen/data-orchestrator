@@ -48,6 +48,8 @@ import {
   setAllGroupingsLoaded,
   setupAllGroupingsListeners,
 } from './allGroupings.ts';
+import { refreshTopRatedNextUnfeatured } from './topRatedAssetsPane.ts';
+import { refreshHistoricalFeaturedNextUnpublished } from './historicalFeaturedPane.ts';
 import {
   beginApplePhotosSyncLock,
   cancelApplePhotosSyncLock,
@@ -174,6 +176,8 @@ function applyPlannerModeView(view: 'b' | 'm' | 'g' | 'c' | 'p'): void {
     if (cardTopRated) cardTopRated.style.display = 'block';
     if (cardHistFeat) cardHistFeat.style.display = 'block';
     if (cardG) cardG.style.display = 'block';
+    void refreshTopRatedNextUnfeatured(false);
+    void refreshHistoricalFeaturedNextUnpublished(false);
     if (!isAllGroupingsLoaded()) {
       void fetchAllUnifiedGroupings(false);
     }

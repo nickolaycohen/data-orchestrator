@@ -49,7 +49,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
   setupUtilities();
-  setupMediaCleanup({ createEmptyTaggingState, renderTaggingEngineCard });
+  setupMediaCleanup({ createEmptyTaggingState, renderTaggingEngineCard, openResolveDisjointModal });
   setupPlannerOverview(fetchExecutorMonitor, fetchMediaMetrics);
 
   setupTimelineChart({

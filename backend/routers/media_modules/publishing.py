@@ -450,6 +450,10 @@ def delete_organizer_moment(req: DeleteOrganizerMomentRequest):
 
             cur.execute("DELETE FROM curated_moments WHERE TRIM(LOWER(moment_name)) = TRIM(LOWER(?))", (m_name,))
             cur.execute("DELETE FROM moment_tags WHERE TRIM(LOWER(moment_name)) = TRIM(LOWER(?))", (m_name,))
+            cur.execute(
+                "DELETE FROM moment_tags WHERE LOWER(TRIM(COALESCE(category, ''))) = 'featured' AND TRIM(LOWER(COALESCE(tag_value, ''))) = TRIM(LOWER(?))",
+                (m_name,),
+            )
             cur.execute("DELETE FROM moment_tag_sessions WHERE TRIM(LOWER(moment_name)) = TRIM(LOWER(?))", (m_name,))
             cur.execute(
                 "UPDATE assets SET MomentsAlbumName = ?, updated_at_utc = datetime('now') WHERE TRIM(LOWER(COALESCE(MomentsAlbumName, ''))) = TRIM(LOWER(?))",

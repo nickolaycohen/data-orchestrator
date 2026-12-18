@@ -1291,6 +1291,17 @@ export interface TopRatedAssetStatusItem {
   personal_status?: 'queued' | 'exported' | 'imported' | null;
 }
 
+export interface NextUnfeaturedAssetSummary {
+  rank: number;
+  asset_id: string;
+  original_filename: string;
+  score_normalized: number;
+  moment_name?: string | null;
+  pipeline_version?: 'v1' | 'v2' | 'v3' | 'v4' | 'personal' | null;
+  pipeline_label?: string | null;
+  featured_folders?: string[];
+}
+
 export interface TopRatedAssetsResponse {
   ok: boolean;
   error?: string;
@@ -1302,6 +1313,7 @@ export interface TopRatedAssetsResponse {
     umbrella_only_count: number;
     personal_count?: number;
     filtered_total: number;
+    next_unfeatured_asset?: NextUnfeaturedAssetSummary | null;
   };
   limit?: number;
   offset?: number;

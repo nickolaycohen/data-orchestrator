@@ -48,6 +48,17 @@ export interface MediaCleanupTaggingDeps {
     getSelectedAssetIds: () => string[]
   ) => any;
   renderTaggingEngineCard: (state: any) => void;
+  openResolveDisjointModal?: (
+    momentName: string,
+    suggestedTarget?: string,
+    options?: {
+      assetIds?: string[];
+      isUnassignedCluster?: boolean;
+      isHistoricalMoment?: boolean;
+      isCurateM200?: boolean;
+      defaultTimeframeDays?: number;
+    }
+  ) => Promise<void>;
 }
 
 let previewTaggingDeps: MediaCleanupTaggingDeps | null = null;
@@ -80,6 +91,22 @@ export function setupAssetPreviewModal(deps: AssetPreviewModalDeps): void {
     previewAssetTagState.momentTagsLocked = false;
     previewAssetTagState.republishV4Label = '🚀 Republish v4';
     previewAssetTagState.onTagsChanged = () => {};
+    if (taggingDeps.openResolveDisjointModal) {
+      const openCreateModal = taggingDeps.openResolveDisjointModal;
+      previewAssetTagState.onCreateMomentFromAsset = () => {
+        const aid = previewModalAssetId;
+        if (!aid) return;
+        const meta = candidateAssetMeta.get(aid);
+        const fn = meta?.original_filename || meta?.filename || aid.slice(0, 8);
+        const dt = (meta?.date_created_utc || meta?.capture_timestamp || '').slice(0, 10) || 'Event';
+        closeCleanupPreviewModal();
+        void openCreateModal(`New Moment ${dt} (${fn})`, '', {
+          assetIds: [aid],
+          isUnassignedCluster: true,
+          defaultTimeframeDays: 0,
+        });
+      };
+    }
     previewAssetTagState.onRepublishAssetV4 = async () => {
       if (!previewModalAssetId || previewAssetTagState.isSaving) return;
       const aid = previewModalAssetId;

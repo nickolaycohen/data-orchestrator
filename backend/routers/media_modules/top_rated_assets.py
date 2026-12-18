@@ -14,6 +14,141 @@ from backend.routers import media as m
 _top_rated_assets_cache: dict = {"ts": 0.0, "rows": None}
 
 
+def _find_next_unfeatured_from_rows(rows: list[dict]) -> dict | None:
+    """Return the first ranked asset not yet in v4 Featured or Personal branch."""
+    for item in rows:
+        if item.get("pipeline_version") not in ("v4", "personal"):
+            return {
+                "rank": item["rank"],
+                "asset_id": item["asset_id"],
+                "original_filename": item["original_filename"],
+                "score_normalized": item["score_normalized"],
+                "moment_name": item.get("subevent") or item.get("organizer_moment_name") or item.get("moment_name"),
+                "pipeline_version": item.get("pipeline_version"),
+                "pipeline_label": item.get("pipeline_label"),
+            }
+    return None
+
+
+def _find_next_unpublished_hfp_from_rows(hfp_rows: list[dict]) -> dict | None:
+    """Return the first Historical Featured Photos / People Selection asset not yet published or v4/Personal."""
+    for item in hfp_rows:
+        if item.get("pipeline_version") in ("v4", "personal"):
+            continue
+        if str(item.get("organizer_moment_status") or "").strip().upper().startswith("M500"):
+            continue
+        return {
+            "rank": item["rank"],
+            "asset_id": item["asset_id"],
+            "original_filename": item["original_filename"],
+            "score_normalized": item["score_normalized"],
+            "moment_name": item.get("subevent") or item.get("organizer_moment_name") or item.get("moment_name"),
+            "pipeline_version": item.get("pipeline_version"),
+            "pipeline_label": item.get("pipeline_label"),
+            "featured_folders": item.get("featured_folders") or [],
+        }
+    return None
+
+
+@router.get("/planner/top-rated-next-unfeatured")
+def get_top_rated_next_unfeatured(refresh: bool = False):
+    """Lightweight check for the first ranked asset not yet Featured (v4) or Personal."""
+    if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
+        return {"ok": False, "error": "Media database unavailable"}
+
+    now_ts = time.time()
+    cached_rows = _top_rated_assets_cache.get("rows")
+    if not refresh and cached_rows is not None and (now_ts - float(_top_rated_assets_cache.get("ts") or 0.0) <= 120.0):
+        return {"ok": True, "next_unfeatured_asset": _find_next_unfeatured_from_rows(cached_rows)}
+
+    try:
+        conn = sqlite3.connect(str(m.MEDIA_DB_PATH), timeout=30)
+        try:
+            cur = conn.cursor()
+            m._ensure_organizer_library_tables(cur)
+            has_zasset = bool(
+                cur.execute("SELECT 1 FROM sqlite_master WHERE name = 'ZASSET' LIMIT 1").fetchone()
+            )
+            zasset_join = "LEFT JOIN ZASSET z ON z.ZUUID = v.asset_id" if has_zasset else ""
+            zasset_where = "COALESCE(z.ZTRASHEDSTATE, 0) = 0 AND " if has_zasset else ""
+
+            feat_ids = {
+                str(r[0]).strip()
+                for r in cur.execute(
+                    """
+                    SELECT DISTINCT moaa.asset_id
+                    FROM media_organizer_album_assets moaa
+                    JOIN media_organizer_albums moa ON moa.album_pk = moaa.album_pk
+                    WHERE COALESCE(moa.library_scope, 'all_media') = 'organizer'
+                      AND moa.is_folder = 0
+                      AND LOWER(TRIM(COALESCE(moa.parent_folder_name, ''))) != 'printout'
+                      AND LOWER(TRIM(COALESCE(moa.album_name, ''))) NOT IN (
+                          '', 'ignore', 'skippublishing', 'topscore excluded', 'highrated assets'
+                      )
+                      AND (moa.parent_folder_name = 'Featured' OR moa.parent_folder_name LIKE 'Featured/%')
+                    """
+                ).fetchall()
+                if r[0]
+            }
+            try:
+                pers_ids = {
+                    str(r[0]).strip()
+                    for r in cur.execute(
+                        "SELECT asset_id FROM personal_library_routing WHERE TRIM(COALESCE(asset_id, '')) != ''"
+                    ).fetchall()
+                    if r[0]
+                }
+            except sqlite3.OperationalError:
+                pers_ids = set()
+            ig_ids = {
+                str(r[0]).strip()
+                for r in cur.execute(
+                    """
+                    SELECT DISTINCT moaa.asset_id
+                    FROM media_organizer_album_assets moaa
+                    JOIN media_organizer_albums moa ON moa.album_pk = moaa.album_pk
+                    WHERE COALESCE(moa.is_folder, 0) = 0
+                      AND LOWER(TRIM(COALESCE(moa.album_name, ''))) = 'ignore'
+                    """
+                ).fetchall()
+                if r[0]
+            }
+
+            cur.execute(
+                f"""
+                SELECT v.asset_id, v.original_filename, ROUND(v.score_normalized, 4), a.MomentsAlbumName
+                FROM ranked_assets_view v
+                LEFT JOIN assets a ON a.asset_id = v.asset_id
+                {zasset_join}
+                WHERE {zasset_where}COALESCE(a.removed_from_source, 0) = 0
+                ORDER BY v.score_normalized DESC, v.date_created_utc ASC
+                """
+            )
+            rank = 0
+            next_asset = None
+            for aid, fn, sc, mom in cur:
+                aid_str = str(aid or "").strip()
+                if aid_str in ig_ids:
+                    continue
+                rank += 1
+                if aid_str not in feat_ids and aid_str not in pers_ids:
+                    next_asset = {
+                        "rank": rank,
+                        "asset_id": aid_str,
+                        "original_filename": str(fn or ""),
+                        "score_normalized": float(sc or 0.0),
+                        "moment_name": str(mom).strip() if mom else None,
+                        "pipeline_version": None,
+                        "pipeline_label": None,
+                    }
+                    break
+            return {"ok": True, "next_unfeatured_asset": next_asset}
+        finally:
+            conn.close()
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
 @router.get("/planner/top-rated-assets")
 def get_top_rated_assets_status(
     limit: int = 100,
@@ -443,6 +578,7 @@ def get_top_rated_assets_status(
             "umbrella_only_count": umbrella_only_cnt,
             "personal_count": personal_cnt,
             "filtered_total": len(filtered),
+            "next_unfeatured_asset": _find_next_unfeatured_from_rows(cached_rows),
         },
         "limit": safe_limit,
         "offset": safe_offset,
@@ -646,11 +782,217 @@ def get_historical_featured_assets(
             "subevent_count": subevent_cnt,
             "umbrella_only_count": umbrella_only_cnt,
             "filtered_total": len(filtered),
+            "next_unfeatured_asset": _find_next_unpublished_hfp_from_rows(hfp_rows),
         },
         "limit": len(filtered),
         "offset": 0,
         "assets": filtered,
     }
+
+
+@router.get("/planner/historical-featured-next-unpublished")
+def get_historical_featured_next_unpublished(refresh: bool = False):
+    """Lightweight check for the first unpublished asset in Historical Featured Photos or People Selection."""
+    if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
+        return {"ok": False, "error": "Media database unavailable"}
+
+    now_ts = time.time()
+    cached_rows = _top_rated_assets_cache.get("rows")
+
+    conn = sqlite3.connect(f"file:{m.MEDIA_DB_PATH}?mode=ro", uri=True, timeout=20)
+    try:
+        cur = conn.cursor()
+        folders_by_aid: dict[str, set[str]] = {}
+        for aid, alb_nm in cur.execute(
+            """
+            SELECT DISTINCT moaa.asset_id, TRIM(moa.album_name)
+            FROM media_organizer_album_assets moaa
+            JOIN media_organizer_albums moa ON moa.album_pk = moaa.album_pk
+            WHERE LOWER(TRIM(COALESCE(moa.album_name, ''))) IN ('historical featured photos', 'people selection')
+              AND COALESCE(moa.library_scope, 'all_media') = 'organizer'
+              AND COALESCE(moa.is_folder, 0) = 0
+              AND moaa.asset_id IS NOT NULL
+            """
+        ).fetchall():
+            if aid and alb_nm:
+                folders_by_aid.setdefault(str(aid).strip(), set()).add(str(alb_nm))
+
+        if not folders_by_aid:
+            return {"ok": True, "next_unfeatured_asset": None}
+
+        if not refresh and cached_rows is not None and (now_ts - float(_top_rated_assets_cache.get("ts") or 0.0) <= 120.0):
+            hfp_rows: list[dict] = []
+            for r in cached_rows:
+                aid = r.get("asset_id")
+                if aid in folders_by_aid:
+                    item = dict(r)
+                    item["featured_folders"] = sorted(folders_by_aid[aid])
+                    hfp_rows.append(item)
+            for idx_h, item in enumerate(hfp_rows, 1):
+                item["rank"] = idx_h
+            return {"ok": True, "next_unfeatured_asset": _find_next_unpublished_hfp_from_rows(hfp_rows)}
+
+        has_zasset = bool(
+            cur.execute("SELECT 1 FROM sqlite_master WHERE name = 'ZASSET' LIMIT 1").fetchone()
+        )
+        zasset_join = "LEFT JOIN ZASSET z ON z.ZUUID = v.asset_id" if has_zasset else ""
+        zasset_where = "COALESCE(z.ZTRASHEDSTATE, 0) = 0 AND " if has_zasset else ""
+
+        feat_ids = {
+            str(r[0]).strip()
+            for r in cur.execute(
+                """
+                SELECT DISTINCT moaa.asset_id
+                FROM media_organizer_album_assets moaa
+                JOIN media_organizer_albums moa ON moa.album_pk = moaa.album_pk
+                WHERE COALESCE(moa.library_scope, 'all_media') = 'organizer'
+                  AND moa.is_folder = 0
+                  AND LOWER(TRIM(COALESCE(moa.parent_folder_name, ''))) != 'printout'
+                  AND LOWER(TRIM(COALESCE(moa.album_name, ''))) NOT IN (
+                      '', 'ignore', 'skippublishing', 'topscore excluded', 'highrated assets'
+                  )
+                  AND (moa.parent_folder_name = 'Featured' OR moa.parent_folder_name LIKE 'Featured/%')
+                """
+            ).fetchall()
+            if r[0]
+        }
+        try:
+            pers_ids = {
+                str(r[0]).strip()
+                for r in cur.execute(
+                    "SELECT asset_id FROM personal_library_routing WHERE TRIM(COALESCE(asset_id, '')) != ''"
+                ).fetchall()
+                if r[0]
+            }
+        except sqlite3.OperationalError:
+            pers_ids = set()
+        try:
+            pub_ids = {
+                str(r[0]).strip()
+                for r in cur.execute(
+                    "SELECT DISTINCT TRIM(asset_uuid) FROM publications WHERE TRIM(COALESCE(asset_uuid, '')) != ''"
+                ).fetchall()
+                if r[0]
+            }
+        except sqlite3.OperationalError:
+            pub_ids = set()
+        ig_ids = {
+            str(r[0]).strip()
+            for r in cur.execute(
+                """
+                SELECT DISTINCT moaa.asset_id
+                FROM media_organizer_album_assets moaa
+                JOIN media_organizer_albums moa ON moa.album_pk = moaa.album_pk
+                WHERE COALESCE(moa.is_folder, 0) = 0
+                  AND LOWER(TRIM(COALESCE(moa.album_name, ''))) = 'ignore'
+                """
+            ).fetchall()
+            if r[0]
+        }
+
+        hfp_ids = list(folders_by_aid.keys())
+        placeholders = ",".join("?" for _ in hfp_ids)
+
+        # Direct or MomentsAlbumName membership in an M500 organizer moment
+        m500_aids: set[str] = set()
+        for (mid_aid,) in cur.execute(
+            f"""
+            SELECT DISTINCT moaa.asset_id
+            FROM media_organizer_album_assets moaa
+            JOIN media_organizer_albums moa ON moa.album_pk = moaa.album_pk
+            LEFT JOIN curated_moments cm ON LOWER(TRIM(cm.moment_name)) = LOWER(TRIM(moa.album_name))
+            WHERE COALESCE(moa.library_scope, 'all_media') = 'organizer'
+              AND moa.is_folder = 0
+              AND LOWER(TRIM(COALESCE(moa.parent_folder_name, ''))) != 'printout'
+              AND LOWER(TRIM(COALESCE(moa.album_name, ''))) NOT IN (
+                  '', 'ignore', 'skippublishing', 'topscore excluded', 'highrated assets'
+              )
+              AND moaa.asset_id IN ({placeholders})
+              AND (
+                  moa.parent_folder_name = 'Published'
+                  OR UPPER(TRIM(COALESCE(cm.memory_stage, ''))) LIKE 'M500%'
+              )
+            """,
+            hfp_ids,
+        ).fetchall():
+            if mid_aid:
+                m500_aids.add(str(mid_aid).strip())
+
+        for (mid_aid,) in cur.execute(
+            f"""
+            SELECT DISTINCT a.asset_id
+            FROM assets a
+            JOIN media_organizer_albums moa
+              ON LOWER(TRIM(moa.album_name)) = LOWER(TRIM(a.MomentsAlbumName))
+            LEFT JOIN curated_moments cm
+              ON LOWER(TRIM(cm.moment_name)) = LOWER(TRIM(moa.album_name))
+            LEFT JOIN organizer_asset_map oam
+              ON oam.source_asset_id = a.asset_id
+            WHERE a.asset_id IN ({placeholders})
+              AND COALESCE(a.removed_from_source, 0) = 0
+              AND COALESCE(moa.library_scope, 'all_media') = 'organizer'
+              AND moa.is_folder = 0
+              AND LOWER(TRIM(COALESCE(moa.parent_folder_name, ''))) != 'printout'
+              AND LOWER(TRIM(COALESCE(moa.album_name, ''))) NOT IN (
+                  '', 'ignore', 'skippublishing', 'topscore excluded', 'highrated assets'
+              )
+              AND (
+                  moa.parent_folder_name = 'Published'
+                  OR UPPER(TRIM(COALESCE(cm.memory_stage, ''))) LIKE 'M500%'
+              )
+              AND (
+                  oam.organizer_asset_uuid IS NOT NULL
+                  OR COALESCE(cm.manually_curated, 0) = 1
+                  OR moa.parent_folder_name IN ('Curated', 'Published')
+              )
+            """,
+            hfp_ids,
+        ).fetchall():
+            if mid_aid:
+                m500_aids.add(str(mid_aid).strip())
+
+        rows = cur.execute(
+            f"""
+            SELECT v.asset_id, v.original_filename, ROUND(v.score_normalized, 4), a.MomentsAlbumName
+            FROM ranked_assets_view v
+            LEFT JOIN assets a ON a.asset_id = v.asset_id
+            {zasset_join}
+            WHERE {zasset_where}COALESCE(a.removed_from_source, 0) = 0
+              AND v.asset_id IN ({placeholders})
+            ORDER BY v.score_normalized DESC, v.date_created_utc ASC
+            """,
+            hfp_ids,
+        ).fetchall()
+
+        rank = 0
+        next_asset = None
+        for aid, fn, sc, mom in rows:
+            aid_str = str(aid or "").strip()
+            if aid_str in ig_ids:
+                continue
+            rank += 1
+            if (
+                aid_str not in feat_ids
+                and aid_str not in pers_ids
+                and aid_str not in pub_ids
+                and aid_str not in m500_aids
+            ):
+                next_asset = {
+                    "rank": rank,
+                    "asset_id": aid_str,
+                    "original_filename": str(fn or ""),
+                    "score_normalized": float(sc or 0.0),
+                    "moment_name": str(mom).strip() if mom else None,
+                    "pipeline_version": None,
+                    "pipeline_label": None,
+                    "featured_folders": sorted(folders_by_aid[aid_str]),
+                }
+                break
+        return {"ok": True, "next_unfeatured_asset": next_asset}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    finally:
+        conn.close()
 
 
 

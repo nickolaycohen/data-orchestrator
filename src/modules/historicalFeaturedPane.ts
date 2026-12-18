@@ -1,4 +1,4 @@
-import type { TopRatedAssetsResponse } from '../types/api.ts';
+import type { NextUnfeaturedAssetSummary, TopRatedAssetsResponse } from '../types/api.ts';
 import { escapeHtml, renderPaneLoadingProgress } from '../utils/formatters.ts';
 import { renderAssetStatusList, type OpenResolveDisjointModalFn } from './assetStatusList.ts';
 
@@ -10,6 +10,8 @@ let histFeatFolderFilter: 'all' | 'historical_featured' | 'people_selection' = '
 let histFeatSearchQuery = '';
 let histFeatSearchTimer: number | null = null;
 let lastHistFeatData: TopRatedAssetsResponse | null = null;
+let currentNextHistUnpublished: NextUnfeaturedAssetSummary | null = null;
+let histNextUnpublishedLoaded = false;
 
 let histFeatOpenResolveDisjointModal: OpenResolveDisjointModalFn | null = null;
 let histFeatFocusGroupingByName: ((momentName: string) => void) | null = null;
@@ -19,7 +21,13 @@ export function setupHistoricalFeaturedPane(
   openResolveDisjointModal?: (
     momentName: string,
     suggestedTarget?: string,
-    options?: { assetIds?: string[]; isUnassignedCluster?: boolean; isHistoricalMoment?: boolean; isCurateM200?: boolean }
+    options?: {
+      assetIds?: string[];
+      isUnassignedCluster?: boolean;
+      isHistoricalMoment?: boolean;
+      isCurateM200?: boolean;
+      defaultTimeframeDays?: number;
+    }
   ) => Promise<void>,
   focusUnifiedGroupingByName?: (momentName: string) => void,
   onRefreshGroupings?: (() => Promise<void> | void) | null
@@ -42,6 +50,10 @@ export function setupHistoricalFeaturedPane(
 
   refreshBtn?.addEventListener('click', () => {
     void fetchHistoricalFeaturedAssets(true);
+  });
+
+  document.getElementById('btn-historical-featured-next-unpublished')?.addEventListener('click', () => {
+    void jumpToNextHistoricalFeaturedAsset();
   });
 
   document.querySelectorAll<HTMLButtonElement>('.hist-feat-filter-btn').forEach(btn => {
@@ -82,6 +94,135 @@ function syncHistoricalFeaturedVisibility(): void {
   if (bodyEl) bodyEl.style.display = histFeatExpanded ? 'flex' : 'none';
   if (toggleBtn) toggleBtn.textContent = histFeatExpanded ? '▴ Collapse' : '▾ Expand Featured & People';
   if (refreshBtn) refreshBtn.style.display = histFeatExpanded ? 'inline-flex' : 'none';
+}
+
+function renderNextHistoricalUnpublishedBadge(
+  nextAsset: NextUnfeaturedAssetSummary | null,
+  loaded: boolean
+): void {
+  const btn = document.getElementById('btn-historical-featured-next-unpublished') as HTMLButtonElement | null;
+  currentNextHistUnpublished = nextAsset;
+  if (!btn) return;
+  if (nextAsset) {
+    const fldsLc = (nextAsset.featured_folders || []).map(f => f.toLowerCase());
+    const hasHist = fldsLc.includes('historical featured photos');
+    const hasPeople = fldsLc.includes('people selection');
+    const folderTag =
+      hasHist && hasPeople
+        ? '🏛️+👥'
+        : hasPeople
+          ? '👥 People'
+          : hasHist
+            ? '🏛️ Featured'
+            : '';
+    btn.style.display = 'inline-flex';
+    btn.disabled = false;
+    btn.className = 'badge badge-xs badge-blue font-mono';
+    btn.textContent = `⏭️ Next: #${nextAsset.rank} · ${nextAsset.original_filename} · ⭐ ${nextAsset.score_normalized.toFixed(4)}${folderTag ? ` · ${folderTag}` : ''}`;
+    btn.title = [
+      `First unpublished asset in Historical Featured Photos or People Selection`,
+      `Position: #${nextAsset.rank}`,
+      `Asset: ${nextAsset.original_filename}`,
+      `Score: ${nextAsset.score_normalized.toFixed(4)}`,
+      (nextAsset.featured_folders || []).length
+        ? `Folder(s): ${(nextAsset.featured_folders || []).join(', ')}`
+        : '',
+      nextAsset.moment_name ? `Moment: ${nextAsset.moment_name}` : '',
+      nextAsset.pipeline_label ? `Current Pipeline: ${nextAsset.pipeline_label}` : '',
+      `Click to jump to this asset in Historical Featured Photos & People Selection`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+  } else if (loaded) {
+    btn.style.display = 'inline-flex';
+    btn.disabled = true;
+    btn.className = 'badge badge-xs badge-green font-mono';
+    btn.textContent = '✅ All Published';
+    btn.title = 'All assets in Historical Featured Photos & People Selection are published or routed';
+  } else {
+    btn.style.display = 'none';
+  }
+}
+
+export async function refreshHistoricalFeaturedNextUnpublished(refresh = false): Promise<void> {
+  if (!refresh && (histFeatLoaded || histNextUnpublishedLoaded)) return;
+  try {
+    const res = await fetch(
+      `/api/media/planner/historical-featured-next-unpublished?refresh=${refresh ? 'true' : 'false'}`
+    );
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.ok) {
+      histNextUnpublishedLoaded = true;
+      renderNextHistoricalUnpublishedBadge(data.next_unfeatured_asset ?? null, true);
+    }
+  } catch {
+    // non-fatal
+  }
+}
+
+export function refreshHistoricalFeaturedIfActive(): void {
+  if (histFeatExpanded || histFeatLoaded) {
+    void fetchHistoricalFeaturedAssets(true);
+  } else if (histNextUnpublishedLoaded) {
+    void refreshHistoricalFeaturedNextUnpublished(true);
+  }
+}
+
+async function jumpToNextHistoricalFeaturedAsset(): Promise<void> {
+  const target = currentNextHistUnpublished;
+  if (!target) return;
+
+  if (!histFeatExpanded) {
+    histFeatExpanded = true;
+    syncHistoricalFeaturedVisibility();
+  }
+
+  let filtersReset = false;
+  if (histFeatFilter !== 'all') {
+    histFeatFilter = 'all';
+    document.querySelectorAll<HTMLButtonElement>('.hist-feat-filter-btn').forEach(b => {
+      b.classList.toggle('active', b.dataset.hfFilter === 'all');
+    });
+    filtersReset = true;
+  }
+  if (histFeatFolderFilter !== 'all') {
+    histFeatFolderFilter = 'all';
+    document.querySelectorAll<HTMLButtonElement>('.hist-feat-folder-btn').forEach(b => {
+      b.classList.toggle('active', b.dataset.hfFolder === 'all');
+    });
+    filtersReset = true;
+  }
+  if (histFeatSearchQuery !== '') {
+    histFeatSearchQuery = '';
+    const searchInp = document.getElementById('historical-featured-search-input') as HTMLInputElement | null;
+    if (searchInp) searchInp.value = '';
+    filtersReset = true;
+  }
+
+  const findTargetRow = (): HTMLElement | undefined => {
+    const listEl = document.getElementById('historical-featured-list');
+    if (!listEl) return undefined;
+    return Array.from(listEl.querySelectorAll<HTMLElement>('.publish-asset-row')).find(
+      el => el.dataset.assetId === target.asset_id
+    );
+  };
+
+  let row = filtersReset || !histFeatLoaded ? undefined : findTargetRow();
+  if (!row) {
+    await fetchHistoricalFeaturedAssets(false);
+    row = findTargetRow();
+  }
+  if (row) {
+    row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const prevBorder = row.style.borderColor;
+    const prevShadow = row.style.boxShadow;
+    row.style.borderColor = '#3b82f6';
+    row.style.boxShadow = '0 0 0 2px rgba(59, 130, 246, 0.85), 0 0 18px rgba(59, 130, 246, 0.35)';
+    window.setTimeout(() => {
+      row!.style.borderColor = prevBorder;
+      row!.style.boxShadow = prevShadow;
+    }, 2400);
+  }
 }
 
 export async function fetchHistoricalFeaturedAssets(refresh = false): Promise<void> {
@@ -169,6 +310,8 @@ function renderHistoricalFeaturedAssets(data: TopRatedAssetsResponse): void {
     if (visPill) {
       visPill.textContent = `${(data.assets || []).length.toLocaleString()} of ${s.filtered_total.toLocaleString()} shown`;
     }
+    histNextUnpublishedLoaded = true;
+    renderNextHistoricalUnpublishedBadge(s.next_unfeatured_asset ?? null, true);
   }
 
   if (!listEl) return;

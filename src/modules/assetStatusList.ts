@@ -25,7 +25,13 @@ export async function openPersonalOutboxFolder(albumName?: string | null, btn?: 
 export type OpenResolveDisjointModalFn = (
   momentName: string,
   suggestedTarget?: string,
-  options?: { assetIds?: string[]; isUnassignedCluster?: boolean; isHistoricalMoment?: boolean; isCurateM200?: boolean }
+  options?: {
+    assetIds?: string[];
+    isUnassignedCluster?: boolean;
+    isHistoricalMoment?: boolean;
+    isCurateM200?: boolean;
+    defaultTimeframeDays?: number;
+  }
 ) => Promise<void>;
 
 export interface RenderAssetStatusListOptions {
@@ -107,17 +113,17 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
       );
 
       const umbPill = hasUmb
-        ? `<button type="button" class="badge badge-xs badge-cyan font-mono btn-asset-status-focus-pill" data-moment-name="${escapeHtml(a.umbrella_event || '')}" title="Filter Unified Groupings Explorer to Umbrella Event '${escapeHtml(a.umbrella_event || '')}'" style="cursor: pointer; border: none;">☂️ ${escapeHtml(a.umbrella_event || '')}</button>`
+        ? `<button type="button" class="badge badge-xs badge-cyan font-mono btn-asset-status-focus-pill" data-moment-name="${escapeHtml(a.umbrella_event || '')}" title="Filter Moment Picker to Umbrella Event '${escapeHtml(a.umbrella_event || '')}'" style="cursor: pointer; border: none;">☂️ ${escapeHtml(a.umbrella_event || '')}</button>`
         : '';
       const subPill =
         hasSub && (!movedTargetLc || (a.subevent || '').trim().toLowerCase() !== movedTargetLc)
-          ? `<button type="button" class="badge badge-xs badge-purple font-mono btn-asset-status-focus-pill" data-moment-name="${escapeHtml(a.subevent || '')}" title="Filter Unified Groupings Explorer to Subevent '${escapeHtml(a.subevent || '')}'" style="cursor: pointer; border: none;">🌿 ${escapeHtml(a.subevent || '')}</button>`
+          ? `<button type="button" class="badge badge-xs badge-purple font-mono btn-asset-status-focus-pill" data-moment-name="${escapeHtml(a.subevent || '')}" title="Filter Moment Picker to Subevent '${escapeHtml(a.subevent || '')}'" style="cursor: pointer; border: none;">🌿 ${escapeHtml(a.subevent || '')}</button>`
           : '';
       const evPill =
         hasEvent &&
         a.moment_name !== a.subevent &&
         (!movedTargetLc || eventName.trim().toLowerCase() !== movedTargetLc)
-          ? `<button type="button" class="badge badge-xs badge-blue font-mono btn-asset-status-focus-pill" data-moment-name="${escapeHtml(eventName)}" title="Filter Unified Groupings Explorer to Event / Moment '${escapeHtml(eventName)}'" style="cursor: pointer; border: none;">🏷️ ${escapeHtml(eventName)}</button>`
+          ? `<button type="button" class="badge badge-xs badge-blue font-mono btn-asset-status-focus-pill" data-moment-name="${escapeHtml(eventName)}" title="Filter Moment Picker to Event / Moment '${escapeHtml(eventName)}'" style="cursor: pointer; border: none;">🏷️ ${escapeHtml(eventName)}</button>`
           : '';
       const statusPill = a.organizer_moment_status
         ? `<span class="badge badge-xs ${
@@ -174,7 +180,7 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
       const assetFeaturedTagPills = (a.asset_featured_tags || [])
         .map(
           t =>
-            `<button type="button" class="badge badge-xs badge-purple font-mono btn-asset-status-focus-pill" data-moment-name="${escapeHtml(t)}" title="Featured Asset Tag '${escapeHtml(t)}' — click to open in Unified Groupings Explorer to publish" style="cursor: pointer; border: none;">🌟 ${escapeHtml(t)}</button>`
+            `<button type="button" class="badge badge-xs badge-purple font-mono btn-asset-status-focus-pill" data-moment-name="${escapeHtml(t)}" title="Featured Asset Tag '${escapeHtml(t)}' — click to open in Moment Picker to publish" style="cursor: pointer; border: none;">🌟 ${escapeHtml(t)}</button>`
         )
         .join(' ');
       const thirdLineHtml =
@@ -183,6 +189,10 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
           : '';
 
       const defaultPersonalAlbum = a.subevent || a.organizer_moment_name || a.moment_name || 'Unsorted';
+      const createMomentBtn =
+        !a.personal_album && openResolveDisjointModal
+          ? `<button type="button" class="btn btn-xs btn-cyan btn-asset-status-create-moment" data-asset-id="${escapeHtml(a.asset_id)}" data-filename="${escapeHtml(a.original_filename)}" data-date="${escapeHtml((a.date_created_utc || '').slice(0, 10))}" title="Create a new Moment seeded with just this 1 asset (instead of an Asset Featured folder), then add same-day assets during Curation" style="padding: 0.18rem 0.45rem; font-size: 0.68rem;">✨ New Moment</button>`
+          : '';
       const personalActionBtn = a.personal_album
         ? `<button type="button" class="btn btn-xs btn-outline btn-asset-status-unroute-personal" data-asset-id="${escapeHtml(a.asset_id)}" data-filename="${escapeHtml(a.original_filename)}" title="Remove from Personal Outbox routing" style="padding: 0.18rem 0.42rem; font-size: 0.68rem;">↩️</button>`
         : a.pipeline_version !== 'v4'
@@ -193,11 +203,11 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
         a.personal_album
           ? personalActionBtn
           : isInCuratedMoment && targetCuratedMoment
-            ? `<button type="button" class="badge badge-xs ${isTargetSubevent ? 'badge-purple' : 'badge-blue'} font-mono btn-asset-status-focus-pill" data-moment-name="${escapeHtml(targetCuratedMoment)}" title="Included in Curated assets for '${escapeHtml(targetCuratedMoment)}' — Asset Publishing disabled. Click to jump to this Moment in Unified Groupings Explorer to Feature the Moment instead." style="cursor: pointer; border: none;">${isTargetSubevent ? '🌿' : '🏷️'} ${escapeHtml(targetCuratedMoment)}</button>${personalActionBtn}`
-            : `<button type="button" class="btn btn-xs btn-purple btn-asset-status-publish-v4" data-mode="asset" data-asset-id="${escapeHtml(a.asset_id)}" data-moment-name="${escapeHtml(a.organizer_moment_name || a.moment_name || '')}" data-filename="${escapeHtml(a.original_filename)}" title="Open Asset Preview &amp; Tagging to confirm Featured tag and publish to Featured/[Category]" style="padding: 0.18rem 0.48rem; font-size: 0.68rem;">🌟 Asset Publish</button>${personalActionBtn}`;
+            ? `${createMomentBtn}<button type="button" class="badge badge-xs ${isTargetSubevent ? 'badge-purple' : 'badge-blue'} font-mono btn-asset-status-focus-pill" data-moment-name="${escapeHtml(targetCuratedMoment)}" title="Included in Curated assets for '${escapeHtml(targetCuratedMoment)}' — Asset Publishing disabled. Click to jump to this Moment in Moment Picker to Feature the Moment instead." style="cursor: pointer; border: none;">${isTargetSubevent ? '🌿' : '🏷️'} ${escapeHtml(targetCuratedMoment)}</button>${personalActionBtn}`
+            : `${createMomentBtn}<button type="button" class="btn btn-xs btn-purple btn-asset-status-publish-v4" data-mode="asset" data-asset-id="${escapeHtml(a.asset_id)}" data-moment-name="${escapeHtml(a.organizer_moment_name || a.moment_name || '')}" data-filename="${escapeHtml(a.original_filename)}" title="Open Asset Preview &amp; Tagging to confirm Featured tag and publish to Featured/[Category]" style="padding: 0.18rem 0.48rem; font-size: 0.68rem;">🌟 Asset Publish</button>${personalActionBtn}`;
 
       return `
-        <div class="publish-asset-row${hasEvent || hasSub || hasUmb ? ' is-selected' : ' is-unselected-grey'}" style="justify-content: space-between; gap: 0.65rem;">
+        <div class="publish-asset-row${hasEvent || hasSub || hasUmb ? ' is-selected' : ' is-unselected-grey'}" data-asset-id="${escapeHtml(a.asset_id)}" style="justify-content: space-between; gap: 0.65rem;">
           <div class="publish-asset-left" style="min-width: 0; flex: 1;">
             <button type="button" class="disjoint-row-thumb-btn btn-asset-status-preview" data-asset-id="${escapeHtml(a.asset_id)}" title="Open Asset Preview" style="width: 40px; height: 40px;">
               <img src="/api/media/cleanup/thumbnail/${encodeURIComponent(a.asset_id)}" alt="${escapeHtml(a.original_filename)}" loading="lazy" />
@@ -281,6 +291,20 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
         btn.disabled = false;
         if (origText) btn.textContent = origText;
       }
+    });
+  });
+
+  listEl.querySelectorAll<HTMLButtonElement>('.btn-asset-status-create-moment').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const aid = btn.dataset.assetId || '';
+      const fn = btn.dataset.filename || '';
+      const dt = btn.dataset.date || 'Event';
+      if (!aid || !openResolveDisjointModal) return;
+      void openResolveDisjointModal(`New Moment ${dt} (${fn || aid.slice(0, 8)})`, '', {
+        assetIds: [aid],
+        isUnassignedCluster: true,
+        defaultTimeframeDays: 0,
+      });
     });
   });
 

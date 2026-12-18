@@ -10,7 +10,7 @@ import { setupPruneOrganizerModal } from './pruneOrganizerModal.ts';
 import { openShareMomentModal } from './publishModal.ts';
 import { openSplitSubeventsModal, removeSplitUmbrellaAlbum } from './splitSubeventsModal.ts';
 import { refreshTopRatedAssetsIfActive, setupTopRatedAssetsPane } from './topRatedAssetsPane.ts';
-import { setupHistoricalFeaturedPane } from './historicalFeaturedPane.ts';
+import { refreshHistoricalFeaturedIfActive, setupHistoricalFeaturedPane } from './historicalFeaturedPane.ts';
 import {
   deleteOrganizerMomentGrouping,
   dismissDedupedMomentGrouping,
@@ -50,6 +50,7 @@ let allGroupingsPipelineFilter: 'all' | 'v4' | 'personal' | 'older' | 'v3' | 'v2
 let allGroupingsFeaturedKindFilter: 'all' | 'asset' | 'moment' | 'personal' = 'all';
 let allGroupingsCreatorFilter = 'all';
 let allGroupingsSearchQuery = '';
+let currentNextV4Moment: { item: UnifiedGroupingItem; rank: number } | null = null;
 const expandedUnifiedGroupingIds = new Set<string>();
 const unifiedGroupingAssetsCache = new Map<string, UnifiedGroupingAssetItem[]>();
 const unifiedGroupingSelectedIds = new Map<string, Set<string>>();
@@ -126,6 +127,10 @@ export function setupAllGroupingsListeners(initDeps: AllGroupingsDeps): void {
   document.getElementById('btn-collapse-all-groupings')?.addEventListener('click', () => {
     expandedUnifiedGroupingIds.clear();
     renderAllUnifiedGroupings();
+  });
+
+  document.getElementById('btn-all-groupings-next-v4-moment')?.addEventListener('click', () => {
+    jumpToNextV4Moment();
   });
 
   document.querySelectorAll<HTMLElement>('.all-groupings-sort-btn').forEach(btn => {
@@ -396,6 +401,141 @@ function momentNameFormatTier(name: string): number {
   return 1;
 }
 
+function tieBreakGroupOrder(a: UnifiedGroupingItem, b: UnifiedGroupingItem): number {
+  return (
+    (a.is_deduped_group ? 1 : 0) - (b.is_deduped_group ? 1 : 0) ||
+    (a.is_duplicate_group ? 1 : 0) - (b.is_duplicate_group ? 1 : 0) ||
+    (a.in_organizer_library ? 0 : 1) - (b.in_organizer_library ? 0 : 1) ||
+    b.total_assets - a.total_assets ||
+    momentNameFormatTier(a.name) - momentNameFormatTier(b.name) ||
+    (a.paradigm_confirmed ? 0 : 1) - (b.paradigm_confirmed ? 0 : 1) ||
+    ((a.photos_folders?.length ? 0 : 1) - (b.photos_folders?.length ? 0 : 1)) ||
+    a.name.localeCompare(b.name)
+  );
+}
+
+function compareUnifiedGroupings(a: UnifiedGroupingItem, b: UnifiedGroupingItem): number {
+  if (allGroupingsSortMode === 'qual_avg') {
+    return b.qualified_avg_score - a.qualified_avg_score || b.avg_score - a.avg_score || tieBreakGroupOrder(a, b);
+  }
+  if (allGroupingsSortMode === 'count') {
+    return b.total_assets - a.total_assets || b.avg_score - a.avg_score || tieBreakGroupOrder(a, b);
+  }
+  if (allGroupingsSortMode === 'rank_score') {
+    return b.rank_score - a.rank_score || b.avg_score - a.avg_score || tieBreakGroupOrder(a, b);
+  }
+  if (allGroupingsSortMode === 'date') {
+    return (b.earliest_date || '').localeCompare(a.earliest_date || '') || b.avg_score - a.avg_score || tieBreakGroupOrder(a, b);
+  }
+  return b.avg_score - a.avg_score || tieBreakGroupOrder(a, b);
+}
+
+function findNextUnpublishedV4Moment(
+  allItems: UnifiedGroupingItem[]
+): { item: UnifiedGroupingItem; rank: number } | null {
+  const sorted = [...allItems].sort(compareUnifiedGroupings);
+  for (let i = 0; i < sorted.length; i += 1) {
+    const g = sorted[i];
+    if (g.kind !== 'moment') continue;
+    if (g.is_personal_album || g.pipeline_version === 'personal') continue;
+    if (g.has_subevents) continue;
+    if (g.is_duplicate_group || g.is_deduped_group) continue;
+    if (g.featured_kind === 'asset') continue;
+    if (g.pipeline_version === 'v4' && g.moment_status === 'M500') continue;
+    return { item: g, rank: i + 1 };
+  }
+  return null;
+}
+
+function renderNextV4MomentBadge(
+  nextMatch: { item: UnifiedGroupingItem; rank: number } | null,
+  hasItems: boolean
+): void {
+  const btn = document.getElementById('btn-all-groupings-next-v4-moment') as HTMLButtonElement | null;
+  currentNextV4Moment = nextMatch;
+  if (!btn) return;
+  if (nextMatch) {
+    const { item: g, rank } = nextMatch;
+    const shortName = g.name.length > 38 ? `${g.name.slice(0, 36)}…` : g.name;
+    const scoreText =
+      allGroupingsSortMode === 'rank_score'
+        ? `🏆 ${g.rank_score.toFixed(3)} · ⭐ ${g.avg_score.toFixed(4)}`
+        : allGroupingsSortMode === 'qual_avg'
+          ? `★ Qual ${g.qualified_avg_score.toFixed(4)} · ⭐ ${g.avg_score.toFixed(4)}`
+          : `⭐ ${g.avg_score.toFixed(4)} · ★ Qual ${g.qualified_avg_score.toFixed(4)}`;
+    btn.style.display = 'inline-flex';
+    btn.disabled = false;
+    btn.className = 'badge badge-sm badge-purple font-mono';
+    btn.textContent = `⏭️ Next: #${rank} · ${shortName} · ${scoreText}`;
+    btn.title = [
+      `First Moment not yet published with the v4 pipeline`,
+      `Moment: ${g.name}`,
+      `Position: #${rank}`,
+      `Avg Score: ${g.avg_score.toFixed(4)} · Qual. Avg: ${g.qualified_avg_score.toFixed(4)} · Rank Score: ${g.rank_score.toFixed(3)}`,
+      `Score Range: ${g.min_score.toFixed(4)} .. ${g.max_score.toFixed(4)} · Assets: ${g.total_assets}`,
+      `Status: ${g.moment_status} · Pipeline: ${g.pipeline_label || g.pipeline_version || '—'}`,
+      `Click to jump to this Moment in Moment Picker`,
+    ].join('\n');
+  } else if (hasItems) {
+    btn.style.display = 'inline-flex';
+    btn.disabled = true;
+    btn.className = 'badge badge-sm badge-green font-mono';
+    btn.textContent = '✅ All Moments v4 Published';
+    btn.title = 'All eligible Moments are published via the v4 pipeline';
+  } else {
+    btn.style.display = 'none';
+  }
+}
+
+function jumpToNextV4Moment(): void {
+  const target = currentNextV4Moment?.item;
+  if (!target) return;
+
+  const findCard = (): HTMLElement | undefined =>
+    Array.from(document.querySelectorAll<HTMLElement>('.unified-grouping-card')).find(
+      el => el.dataset.groupingId === target.grouping_id
+    );
+
+  if (!findCard()) {
+    allGroupingsStatusFilter = 'all';
+    allGroupingsBatchFilter = 'all';
+    allGroupingsLibraryFilter = 'all';
+    allGroupingsPipelineFilter = 'all';
+    allGroupingsFeaturedKindFilter = 'all';
+    allGroupingsCreatorFilter = 'all';
+    allGroupingsSearchQuery = '';
+
+    const searchInp = document.getElementById('all-groupings-search') as HTMLInputElement | null;
+    if (searchInp) searchInp.value = '';
+    const batchSel = document.getElementById('all-groupings-batch-filter') as HTMLSelectElement | null;
+    if (batchSel) batchSel.value = 'all';
+    const libSel = document.getElementById('all-groupings-library-filter') as HTMLSelectElement | null;
+    if (libSel) libSel.value = 'all';
+    const pipeSel = document.getElementById('all-groupings-pipeline-filter') as HTMLSelectElement | null;
+    if (pipeSel) pipeSel.value = 'all';
+    const creatorSel = document.getElementById('all-groupings-creator-filter') as HTMLSelectElement | null;
+    if (creatorSel) creatorSel.value = 'all';
+    document.querySelectorAll<HTMLButtonElement>('.all-groupings-featured-btn').forEach(b => {
+      b.classList.toggle('active', (b.dataset.featuredKind || 'all') === 'all');
+    });
+
+    renderAllUnifiedGroupings();
+  }
+
+  const card = findCard();
+  if (card) {
+    card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const prevBorder = card.style.borderColor;
+    const prevShadow = card.style.boxShadow;
+    card.style.borderColor = '#a855f7';
+    card.style.boxShadow = '0 0 0 2px rgba(168, 85, 247, 0.8), 0 0 20px rgba(168, 85, 247, 0.35)';
+    window.setTimeout(() => {
+      card.style.borderColor = prevBorder;
+      card.style.boxShadow = prevShadow;
+    }, 2400);
+  }
+}
+
 export function renderAllUnifiedGroupings(): void {
   const listEl = document.getElementById('all-groupings-list');
   const pillsEl = document.getElementById('all-groupings-status-pills');
@@ -438,6 +578,7 @@ export function renderAllUnifiedGroupings(): void {
   if (avgBadge) {
     avgBadge.textContent = `Overall Avg ${allGroupingsData.overall_avg_score.toFixed(4)}`;
   }
+  renderNextV4MomentBadge(findNextUnpublishedV4Moment(allItems), allItems.length > 0);
 
   const libStatus = allGroupingsData.library_status;
   const orgBadgeEl = document.getElementById('organizer-lib-status-badge');
@@ -602,31 +743,7 @@ export function renderAllUnifiedGroupings(): void {
     return true;
   });
 
-  const tieBreakGroupOrder = (a: UnifiedGroupingItem, b: UnifiedGroupingItem): number =>
-    (a.is_deduped_group ? 1 : 0) - (b.is_deduped_group ? 1 : 0) ||
-    (a.is_duplicate_group ? 1 : 0) - (b.is_duplicate_group ? 1 : 0) ||
-    (a.in_organizer_library ? 0 : 1) - (b.in_organizer_library ? 0 : 1) ||
-    b.total_assets - a.total_assets ||
-    momentNameFormatTier(a.name) - momentNameFormatTier(b.name) ||
-    (a.paradigm_confirmed ? 0 : 1) - (b.paradigm_confirmed ? 0 : 1) ||
-    ((a.photos_folders?.length ? 0 : 1) - (b.photos_folders?.length ? 0 : 1)) ||
-    a.name.localeCompare(b.name);
-
-  filtered.sort((a, b) => {
-    if (allGroupingsSortMode === 'qual_avg') {
-      return b.qualified_avg_score - a.qualified_avg_score || b.avg_score - a.avg_score || tieBreakGroupOrder(a, b);
-    }
-    if (allGroupingsSortMode === 'count') {
-      return b.total_assets - a.total_assets || b.avg_score - a.avg_score || tieBreakGroupOrder(a, b);
-    }
-    if (allGroupingsSortMode === 'rank_score') {
-      return b.rank_score - a.rank_score || b.avg_score - a.avg_score || tieBreakGroupOrder(a, b);
-    }
-    if (allGroupingsSortMode === 'date') {
-      return (b.earliest_date || '').localeCompare(a.earliest_date || '') || b.avg_score - a.avg_score || tieBreakGroupOrder(a, b);
-    }
-    return b.avg_score - a.avg_score || tieBreakGroupOrder(a, b);
-  });
+  filtered.sort(compareUnifiedGroupings);
 
   if (visiblePill) {
     visiblePill.textContent = `${filtered.length} / ${allItems.length} shown`;
@@ -1300,6 +1417,7 @@ export function renderAllUnifiedGroupings(): void {
             );
             await fetchAllUnifiedGroupings(true);
             refreshTopRatedAssetsIfActive();
+            refreshHistoricalFeaturedIfActive();
           } catch (err: any) {
             alert(`Network error: ${err?.message || 'Unknown error'}`);
           } finally {
@@ -1328,6 +1446,7 @@ export function renderAllUnifiedGroupings(): void {
             }
             await fetchAllUnifiedGroupings(true);
             refreshTopRatedAssetsIfActive();
+            refreshHistoricalFeaturedIfActive();
           } catch (err: any) {
             alert(`Network error: ${err?.message || 'Unknown error'}`);
           } finally {
