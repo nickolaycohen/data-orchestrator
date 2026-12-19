@@ -8,7 +8,7 @@ import type {
   TimeframeDeviceAssetItem,
   TimeframeDevicesResponse,
 } from '../types/api.ts';
-import { candidateAssetMeta, escapeHtml } from '../utils/formatters.ts';
+import { escapeHtml, upsertCandidateAssetMeta } from '../utils/formatters.ts';
 import { openCleanupPreviewModal } from './cleanup.ts';
 import { type TaggingEngineState, addTagToEngineState } from './taggingEngine.ts';
 
@@ -127,38 +127,20 @@ export async function fetchDisjointTimeframeDevices(): Promise<void> {
 
     disjointTimeframeData = data;
     (data.assets || []).forEach(a => {
-      const sz = a.file_size_bytes || 0;
-      const prev = candidateAssetMeta.get(a.asset_id);
-      candidateAssetMeta.set(a.asset_id, {
-        ...prev,
+      upsertCandidateAssetMeta({
         asset_id: a.asset_id,
-        filename: a.original_filename,
         original_filename: a.original_filename,
         camera_model: a.camera_model || 'Unknown Device',
         primary_owner: a.owner_name || '',
         month: (a.date_created_utc || '').slice(0, 7),
         date_created_utc: a.date_created_utc || '',
-        capture_timestamp: a.date_created_utc || '',
-        file_size_bytes: sz,
-        bytes: sz,
-        file_size_mb: sz / (1024 * 1024),
+        file_size_bytes: a.file_size_bytes || 0,
         score_normalized: a.score_normalized,
         score_quartile: a.qualified ? 'Qualified' : 'Below Threshold',
         assigned_moment: a.assigned_moment || 'Unassigned',
         asset_tags: a.asset_tags,
         media_type: a.media_type,
         duration_sec: a.duration || 0,
-        width: prev?.width || 0,
-        height: prev?.height || 0,
-        fps: prev?.fps || 0,
-        is_duplicate_copy: prev?.is_duplicate_copy,
-        face_count: prev?.face_count,
-        named_face_count: prev?.named_face_count,
-        recognized_people: prev?.recognized_people,
-        avg_face_quality: prev?.avg_face_quality,
-        smiling_face_count: prev?.smiling_face_count,
-        closed_eyes_count: prev?.closed_eyes_count,
-        people_rank_score: prev?.people_rank_score,
       });
     });
 

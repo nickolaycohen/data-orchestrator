@@ -6,7 +6,7 @@ import type {
   SubeventSuggestionSection,
   SubeventSuggestionsResponse,
 } from '../types/api.ts';
-import { candidateAssetMeta, escapeHtml, formatDuration } from '../utils/formatters.ts';
+import { escapeHtml, formatDuration, upsertCandidateAssetMeta } from '../utils/formatters.ts';
 import { openCleanupPreviewModal } from './cleanup.ts';
 
 interface SubeventTagState {
@@ -229,29 +229,21 @@ async function loadSplitSubeventsSuggestions(
     const histMinVal = data.historical_min ?? 0.5315;
     (data.sections || []).forEach(sec => {
       sec.assets.forEach(a => {
-        const sz = a.file_size_bytes || 0;
-        candidateAssetMeta.set(a.asset_id, {
+        upsertCandidateAssetMeta({
           asset_id: a.asset_id,
-          filename: a.original_filename,
           original_filename: a.original_filename,
           camera_model: a.camera_model || 'Library',
           primary_owner: a.primary_owner || '',
           month: a.month || (a.date_created_utc || '').slice(0, 7),
           date_created_utc: a.date_created_utc || '',
-          capture_timestamp: a.date_created_utc || '',
-          file_size_bytes: sz,
-          bytes: sz,
-          file_size_mb: sz / (1024 * 1024),
+          file_size_bytes: a.file_size_bytes || 0,
           score_normalized: a.score_normalized,
           score_quartile: a.qualified ? `Top (>${histMinVal.toFixed(4)})` : 'Below Threshold',
           assigned_moment: a.already_in_subevent || momentName,
           asset_tags: a.asset_tags,
           media_type: a.media_type,
           duration_sec: a.duration || 0,
-          width: 0,
-          height: 0,
-          fps: 0,
-          is_duplicate_copy: Boolean(a.is_duplicate_copy)
+          is_duplicate_copy: Boolean(a.is_duplicate_copy),
         });
       });
     });

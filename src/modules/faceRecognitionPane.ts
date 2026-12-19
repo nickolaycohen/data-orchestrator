@@ -1,6 +1,6 @@
 import type { FaceRankedAssetItem, FaceRankedAssetsResponse } from '../types/api.ts';
 import {
-  candidateAssetMeta,
+  upsertCandidateAssetMeta,
   computePeopleRankBreakdown,
   escapeHtml,
   formatPeopleRankTooltip,
@@ -169,28 +169,17 @@ function renderPaginationBar(data: FaceRankedAssetsResponse): void {
 }
 
 function registerItemForPreview(a: FaceRankedAssetItem): void {
-  const prev = candidateAssetMeta.get(a.asset_id);
-  candidateAssetMeta.set(a.asset_id, {
-    ...prev,
+  upsertCandidateAssetMeta({
     asset_id: a.asset_id,
-    filename: a.original_filename,
     original_filename: a.original_filename,
-    camera_model: a.device || prev?.camera_model || 'Library',
-    primary_owner: prev?.primary_owner || '',
+    camera_model: a.device || undefined,
     month: a.month || (a.date_created_utc || '').slice(0, 7),
-    date_created_utc: a.date_created_utc || prev?.date_created_utc || '',
-    capture_timestamp: a.date_created_utc || prev?.capture_timestamp || '',
-    file_size_bytes: prev?.file_size_bytes || 0,
-    bytes: prev?.bytes || 0,
-    file_size_mb: prev?.file_size_mb || 0,
+    date_created_utc: a.date_created_utc || undefined,
     score_normalized: a.score_normalized,
-    score_quartile: prev?.score_quartile || '',
-    assigned_moment: a.moment_name || prev?.assigned_moment || '',
+    assigned_moment: a.moment_name || undefined,
     media_type: /\.(mov|mp4|m4v|avi|mpg)$/i.test(a.original_filename) ? 'video' : 'photo',
-    duration_sec: prev?.duration_sec || 0,
-    width: a.width || prev?.width || 0,
-    height: a.height || prev?.height || 0,
-    fps: prev?.fps || 0,
+    width: a.width || undefined,
+    height: a.height || undefined,
     face_count: a.face_count,
     named_face_count: a.named_face_count,
     recognized_people: a.recognized_people,

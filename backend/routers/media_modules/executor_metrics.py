@@ -15,6 +15,7 @@ from typing import Optional
 
 from fastapi import APIRouter
 from backend.config import get_db_connection
+from backend.routers.media_modules.db_helpers import ALL_MEDIA_PHOTOS_DB_PATH
 
 router = APIRouter()
 
@@ -292,8 +293,8 @@ def get_executor_monitor():
         except Exception:
             pass
 
-    src_db_path = Path("/Volumes/Extreme Pro/Photos Library/All-Media.photoslibrary/database/Photos.sqlite")
-    src_wal_path = Path("/Volumes/Extreme Pro/Photos Library/All-Media.photoslibrary/database/Photos.sqlite-wal")
+    src_db_path = ALL_MEDIA_PHOTOS_DB_PATH
+    src_wal_path = Path(f"{ALL_MEDIA_PHOTOS_DB_PATH}-wal")
     source_online = src_db_path.exists()
     source_mod_utc = "—"
     sync_needed = False

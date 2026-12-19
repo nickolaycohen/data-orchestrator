@@ -17,6 +17,10 @@ router = APIRouter()
 
 from backend.routers import media as m
 from backend.routers.media_modules import photos_sync
+from backend.routers.media_modules.db_helpers import (
+    ALL_MEDIA_PHOTOS_DB_PATH as AM_PHOTOS_DB_PATH,
+    connect_all_media_photos_ro,
+)
 
 MBP_OUTBOX_ROOT = Path("/Volumes/nickolaycohen/Pictures/Personal Outbox")
 LACIE_OUTBOX_ROOT = Path("/Volumes/LaCie/Media Organizer/Personal Outbox")
@@ -24,9 +28,6 @@ MBP_SSH_TARGET = os.environ.get("MBP_SSH_TARGET", "nickolaycohen@Nickolays-MacBo
 MBP_REMOTE_OUTBOX_PATH = os.environ.get("MBP_REMOTE_OUTBOX_PATH", "$HOME/Pictures/Personal Outbox")
 PRIVATE_MBP_LIBRARY_PATH = Path(
     os.environ.get("PRIVATE_MBP_LIBRARY_PATH", "/Volumes/nickolaycohen/Pictures/Private.photoslibrary")
-)
-AM_PHOTOS_DB_PATH = Path(
-    "/Volumes/Extreme Pro/Photos Library/All-Media.photoslibrary/database/Photos.sqlite"
 )
 
 
@@ -124,31 +125,32 @@ def _resolve_originals_with_fallback(
         return {}
     found = photos_sync._resolve_source_originals_map(cur, clean_ids)
     missing = [aid for aid in clean_ids if aid not in found]
-    if missing and AM_PHOTOS_DB_PATH.exists():
-        am_orig_root = AM_PHOTOS_DB_PATH.parent.parent / "originals"
-        try:
-            c_am = sqlite3.connect(f"file:{AM_PHOTOS_DB_PATH}?mode=ro&immutable=1", uri=True, timeout=10)
+    if missing:
+        c_am, resolved_am_db = connect_all_media_photos_ro(timeout=10)
+        if c_am and resolved_am_db:
+            am_orig_root = resolved_am_db.parent.parent / "originals"
             try:
-                for batch in m._iter_id_chunks(missing, 500):
-                    ph = ",".join("?" for _ in batch)
-                    for zu, zdir, zfn, zofn in c_am.execute(
-                        f"""
-                        SELECT a.ZUUID, COALESCE(a.ZDIRECTORY, ''), COALESCE(a.ZFILENAME, ''),
-                               COALESCE(aaa.ZORIGINALFILENAME, a.ZFILENAME, '')
-                        FROM ZASSET a
-                        LEFT JOIN ZADDITIONALASSETATTRIBUTES aaa ON aaa.ZASSET = a.Z_PK
-                        WHERE a.ZUUID IN ({ph})
-                        """,
-                        batch,
-                    ).fetchall():
-                        if zu and zdir and zfn:
-                            cand = am_orig_root / str(zdir) / str(zfn)
-                            if cand.exists():
-                                found[str(zu)] = (cand, str(zofn or zfn))
-            finally:
-                c_am.close()
-        except Exception:
-            pass
+                try:
+                    for batch in m._iter_id_chunks(missing, 500):
+                        ph = ",".join("?" for _ in batch)
+                        for zu, zdir, zfn, zofn in c_am.execute(
+                            f"""
+                            SELECT a.ZUUID, COALESCE(a.ZDIRECTORY, ''), COALESCE(a.ZFILENAME, ''),
+                                   COALESCE(aaa.ZORIGINALFILENAME, a.ZFILENAME, '')
+                            FROM ZASSET a
+                            LEFT JOIN ZADDITIONALASSETATTRIBUTES aaa ON aaa.ZASSET = a.Z_PK
+                            WHERE a.ZUUID IN ({ph})
+                            """,
+                            batch,
+                        ).fetchall():
+                            if zu and zdir and zfn:
+                                cand = am_orig_root / str(zdir) / str(zfn)
+                                if cand.exists():
+                                    found[str(zu)] = (cand, str(zofn or zfn))
+                finally:
+                    c_am.close()
+            except Exception:
+                pass
     return found
 
 

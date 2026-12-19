@@ -1,4 +1,10 @@
-import { candidateAssetMeta, escapeHtml } from '../utils/formatters.ts';
+import {
+  compareAssetsByPeopleRank,
+  computePeopleRankBreakdown,
+  escapeHtml,
+  formatPeopleRankTooltip,
+  upsertCandidateAssetMeta,
+} from '../utils/formatters.ts';
 import { openCleanupPreviewModal } from './cleanup.ts';
 
 export interface TimelineRawRow {
@@ -65,6 +71,7 @@ interface TimelineDetailAsset {
   named_face_count?: number;
   recognized_people?: string[];
   avg_face_quality?: number;
+  people_rank_score?: number;
 }
 
 interface TimelineDetailResponse {
@@ -110,6 +117,7 @@ let selectedPeriod: string | null = null;
 let selectedDay: string | null = null;
 let selectedPerson: string | null = null;
 let detailFilter: 'all' | 'featured' | 'enriched' | 'faces' | 'named' = 'all';
+let detailSort: 'score' | 'people' = 'score';
 let isDetailOpen = false;
 let detailLoadingPeriod: string | null = null;
 const detailCache = new Map<string, TimelineDetailResponse>();
@@ -654,6 +662,9 @@ function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
     if (detailFilter === 'named') return (a.named_face_count || 0) > 0;
     return true;
   });
+  if (detailSort === 'people') {
+    filteredAssets.sort((a, b) => compareAssetsByPeopleRank(a, b));
+  }
 
   const featCnt = baseAssets.filter(a => a.is_featured).length;
   const enrCnt = baseAssets.filter(a => a.is_enriched).length;
@@ -728,12 +739,20 @@ function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
         .map(a => {
           const fc = a.face_count || 0;
           const people = a.recognized_people || [];
+          const bd = computePeopleRankBreakdown(a);
+          const rankTip = formatPeopleRankTooltip(a);
           const statusBadges = [
             a.is_featured ? '<span class="badge badge-xs badge-amber font-mono">🌟 Feat</span>' : '',
             a.is_enriched ? '<span class="badge badge-xs badge-green font-mono">✨ Enr</span>' : '',
           ].filter(Boolean).join('');
           const faceThumbBadge = fc > 0
-            ? `<span class="font-mono" style="position: absolute; top: 4px; right: 4px; padding: 0.06rem 0.26rem; border-radius: 3px; background: rgba(2, 6, 23, 0.8); color: #38bdf8; font-size: 0.6rem; font-weight: 700;" title="${fc} face(s)${people.length ? `: ${escapeHtml(people.join(', '))}` : ' (unnamed)'}">👥 ${fc}</span>`
+            ? `<span class="font-mono" style="position: absolute; top: 4px; right: 4px; padding: 0.06rem 0.26rem; border-radius: 3px; background: rgba(2, 6, 23, 0.8); color: #38bdf8; font-size: 0.6rem; font-weight: 700;" title="${escapeHtml(rankTip)}">👥 ${fc}</span>`
+            : '';
+          const faceRankThumbBadge = bd.hasFaces
+            ? `<span class="font-mono" style="position: absolute; bottom: 4px; left: 4px; padding: 0.08rem 0.28rem; border-radius: 3px; background: rgba(2, 6, 23, 0.82); color: #38bdf8; font-size: 0.64rem; font-weight: 700;" title="${escapeHtml(rankTip)}">👥 ${bd.peopleRankScore.toFixed(3)}</span>`
+            : '';
+          const faceRankLine = bd.hasFaces
+            ? `<div class="font-mono" style="font-size: 0.64rem; color: #38bdf8; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(rankTip)}">👥 Rank ${bd.peopleRankScore.toFixed(4)} (${bd.delta >= 0 ? '+' : ''}${bd.delta.toFixed(3)})</div>`
             : '';
           const peopleLine = people.length
             ? `<div class="font-mono" style="font-size: 0.61rem; color: #38bdf8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(people.join(', '))}">👥 ${escapeHtml(people.join(', '))}</div>`
@@ -750,6 +769,7 @@ function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
             <div style="display: flex; flex-direction: column; gap: 0.32rem; padding: 0.42rem; border-radius: var(--radius-sm); background: rgba(30, 41, 59, 0.55); border: 1px solid rgba(148, 163, 184, 0.16);">
               <div class="tl-asset-preview-trigger" data-asset-id="${escapeHtml(a.asset_id)}" style="position: relative; cursor: pointer; border-radius: 4px; overflow: hidden; aspect-ratio: 4/3; background: rgba(15, 23, 42, 0.8);" title="Click to preview ${escapeHtml(a.original_filename)}">
                 <img src="/api/media/cleanup/thumbnail/${encodeURIComponent(a.asset_id)}" alt="${escapeHtml(a.original_filename)}" loading="lazy" style="width: 100%; height: 100%; object-fit: cover; display: block;" />
+                ${faceRankThumbBadge}
                 <span class="font-mono" style="position: absolute; bottom: 4px; right: 4px; padding: 0.08rem 0.28rem; border-radius: 3px; background: rgba(2, 6, 23, 0.78); color: #fbbf24; font-size: 0.64rem; font-weight: 700;">★ ${a.score_normalized.toFixed(3)}</span>
                 ${faceThumbBadge}
                 ${a.media_type === 'video' ? '<span class="font-mono" style="position: absolute; top: 4px; left: 4px; padding: 0.06rem 0.25rem; border-radius: 3px; background: rgba(2, 6, 23, 0.78); color: #cbd5e1; font-size: 0.6rem;">🎬</span>' : ''}
@@ -759,6 +779,7 @@ function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
                 <span class="font-mono text-muted" style="font-size: 0.62rem;">${escapeHtml(a.day || s.period)}</span>
                 <div style="display: flex; gap: 0.2rem;">${statusBadges}</div>
               </div>
+              ${faceRankLine}
               ${peopleLine}
               ${folderNote}
               ${momentBtn}
@@ -795,12 +816,18 @@ function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
       <div>
         <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.4rem;">
           <span class="font-mono text-muted" style="font-size: 0.7rem; font-weight: 600;">🌟 Featured &amp; Enriched Assets (${filteredAssets.length})</span>
-          <div class="cleanup-filter-group" style="padding: 0.1rem 0.22rem;">
-            <button type="button" class="cleanup-preview-sort-btn tl-asset-filter-btn ${detailFilter === 'all' ? 'active' : ''}" data-tl-filter="all">All (${allCnt})</button>
-            <button type="button" class="cleanup-preview-sort-btn tl-asset-filter-btn ${detailFilter === 'featured' ? 'active' : ''}" data-tl-filter="featured">🌟 Featured (${featCnt})</button>
-            <button type="button" class="cleanup-preview-sort-btn tl-asset-filter-btn ${detailFilter === 'enriched' ? 'active' : ''}" data-tl-filter="enriched">✨ Enriched (${enrCnt})</button>
-            <button type="button" class="cleanup-preview-sort-btn tl-asset-filter-btn ${detailFilter === 'faces' ? 'active' : ''}" data-tl-filter="faces">👥 Faces (${facesCnt})</button>
-            <button type="button" class="cleanup-preview-sort-btn tl-asset-filter-btn ${detailFilter === 'named' ? 'active' : ''}" data-tl-filter="named">✓ Named (${namedCnt})</button>
+          <div style="display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">
+            <div class="cleanup-filter-group" style="padding: 0.1rem 0.22rem;">
+              <button type="button" class="cleanup-preview-sort-btn tl-asset-filter-btn ${detailFilter === 'all' ? 'active' : ''}" data-tl-filter="all">All (${allCnt})</button>
+              <button type="button" class="cleanup-preview-sort-btn tl-asset-filter-btn ${detailFilter === 'featured' ? 'active' : ''}" data-tl-filter="featured">🌟 Featured (${featCnt})</button>
+              <button type="button" class="cleanup-preview-sort-btn tl-asset-filter-btn ${detailFilter === 'enriched' ? 'active' : ''}" data-tl-filter="enriched">✨ Enriched (${enrCnt})</button>
+              <button type="button" class="cleanup-preview-sort-btn tl-asset-filter-btn ${detailFilter === 'faces' ? 'active' : ''}" data-tl-filter="faces">👥 Faces (${facesCnt})</button>
+              <button type="button" class="cleanup-preview-sort-btn tl-asset-filter-btn ${detailFilter === 'named' ? 'active' : ''}" data-tl-filter="named">✓ Named (${namedCnt})</button>
+            </div>
+            <div class="cleanup-filter-group" style="padding: 0.1rem 0.22rem;" title="Sort assets by AI Score or People Rank">
+              <button type="button" class="cleanup-preview-sort-btn tl-asset-sort-btn ${detailSort === 'score' ? 'active' : ''}" data-tl-sort="score">★ Score</button>
+              <button type="button" class="cleanup-preview-sort-btn tl-asset-sort-btn ${detailSort === 'people' ? 'active' : ''}" data-tl-sort="people">👥 People</button>
+            </div>
           </div>
         </div>
         ${assetsHtml}
@@ -837,6 +864,12 @@ function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
       renderTimelineDetailDrawer(data);
     });
   });
+  detailEl.querySelectorAll<HTMLButtonElement>('.tl-asset-sort-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      detailSort = (btn.dataset.tlSort || 'score') as 'score' | 'people';
+      renderTimelineDetailDrawer(data);
+    });
+  });
   detailEl.querySelectorAll<HTMLButtonElement>('.tl-moment-open-g').forEach(btn => {
     btn.addEventListener('click', () => {
       const m = btn.dataset.moment || '';
@@ -862,42 +895,22 @@ function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
       const aid = card.dataset.assetId || '';
       if (!aid) return;
       filteredAssets.forEach(a => {
-        const prev = candidateAssetMeta.get(a.asset_id);
-        if (!prev) {
-          candidateAssetMeta.set(a.asset_id, {
-            asset_id: a.asset_id,
-            filename: a.original_filename,
-            original_filename: a.original_filename,
-            camera_model: a.camera_model || 'Library',
-            primary_owner: '',
-            month: (a.date_created_utc || '').slice(0, 7),
-            date_created_utc: a.date_created_utc || '',
-            capture_timestamp: a.date_created_utc || '',
-            file_size_bytes: 0,
-            bytes: 0,
-            file_size_mb: 0,
-            score_normalized: a.score_normalized,
-            score_quartile: a.score_normalized > 0.5315 ? 'Top (>0.5315)' : 'Library',
-            assigned_moment: a.moment_name,
-            media_type: a.media_type,
-            duration_sec: 0,
-            width: 0,
-            height: 0,
-            fps: 0,
-            face_count: a.face_count ?? 0,
-            named_face_count: a.named_face_count ?? 0,
-            recognized_people: a.recognized_people ?? [],
-            avg_face_quality: a.avg_face_quality ?? 0,
-          });
-        } else {
-          candidateAssetMeta.set(a.asset_id, {
-            ...prev,
-            face_count: a.face_count ?? prev.face_count,
-            named_face_count: a.named_face_count ?? prev.named_face_count,
-            recognized_people: a.recognized_people ?? prev.recognized_people,
-            avg_face_quality: a.avg_face_quality ?? prev.avg_face_quality,
-          });
-        }
+        upsertCandidateAssetMeta({
+          asset_id: a.asset_id,
+          original_filename: a.original_filename,
+          camera_model: a.camera_model || 'Library',
+          month: (a.date_created_utc || '').slice(0, 7),
+          date_created_utc: a.date_created_utc || '',
+          score_normalized: a.score_normalized,
+          score_quartile: a.score_normalized > 0.5315 ? 'Top (>0.5315)' : 'Library',
+          assigned_moment: a.moment_name,
+          media_type: a.media_type,
+          face_count: a.face_count,
+          named_face_count: a.named_face_count,
+          recognized_people: a.recognized_people,
+          avg_face_quality: a.avg_face_quality,
+          people_rank_score: a.people_rank_score ?? computePeopleRankBreakdown(a).peopleRankScore,
+        });
       });
       openCleanupPreviewModal(aid, {
         assetIds: visibleIds,

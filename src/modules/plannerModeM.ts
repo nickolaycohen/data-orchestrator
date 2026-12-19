@@ -10,7 +10,7 @@ import type {
   MemoriesFoldersResponse,
   PlannerModeM,
 } from '../types/api.ts';
-import { candidateAssetMeta, escapeHtml } from '../utils/formatters.ts';
+import { escapeHtml, upsertCandidateAssetMeta } from '../utils/formatters.ts';
 import { openCleanupPreviewModal } from './cleanup.ts';
 import { openCreateMomentModal } from './createMomentModal.ts';
 import { openResolveDisjointModal } from './disjointModal.ts';
@@ -711,12 +711,12 @@ export function renderModeMOverview(modeM: Partial<PlannerModeM>): void {
   unassignedClusters.forEach(cluster => {
     (cluster.assets || []).forEach(a => {
       if (a.asset_id) {
-        candidateAssetMeta.set(a.asset_id, {
+        upsertCandidateAssetMeta({
           ...a,
           bytes: a.file_size_bytes || 0,
           filename: a.original_filename,
           score_quartile: `Top (>${(th.historical_min || 0.5315).toFixed(4)})`,
-          assigned_moment: `Proposed: ${cluster.folder} [${cluster.group_type}]`
+          assigned_moment: `Proposed: ${cluster.folder} [${cluster.group_type}]`,
         });
       }
     });

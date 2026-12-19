@@ -18,6 +18,10 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter
+from backend.routers.media_modules.db_helpers import (
+    get_schema_capabilities,
+    load_shutterfly_url_maps,
+)
 from pydantic import BaseModel
 
 from backend.routers import media as m
@@ -673,7 +677,7 @@ def get_face_ranked_assets(
 
     conn = sqlite3.connect(f"file:{m.MEDIA_DB_PATH}?mode=ro", uri=True, timeout=15)
     try:
-        tables = _ensure_tables_readonly_safe(conn)
+        tables = get_schema_capabilities(conn, db_path=m.MEDIA_DB_PATH)["tables"]
         if "asset_face_scan_status" not in tables or "asset_faces" not in tables:
             return {
                 "ok": True,
@@ -768,62 +772,9 @@ def get_face_ranked_assets(
                         }
 
         # Load Shutterfly publication URLs (asset-level & moment-level)
-        moment_sf_url_by_lc: dict[str, tuple[str, str]] = {}
-        asset_sf_url_by_aid: dict[str, tuple[str, str]] = {}
-        if "curated_moments" in tables:
-            try:
-                cm_cols = {r[1] for r in conn.execute("PRAGMA table_info(curated_moments)").fetchall()}
-                if "shutterfly_url" in cm_cols:
-                    for m_nm_c, sf_u_c in conn.execute(
-                        """
-                        SELECT moment_name, TRIM(COALESCE(shutterfly_url, ''))
-                        FROM curated_moments
-                        WHERE TRIM(COALESCE(shutterfly_url, '')) != ''
-                        """
-                    ).fetchall():
-                        if m_nm_c and sf_u_c:
-                            mc_clean = str(m_nm_c).strip()
-                            moment_sf_url_by_lc[mc_clean.lower()] = (str(sf_u_c).strip(), mc_clean)
-            except sqlite3.OperationalError:
-                pass
-        if "publications" in tables:
-            try:
-                pub_cols = {r[1] for r in conn.execute("PRAGMA table_info(publications)").fetchall()}
-                if "published_url" in pub_cols:
-                    pub_rows = conn.execute(
-                        """
-                        SELECT TRIM(COALESCE(asset_uuid, '')),
-                               TRIM(COALESCE(moment_name, '')),
-                               TRIM(COALESCE(published_url, '')),
-                               LOWER(COALESCE(platform, ''))
-                        FROM publications
-                        ORDER BY rowid DESC
-                        """
-                    ).fetchall()
-                    # First pass: collect latest moment-level Shutterfly URLs
-                    for _p_aid, p_mom, p_url, p_plat in pub_rows:
-                        if not p_url:
-                            continue
-                        if "shutterfly" in p_plat or "shutterfly" in p_url.lower():
-                            if p_mom and p_mom.lower() not in moment_sf_url_by_lc:
-                                moment_sf_url_by_lc[p_mom.lower()] = (p_url, p_mom)
-                    # Second pass: resolve asset-level Shutterfly URLs (falling back to row's moment URL)
-                    for p_aid, p_mom, p_url, p_plat in pub_rows:
-                        if not p_aid or p_aid in asset_sf_url_by_aid:
-                            continue
-                        is_sf = "shutterfly" in p_plat or (p_url and "shutterfly" in p_url.lower())
-                        if not is_sf:
-                            continue
-                        resolved_url = p_url
-                        resolved_lbl = p_mom
-                        if not resolved_url and p_mom:
-                            m_hit = moment_sf_url_by_lc.get(p_mom.lower())
-                            if m_hit:
-                                resolved_url, resolved_lbl = m_hit[0], m_hit[1]
-                        if resolved_url:
-                            asset_sf_url_by_aid[p_aid] = (resolved_url, resolved_lbl)
-            except sqlite3.OperationalError:
-                pass
+        moment_sf_url_by_lc, asset_sf_url_by_aid = load_shutterfly_url_maps(
+            conn, db_path=m.MEDIA_DB_PATH
+        )
 
         rows = conn.execute(
             """

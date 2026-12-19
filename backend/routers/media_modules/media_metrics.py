@@ -10,6 +10,11 @@ from backend.config import get_db_connection
 router = APIRouter()
 
 from backend.routers import media as _media_mod
+from backend.routers.media_modules.db_helpers import (
+    PUBLISHED_ASSETS_CTE,
+    get_schema_capabilities,
+    load_shutterfly_url_maps,
+)
 
 
 @router.get("/metrics")
@@ -308,8 +313,8 @@ def get_media_metrics():
         recent_triage = [dict(r) for r in cur.fetchall()]
 
         # Monthly timeline (total assets vs Google AI enriched vs Featured/Published v3/v4 assets vs Face Recognition)
-        cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='asset_face_scan_status' LIMIT 1")
-        has_face_scan_tbl = cur.fetchone() is not None
+        schema_tables = get_schema_capabilities(conn, db_path=_media_mod.MEDIA_DB_PATH)["tables"]
+        has_face_scan_tbl = "asset_face_scan_status" in schema_tables
         if has_face_scan_tbl:
             face_timeline_cols = """
                    SUM(CASE WHEN afs.asset_id IS NOT NULL THEN 1 ELSE 0 END) AS face_scanned_cnt,
@@ -327,25 +332,7 @@ def get_media_metrics():
 
         cur.execute(
             f"""
-            WITH pub_assets AS (
-                SELECT DISTINCT moaa.asset_id
-                FROM media_organizer_album_assets moaa
-                JOIN media_organizer_albums moa ON moa.album_pk = moaa.album_pk
-                LEFT JOIN curated_moments cm ON LOWER(TRIM(cm.moment_name)) = LOWER(TRIM(moa.album_name))
-                WHERE COALESCE(moa.library_scope, 'all_media') = 'organizer'
-                  AND moa.is_folder = 0
-                  AND (
-                      moa.parent_folder_name = 'Published'
-                      OR moa.parent_folder_name = 'Featured'
-                      OR moa.parent_folder_name LIKE 'Featured/%'
-                  )
-                  AND (
-                      COALESCE(cm.photos_curated_exists, 0) = 0
-                      OR moa.parent_folder_name = 'Featured'
-                      OR moa.parent_folder_name LIKE 'Featured/%'
-                  )
-                  AND moaa.asset_id IS NOT NULL
-            )
+            {PUBLISHED_ASSETS_CTE}
             SELECT a.month,
                    COUNT(*) AS total_cnt,
                    SUM(
@@ -444,17 +431,13 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
             END
         """
 
-        cur.execute("SELECT 1 FROM sqlite_master WHERE name = 'ranked_assets_view' LIMIT 1")
-        has_ranked_view = cur.fetchone() is not None
+        schema_tables = get_schema_capabilities(conn, db_path=_media_mod.MEDIA_DB_PATH)["tables"]
+        has_ranked_view = "ranked_assets_view" in schema_tables
         score_expr = "COALESCE(v.score_normalized, 0.0)" if has_ranked_view else "COALESCE(a.aesthetic_score, 0.0)"
         score_join = "LEFT JOIN ranked_assets_view v ON v.asset_id = a.asset_id" if has_ranked_view else ""
 
-        cur.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('asset_face_scan_status', 'asset_faces')"
-        )
-        face_tbls = {r[0] for r in cur.fetchall()}
-        has_face_scan_tbl = "asset_face_scan_status" in face_tbls
-        has_asset_faces_tbl = "asset_faces" in face_tbls
+        has_face_scan_tbl = "asset_face_scan_status" in schema_tables
+        has_asset_faces_tbl = "asset_faces" in schema_tables
         face_join = "LEFT JOIN asset_face_scan_status afs ON afs.asset_id = a.asset_id" if has_face_scan_tbl else ""
 
         if has_face_scan_tbl:
@@ -492,27 +475,7 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
                 0 AS named_cnt
             """
 
-        pub_cte = """
-            WITH pub_assets AS (
-                SELECT DISTINCT moaa.asset_id
-                FROM media_organizer_album_assets moaa
-                JOIN media_organizer_albums moa ON moa.album_pk = moaa.album_pk
-                LEFT JOIN curated_moments cm ON LOWER(TRIM(cm.moment_name)) = LOWER(TRIM(moa.album_name))
-                WHERE COALESCE(moa.library_scope, 'all_media') = 'organizer'
-                  AND moa.is_folder = 0
-                  AND (
-                      moa.parent_folder_name = 'Published'
-                      OR moa.parent_folder_name = 'Featured'
-                      OR moa.parent_folder_name LIKE 'Featured/%'
-                  )
-                  AND (
-                      COALESCE(cm.photos_curated_exists, 0) = 0
-                      OR moa.parent_folder_name = 'Featured'
-                      OR moa.parent_folder_name LIKE 'Featured/%'
-                  )
-                  AND moaa.asset_id IS NOT NULL
-            )
-        """
+        pub_cte = PUBLISHED_ASSETS_CTE
 
         # 1) Period summary
         cur.execute(
@@ -663,35 +626,10 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
                         fl.append(alb_name)
 
         # Load publications Shutterfly URLs by moment_name (best-effort)
-        pub_urls_by_moment_lc: dict[str, str] = {}
-        try:
-            cur.execute("PRAGMA table_info(curated_moments)")
-            cm_cols = {r[1] for r in cur.fetchall()}
-            if "shutterfly_url" in cm_cols:
-                cur.execute("SELECT LOWER(TRIM(moment_name)), TRIM(shutterfly_url) FROM curated_moments WHERE TRIM(COALESCE(shutterfly_url, '')) != ''")
-                for mk, url in cur.fetchall():
-                    if mk and url:
-                        pub_urls_by_moment_lc[mk] = url
-        except Exception:
-            pass
-        try:
-            cur.execute("PRAGMA table_info(publications)")
-            pub_cols = {r[1] for r in cur.fetchall()}
-            if "published_url" in pub_cols:
-                cur.execute(
-                    """
-                    SELECT LOWER(TRIM(moment_name)), MAX(TRIM(published_url))
-                    FROM publications
-                    WHERE TRIM(COALESCE(published_url, '')) != ''
-                      AND LOWER(COALESCE(platform, 'shutterfly')) LIKE '%shutterfly%'
-                    GROUP BY LOWER(TRIM(moment_name))
-                    """
-                )
-                for mk, url in cur.fetchall():
-                    if mk and url and mk not in pub_urls_by_moment_lc:
-                        pub_urls_by_moment_lc[mk] = url
-        except Exception:
-            pass
+        moment_sf_url_by_lc, _ = load_shutterfly_url_maps(conn, db_path=_media_mod.MEDIA_DB_PATH)
+        pub_urls_by_moment_lc: dict[str, str] = {
+            mk: val[0] for mk, val in moment_sf_url_by_lc.items() if val and val[0]
+        }
 
         # Load curated_moments metadata lookup
         cm_meta_by_lc: dict[str, dict] = {}
@@ -821,6 +759,7 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
                         "named_face_count": nc,
                         "recognized_people": [],
                         "avg_face_quality": 0.0,
+                        "people_rank_score": sc_f,
                     }
                 )
 
@@ -857,6 +796,10 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
                         fa_by_id[f_aid]["avg_face_quality"] = round(sum(q_list) / len(q_list), 3)
             except Exception:
                 pass
+
+        from .tag_helpers import _compute_people_rank_score
+        for item in featured_assets:
+            item["people_rank_score"] = _compute_people_rank_score(item["score_normalized"], item)
 
         moments_out: list[dict] = []
         for mk, rec in moment_acc.items():

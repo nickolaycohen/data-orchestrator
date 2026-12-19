@@ -1,7 +1,7 @@
 import type { DisjointDetailAsset } from '../types/api.ts';
 import {
   PEOPLE_RANK_FORMULA_SUMMARY,
-  candidateAssetMeta,
+  upsertCandidateAssetMeta,
   compareAssetsByPeopleRank,
   computePeopleRankBreakdown,
   escapeHtml,
@@ -490,30 +490,22 @@ export function renderResolveDisjointAssets(): void {
         // Re-sync authoritative per-asset face recognition metrics into candidateAssetMeta
         // in case an async timeframe/consolidation preview refreshed entries without them.
         resolveDisjointAssets.forEach(a => {
-          const prev = candidateAssetMeta.get(a.asset_id);
-          const sz = a.file_size_bytes || prev?.file_size_bytes || 0;
-          candidateAssetMeta.set(a.asset_id, {
-            ...prev,
+          upsertCandidateAssetMeta({
             asset_id: a.asset_id,
-            filename: prev?.filename || a.original_filename,
-            original_filename: prev?.original_filename || a.original_filename,
-            camera_model: prev?.camera_model || a.camera_model || 'Library',
-            primary_owner: prev?.primary_owner || a.primary_owner || '',
-            month: prev?.month || a.month || (a.date_created_utc || '').slice(0, 7),
-            date_created_utc: prev?.date_created_utc || a.date_created_utc || '',
-            capture_timestamp: prev?.capture_timestamp || a.date_created_utc || '',
-            file_size_bytes: sz,
-            bytes: sz,
-            file_size_mb: sz / (1024 * 1024),
+            original_filename: a.original_filename,
+            camera_model: a.camera_model || undefined,
+            primary_owner: a.primary_owner || undefined,
+            month: a.month || (a.date_created_utc || '').slice(0, 7) || undefined,
+            date_created_utc: a.date_created_utc || undefined,
+            file_size_bytes: a.file_size_bytes || undefined,
             score_normalized: a.score_normalized,
-            score_quartile: prev?.score_quartile || (a.qualified ? 'Qualified' : 'Below Threshold'),
-            assigned_moment: prev?.assigned_moment || resolveDisjointMomentName,
-            asset_tags: a.asset_tags ?? prev?.asset_tags,
-            media_type: a.media_type ?? prev?.media_type,
-            duration_sec: a.duration || prev?.duration_sec || 0,
-            width: a.width || prev?.width || 0,
-            height: a.height || prev?.height || 0,
-            fps: prev?.fps || 0,
+            score_quartile: a.qualified ? 'Qualified' : 'Below Threshold',
+            assigned_moment: resolveDisjointMomentName,
+            asset_tags: a.asset_tags,
+            media_type: a.media_type,
+            duration_sec: a.duration || undefined,
+            width: a.width || undefined,
+            height: a.height || undefined,
             is_duplicate_copy: Boolean(a.is_duplicate_copy),
             face_count: a.face_count || 0,
             named_face_count: a.named_face_count || 0,

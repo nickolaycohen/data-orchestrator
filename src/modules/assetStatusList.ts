@@ -1,5 +1,5 @@
 import type { TopRatedAssetStatusItem } from '../types/api.ts';
-import { candidateAssetMeta, escapeHtml } from '../utils/formatters.ts';
+import { escapeHtml, upsertCandidateAssetMeta } from '../utils/formatters.ts';
 import { openCleanupPreviewModal } from './cleanup.ts';
 import { openCuratedFolderForPublish } from './publishModal.ts';
 
@@ -67,26 +67,16 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
   const groupIds = items.map(x => x.asset_id).filter(Boolean);
   items.forEach(a => {
     if (!a.asset_id) return;
-    candidateAssetMeta.set(a.asset_id, {
+    upsertCandidateAssetMeta({
       asset_id: a.asset_id,
-      filename: a.original_filename,
       original_filename: a.original_filename,
       camera_model: a.device || 'Library',
-      primary_owner: '',
       month: a.month || (a.date_created_utc || '').slice(0, 7),
       date_created_utc: a.date_created_utc || '',
-      capture_timestamp: a.date_created_utc || '',
-      file_size_bytes: 0,
-      bytes: 0,
-      file_size_mb: 0,
       score_normalized: a.score_normalized,
       score_quartile: '',
       assigned_moment: a.subevent || a.organizer_moment_name || a.moment_name || '',
       media_type: /\.(mov|mp4|m4v|avi|mpg)$/i.test(a.original_filename) ? 'video' : 'photo',
-      duration_sec: 0,
-      width: 0,
-      height: 0,
-      fps: 0,
     });
   });
 

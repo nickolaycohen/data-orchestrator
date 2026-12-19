@@ -3,7 +3,7 @@ import type {
   UnifiedGroupingAssetItem,
   UnifiedGroupingItem,
 } from '../types/api.ts';
-import { candidateAssetMeta, escapeHtml, formatBytes, renderPaneLoadingProgress } from '../utils/formatters.ts';
+import { escapeHtml, formatBytes, renderPaneLoadingProgress, upsertCandidateAssetMeta } from '../utils/formatters.ts';
 import { openPersonalOutboxFolder } from './assetStatusList.ts';
 import { openCleanupPreviewModal } from './cleanup.ts';
 import { setupPruneOrganizerModal } from './pruneOrganizerModal.ts';
@@ -309,19 +309,14 @@ function groupingMomentStatusBadgeClass(status: string): string {
 
 function registerUnifiedAssetsForPreview(assets: UnifiedGroupingAssetItem[], groupName: string, histMin: number): void {
   assets.forEach(a => {
-    const bytes = a.file_size_bytes || 0;
-    candidateAssetMeta.set(a.asset_id, {
+    upsertCandidateAssetMeta({
       asset_id: a.asset_id,
-      filename: a.original_filename,
       original_filename: a.original_filename,
       camera_model: a.camera_model || 'Library',
       primary_owner: a.primary_owner || '',
       month: a.month || (a.date_created_utc || '').slice(0, 7),
       date_created_utc: a.date_created_utc || '',
-      capture_timestamp: a.date_created_utc || '',
-      file_size_bytes: bytes,
-      bytes,
-      file_size_mb: bytes / (1024 * 1024),
+      file_size_bytes: a.file_size_bytes || 0,
       score_normalized: a.score_normalized,
       score_quartile: a.qualified ? `Qualified (>${histMin.toFixed(4)})` : 'Below Threshold',
       assigned_moment: groupName,
@@ -330,7 +325,6 @@ function registerUnifiedAssetsForPreview(assets: UnifiedGroupingAssetItem[], gro
       duration_sec: a.duration || 0,
       width: a.width || 0,
       height: a.height || 0,
-      fps: 0,
       is_duplicate_copy: Boolean(a.is_duplicate_copy),
       face_count: a.face_count || 0,
       named_face_count: a.named_face_count || 0,
@@ -394,29 +388,18 @@ export async function fetchAllUnifiedGroupings(force = false, forceBackend = fal
         registerUnifiedAssetsForPreview(g.inline_assets, g.name, histMin);
       } else if (g.preview_assets?.length) {
         g.preview_assets.forEach(pa => {
-          if (!candidateAssetMeta.has(pa.asset_id)) {
-            candidateAssetMeta.set(pa.asset_id, {
+          upsertCandidateAssetMeta(
+            {
               asset_id: pa.asset_id,
-              filename: pa.filename,
               original_filename: pa.filename,
               camera_model: 'Library',
-              primary_owner: '',
-              month: '',
-              date_created_utc: '',
-              capture_timestamp: '',
-              file_size_bytes: 0,
-              bytes: 0,
-              file_size_mb: 0,
               score_normalized: pa.score,
               score_quartile: pa.score > histMin ? `Qualified (>${histMin.toFixed(4)})` : 'Below Threshold',
               assigned_moment: g.name,
               media_type: pa.media_type,
-              duration_sec: 0,
-              width: 0,
-              height: 0,
-              fps: 0
-            });
-          }
+            },
+            { onlyIfMissing: true }
+          );
         });
       }
     });

@@ -1,5 +1,5 @@
 import type { ModeMDedupApplyResponse, ModeMDedupDuplicate, ModeMDedupPreviewResponse } from '../types/api.ts';
-import { candidateAssetMeta, escapeHtml, formatBytes } from '../utils/formatters.ts';
+import { escapeHtml, formatBytes, upsertCandidateAssetMeta } from '../utils/formatters.ts';
 import { openCleanupPreviewModal } from './cleanup.ts';
 
 export interface IntakeDedupModalDeps {
@@ -176,30 +176,27 @@ function renderDedupModalResults(data: ModeMDedupPreviewResponse): void {
           score: number,
           momentName: string
         ): void => {
-          if (candidateAssetMeta.has(assetId)) return;
           const [wStr, hStr] = (res || '').split('x');
           const extLower = (filename.split('.').pop() || '').toLowerCase();
           const isVideoExt = ['mov', 'mp4', 'm4v', 'avi'].includes(extLower);
-          candidateAssetMeta.set(assetId, {
-            asset_id: assetId,
-            filename,
-            original_filename: filename,
-            camera_model: 'Library',
-            primary_owner: '',
-            month: dateStr.slice(0, 7),
-            capture_timestamp: dateStr,
-            file_size_bytes: sizeBytes,
-            bytes: sizeBytes,
-            file_size_mb: sizeMb,
-            score_normalized: score,
-            score_quartile: score > 0.5315 ? 'Top (>0.5315)' : 'Library',
-            assigned_moment: momentName,
-            media_type: isVideoExt ? 'video' : 'photo',
-            duration_sec: 0,
-            width: Number(wStr) || 0,
-            height: Number(hStr) || 0,
-            fps: 0
-          });
+          upsertCandidateAssetMeta(
+            {
+              asset_id: assetId,
+              original_filename: filename,
+              camera_model: 'Library',
+              month: dateStr.slice(0, 7),
+              capture_timestamp: dateStr,
+              file_size_bytes: sizeBytes,
+              file_size_mb: sizeMb,
+              score_normalized: score,
+              score_quartile: score > 0.5315 ? 'Top (>0.5315)' : 'Library',
+              assigned_moment: momentName,
+              media_type: isVideoExt ? 'video' : 'photo',
+              width: Number(wStr) || 0,
+              height: Number(hStr) || 0,
+            },
+            { onlyIfMissing: true }
+          );
         };
 
         seedMeta(

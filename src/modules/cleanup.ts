@@ -18,6 +18,7 @@ export {
 };
 import {
   candidateAssetMeta,
+  upsertCandidateAssetMeta,
   escapeHtml,
   formatAppleBytes,
   formatCaptureTimestampParts,
@@ -854,10 +855,10 @@ export async function fetchCleanupCandidates(): Promise<void> {
 
     currentCandidateList = data.candidates || [];
     currentCandidateList.forEach(c => {
-      candidateAssetMeta.set(c.asset_id, {
+      upsertCandidateAssetMeta({
         ...c,
         filename: c.original_filename,
-        bytes: c.file_size_bytes
+        bytes: c.file_size_bytes,
       });
     });
 

@@ -10,7 +10,7 @@ import type {
   TagCatalogItem,
   TagLookupResponse,
 } from '../types/api.ts';
-import { candidateAssetMeta, compareAssetsByPeopleRank, escapeHtml } from '../utils/formatters.ts';
+import { compareAssetsByPeopleRank, escapeHtml, upsertCandidateAssetMeta } from '../utils/formatters.ts';
 import {
   isSubmittingDisjointAction,
   openResolveActionConfirmDialog,
@@ -1048,19 +1048,14 @@ export async function openResolveDisjointModal(
       if (explicitIds.length === 1 || (isHistorical ? !a.is_duplicate_copy : a.qualified && !a.is_duplicate_copy)) {
         resolveDisjointSelectedIds.add(a.asset_id);
       }
-      const sizeBytes = a.file_size_bytes || 0;
-      candidateAssetMeta.set(a.asset_id, {
+      upsertCandidateAssetMeta({
         asset_id: a.asset_id,
-        filename: a.original_filename,
         original_filename: a.original_filename,
         camera_model: a.camera_model || 'Library',
         primary_owner: a.primary_owner || '',
         month: a.month || (a.date_created_utc || '').slice(0, 7),
         date_created_utc: a.date_created_utc || '',
-        capture_timestamp: a.date_created_utc || '',
-        file_size_bytes: sizeBytes,
-        bytes: sizeBytes,
-        file_size_mb: sizeBytes / (1024 * 1024),
+        file_size_bytes: a.file_size_bytes || 0,
         score_normalized: a.score_normalized,
         score_quartile: a.qualified ? `Top (>${histMinVal.toFixed(4)})` : 'Below Threshold',
         assigned_moment: momentName,
@@ -1069,7 +1064,6 @@ export async function openResolveDisjointModal(
         duration_sec: a.duration || 0,
         width: a.width || 0,
         height: a.height || 0,
-        fps: 0,
         is_duplicate_copy: Boolean(a.is_duplicate_copy),
         face_count: a.face_count || 0,
         named_face_count: a.named_face_count || 0,

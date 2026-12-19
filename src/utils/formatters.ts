@@ -3,6 +3,106 @@ import type { CleanupCandidateAsset } from '../types/api.ts';
 // Shared map of asset_id -> asset metadata used by both Media Cleanup ([C]) and Planner Mode ([M]) preview modal
 export const candidateAssetMeta = new Map<string, CleanupCandidateAsset>();
 
+export type CandidateAssetPatch = Partial<CleanupCandidateAsset> & {
+  asset_id: string;
+};
+
+const FACE_META_KEYS: ReadonlyArray<keyof CleanupCandidateAsset> = [
+  'face_count',
+  'named_face_count',
+  'recognized_people',
+  'avg_face_quality',
+  'smiling_face_count',
+  'closed_eyes_count',
+  'people_rank_score',
+];
+
+/**
+ * Safely insert or merge metadata for an asset into `candidateAssetMeta`.
+ * Defined properties in `patch` win; omitted/`undefined` properties preserve any
+ * existing values so sparse callers never wipe richer face or score metadata.
+ */
+export function upsertCandidateAssetMeta(
+  patch: CandidateAssetPatch,
+  options?: { onlyIfMissing?: boolean }
+): CleanupCandidateAsset {
+  const id = patch.asset_id;
+  const prev = candidateAssetMeta.get(id);
+  if (options?.onlyIfMissing && prev) {
+    return prev;
+  }
+
+  const base: CleanupCandidateAsset = {
+    asset_id: id,
+    original_filename: '',
+    filename: '',
+    camera_model: 'Library',
+    primary_owner: '',
+    month: '',
+    date_created_utc: '',
+    capture_timestamp: '',
+    file_size_bytes: 0,
+    bytes: 0,
+    file_size_mb: 0,
+    score_normalized: 0,
+    score_quartile: 'Library',
+    assigned_moment: '',
+    media_type: 'photo',
+    duration_sec: 0,
+    width: 0,
+    height: 0,
+    fps: 0,
+  };
+
+  const merged: CleanupCandidateAsset = prev ? { ...base, ...prev } : { ...base };
+  for (const [k, v] of Object.entries(patch)) {
+    if (v !== undefined) {
+      (merged as unknown as Record<string, unknown>)[k] = v;
+    }
+  }
+
+  // Explicitly ensure face recognition fields are never wiped when omitted or undefined
+  if (prev) {
+    for (const fk of FACE_META_KEYS) {
+      if (patch[fk] === undefined && prev[fk] !== undefined) {
+        (merged as unknown as Record<string, unknown>)[fk] = prev[fk];
+      }
+    }
+  }
+
+  // Normalize paired/derived fields
+  if (!merged.original_filename && merged.filename) {
+    merged.original_filename = merged.filename;
+  } else if (!merged.filename && merged.original_filename) {
+    merged.filename = merged.original_filename;
+  }
+
+  const sz =
+    patch.file_size_bytes !== undefined
+      ? patch.file_size_bytes
+      : patch.bytes !== undefined
+        ? patch.bytes
+        : merged.file_size_bytes || merged.bytes || 0;
+  merged.file_size_bytes = sz;
+  merged.bytes = sz;
+  if (patch.file_size_mb === undefined && (patch.file_size_bytes !== undefined || patch.bytes !== undefined || !merged.file_size_mb)) {
+    merged.file_size_mb = sz > 0 ? Number((sz / (1024 * 1024)).toFixed(2)) : 0;
+  }
+
+  if (!merged.capture_timestamp && merged.date_created_utc) {
+    merged.capture_timestamp = merged.date_created_utc;
+  } else if (!merged.date_created_utc && merged.capture_timestamp) {
+    merged.date_created_utc = merged.capture_timestamp;
+  }
+
+  if (!merged.month) {
+    merged.month = (merged.date_created_utc || merged.capture_timestamp || '').slice(0, 7);
+  }
+
+  candidateAssetMeta.set(id, merged);
+  return merged;
+}
+
 export function escapeHtml(str: unknown): string {
   if (str === null || str === undefined) return '';
   return String(str)

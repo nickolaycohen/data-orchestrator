@@ -6,7 +6,7 @@ import type {
   PublishMomentInfoResponse,
   PublishMomentResponse,
 } from '../types/api.ts';
-import { candidateAssetMeta, escapeHtml, formatBytes, formatDuration } from '../utils/formatters.ts';
+import { escapeHtml, formatBytes, formatDuration, upsertCandidateAssetMeta } from '../utils/formatters.ts';
 import { openCleanupPreviewModal } from './cleanup.ts';
 
 interface PublishTagState {
@@ -518,19 +518,14 @@ function updatePublishMomentSelectionSummary(): void {
 
 function registerPublishAssetsForPreview(assets: PublishMomentAssetItem[], momentName: string): void {
   assets.forEach(a => {
-    const bytes = a.file_size_bytes || 0;
-    candidateAssetMeta.set(a.asset_id, {
+    upsertCandidateAssetMeta({
       asset_id: a.asset_id,
-      filename: a.filename,
       original_filename: a.filename,
       camera_model: a.camera_model || 'Library',
       primary_owner: a.primary_owner || '',
       month: (a.date_created_utc || '').slice(0, 7),
       date_created_utc: a.date_created_utc || '',
-      capture_timestamp: a.date_created_utc || '',
-      file_size_bytes: bytes,
-      bytes,
-      file_size_mb: bytes / (1024 * 1024),
+      file_size_bytes: a.file_size_bytes || 0,
       score_normalized: a.score,
       score_quartile: 'Curated',
       assigned_moment: momentName,
@@ -539,7 +534,6 @@ function registerPublishAssetsForPreview(assets: PublishMomentAssetItem[], momen
       duration_sec: a.duration || 0,
       width: a.width || 0,
       height: a.height || 0,
-      fps: 0
     });
   });
 }
