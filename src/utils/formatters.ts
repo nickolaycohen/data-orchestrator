@@ -164,3 +164,115 @@ export function attachPathSanitizer(inputEl: HTMLInputElement | null, onSanitize
   inputEl.addEventListener('blur', sanitize);
 }
 
+export const PEOPLE_RANK_FORMULA_SUMMARY =
+  'Tier 1: People photos ranked first · People Rank = AI Score + Named (≤+0.12) + Faces (≤+0.08) + Quality (≤+0.05) + Smiles (≤+0.03) − Closed Eyes (≤−0.04)';
+
+export interface PeopleRankSortable {
+  score_normalized?: number;
+  face_count?: number;
+  named_face_count?: number;
+  recognized_people?: string[];
+  avg_face_quality?: number;
+  smiling_face_count?: number;
+  closed_eyes_count?: number;
+  people_rank_score?: number;
+}
+
+export interface PeopleRankBreakdown {
+  hasFaces: boolean;
+  faceCount: number;
+  namedCount: number;
+  recognizedPeople: string[];
+  avgQuality: number;
+  smilingCount: number;
+  closedEyesCount: number;
+  baseScore: number;
+  namedBonus: number;
+  faceBonus: number;
+  qualityBonus: number;
+  smileBonus: number;
+  closedEyesPenalty: number;
+  peopleRankScore: number;
+  delta: number;
+}
+
+export function computePeopleRankBreakdown(asset?: PeopleRankSortable | null): PeopleRankBreakdown {
+  const faceCount = Math.max(asset?.face_count || 0, asset?.named_face_count || 0);
+  const namedCount = asset?.named_face_count || 0;
+  const hasFaces = faceCount > 0 || namedCount > 0;
+  const avgQuality = Math.max(0, Math.min(1, asset?.avg_face_quality || 0));
+  const smilingCount = asset?.smiling_face_count || 0;
+  const closedEyesCount = asset?.closed_eyes_count || 0;
+  const baseScore = asset?.score_normalized ?? 0;
+  const namedBonus = hasFaces ? 0.12 * Math.min(1, Math.log1p(namedCount) / Math.log1p(4)) : 0;
+  const faceBonus = hasFaces ? 0.08 * Math.min(1, Math.log1p(faceCount) / Math.log1p(6)) : 0;
+  const qualityBonus = hasFaces ? 0.05 * avgQuality : 0;
+  const smileBonus = hasFaces ? 0.03 * (smilingCount / Math.max(1, faceCount)) : 0;
+  const closedEyesPenalty = hasFaces ? 0.04 * (closedEyesCount / Math.max(1, faceCount)) : 0;
+  const peopleRankScore =
+    typeof asset?.people_rank_score === 'number'
+      ? asset.people_rank_score
+      : Number((baseScore + namedBonus + faceBonus + qualityBonus + smileBonus - closedEyesPenalty).toFixed(4));
+  const delta = Number((peopleRankScore - baseScore).toFixed(4));
+  return {
+    hasFaces,
+    faceCount,
+    namedCount,
+    recognizedPeople: asset?.recognized_people || [],
+    avgQuality,
+    smilingCount,
+    closedEyesCount,
+    baseScore,
+    namedBonus,
+    faceBonus,
+    qualityBonus,
+    smileBonus,
+    closedEyesPenalty,
+    peopleRankScore,
+    delta,
+  };
+}
+
+export function formatPeopleRankTooltip(asset?: PeopleRankSortable | null): string {
+  const bd = computePeopleRankBreakdown(asset);
+  if (!bd.hasFaces) {
+    return `Tier 2 (No human faces detected) · Ranked by Base AI Score ${bd.baseScore.toFixed(4)}`;
+  }
+  const namesPart = bd.recognizedPeople.length > 0 ? ` (${bd.recognizedPeople.join(', ')})` : '';
+  const parts: string[] = [`Base AI ${bd.baseScore.toFixed(4)}`];
+  if (bd.namedCount > 0) {
+    parts.push(`Named (+${bd.namedBonus.toFixed(4)})`);
+  }
+  parts.push(`Faces (+${bd.faceBonus.toFixed(4)})`);
+  if (bd.avgQuality > 0) {
+    parts.push(`Qual ${Math.round(bd.avgQuality * 100)}% (+${bd.qualityBonus.toFixed(4)})`);
+  }
+  if (bd.smilingCount > 0) {
+    parts.push(`Smiles ${bd.smilingCount}/${bd.faceCount} (+${bd.smileBonus.toFixed(4)})`);
+  }
+  const closedPart =
+    bd.closedEyesCount > 0
+      ? ` − Closed Eyes ${bd.closedEyesCount}/${bd.faceCount} (−${bd.closedEyesPenalty.toFixed(4)})`
+      : '';
+  return `Tier 1 (People) · ${bd.faceCount} face${bd.faceCount === 1 ? '' : 's'}${namesPart} · People Rank ${bd.peopleRankScore.toFixed(4)} = ${parts.join(' + ')}${closedPart}`;
+}
+
+export function compareAssetsByPeopleRank(
+  a?: PeopleRankSortable | null,
+  b?: PeopleRankSortable | null
+): number {
+  const aHasFace = (a?.face_count || 0) > 0 || (a?.named_face_count || 0) > 0 ? 1 : 0;
+  const bHasFace = (b?.face_count || 0) > 0 || (b?.named_face_count || 0) > 0 ? 1 : 0;
+  if (bHasFace !== aHasFace) {
+    return bHasFace - aHasFace;
+  }
+  const aRank = typeof a?.people_rank_score === 'number' ? a.people_rank_score : (a?.score_normalized ?? -1);
+  const bRank = typeof b?.people_rank_score === 'number' ? b.people_rank_score : (b?.score_normalized ?? -1);
+  if (bRank !== aRank) {
+    return bRank - aRank;
+  }
+  const aScore = typeof a?.score_normalized === 'number' ? a.score_normalized : -1;
+  const bScore = typeof b?.score_normalized === 'number' ? b.score_normalized : -1;
+  return bScore - aScore;
+}
+

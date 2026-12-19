@@ -128,7 +128,9 @@ export async function fetchDisjointTimeframeDevices(): Promise<void> {
     disjointTimeframeData = data;
     (data.assets || []).forEach(a => {
       const sz = a.file_size_bytes || 0;
+      const prev = candidateAssetMeta.get(a.asset_id);
       candidateAssetMeta.set(a.asset_id, {
+        ...prev,
         asset_id: a.asset_id,
         filename: a.original_filename,
         original_filename: a.original_filename,
@@ -146,9 +148,17 @@ export async function fetchDisjointTimeframeDevices(): Promise<void> {
         asset_tags: a.asset_tags,
         media_type: a.media_type,
         duration_sec: a.duration || 0,
-        width: 0,
-        height: 0,
-        fps: 0
+        width: prev?.width || 0,
+        height: prev?.height || 0,
+        fps: prev?.fps || 0,
+        is_duplicate_copy: prev?.is_duplicate_copy,
+        face_count: prev?.face_count,
+        named_face_count: prev?.named_face_count,
+        recognized_people: prev?.recognized_people,
+        avg_face_quality: prev?.avg_face_quality,
+        smiling_face_count: prev?.smiling_face_count,
+        closed_eyes_count: prev?.closed_eyes_count,
+        people_rank_score: prev?.people_rank_score,
       });
     });
 
@@ -330,14 +340,23 @@ export function renderDisjointTimeframeDevicesUI(): void {
     return true;
   });
 
+  const includedViaTimeframeIds = new Set<string>();
+  deps.getCombinedExtraMoments().forEach(entry => {
+    if (entry.isTimeframeDeviceSelection) {
+      entry.assetIds.forEach(aid => includedViaTimeframeIds.add(aid));
+    }
+  });
+  const isAlreadyIncluded = (a: TimeframeDeviceAssetItem): boolean =>
+    Boolean(a.in_source || includedViaTimeframeIds.has(a.asset_id));
+
   const checkedOutsideCnt = (disjointTimeframeData.assets || []).filter(
-    a => !a.in_source && disjointTimeframeCheckedIds.has(a.asset_id)
+    a => !isAlreadyIncluded(a) && disjointTimeframeCheckedIds.has(a.asset_id)
   ).length;
   titleEl.textContent = activeDev
     ? `📱 ${activeDev.label} · ${matchingAssets.length} photo(s) in ${disjointTimeframeData.window_label}`
     : `🌐 All Devices · ${matchingAssets.length} photo(s) in ${disjointTimeframeData.window_label}`;
 
-  const selectableVisible = matchingAssets.filter(a => !a.in_source);
+  const selectableVisible = matchingAssets.filter(a => !isAlreadyIncluded(a));
   const allVisibleSelected =
     selectableVisible.length > 0 && selectableVisible.every(a => disjointTimeframeCheckedIds.has(a.asset_id));
 
@@ -379,19 +398,23 @@ export function renderDisjointTimeframeDevicesUI(): void {
   const previewIds = matchingAssets.map(a => a.asset_id);
   gridEl.innerHTML = matchingAssets
     .map((a: TimeframeDeviceAssetItem) => {
-      const checked = disjointTimeframeCheckedIds.has(a.asset_id);
+      const inViaTf = includedViaTimeframeIds.has(a.asset_id);
+      const alreadyInc = isAlreadyIncluded(a);
+      const checked = alreadyInc || disjointTimeframeCheckedIds.has(a.asset_id);
       const dtShort = (a.date_created_utc || '').replace('T', ' ').slice(5, 16);
       const ownerShort = a.owner_name && a.owner_name !== 'Shared/Other' ? `${a.owner_name} · ` : '';
       const momLabel = a.in_source
         ? '<span class="badge badge-xs badge-amber font-mono" style="font-size:0.56rem;">📌 This Moment</span>'
-        : a.assigned_moment
-          ? `<button type="button" class="badge badge-xs badge-blue font-mono btn-tf-card-moment" data-moment-name="${escapeHtml(a.assigned_moment)}" style="font-size:0.56rem; cursor:pointer;" title="Click to preview Moment '${escapeHtml(a.assigned_moment)}'">📂 ${escapeHtml(a.assigned_moment)}</button>`
-          : a.is_excluded
-            ? '<span class="badge badge-xs badge-outline font-mono" style="font-size:0.56rem;">Ignored/Skip</span>'
-            : '<span class="badge badge-xs badge-purple font-mono" style="font-size:0.56rem;">Unassigned</span>';
+        : inViaTf
+          ? '<span class="badge badge-xs badge-green font-mono" style="font-size:0.56rem;">✅ Included</span>'
+          : a.assigned_moment
+            ? `<button type="button" class="badge badge-xs badge-blue font-mono btn-tf-card-moment" data-moment-name="${escapeHtml(a.assigned_moment)}" style="font-size:0.56rem; cursor:pointer;" title="Click to preview Moment '${escapeHtml(a.assigned_moment)}'">📂 ${escapeHtml(a.assigned_moment)}</button>`
+            : a.is_excluded
+              ? '<span class="badge badge-xs badge-outline font-mono" style="font-size:0.56rem;">Ignored/Skip</span>'
+              : '<span class="badge badge-xs badge-purple font-mono" style="font-size:0.56rem;">Unassigned</span>';
       return `
-        <div class="tag-db-asset-card" style="${a.in_source ? 'border-color: rgba(245, 158, 11, 0.45);' : ''}" title="${escapeHtml(`${a.original_filename} · ${ownerShort}${a.camera_model} · ${a.date_created_utc}`)}">
-          <input type="checkbox" class="disjoint-tf-asset-cb" data-asset-id="${escapeHtml(a.asset_id)}" ${checked ? 'checked' : ''} ${a.in_source ? 'disabled title="Already in primary Moment"' : 'style="cursor: pointer; flex-shrink: 0;"'} />
+        <div class="tag-db-asset-card" style="${a.in_source ? 'border-color: rgba(245, 158, 11, 0.45);' : inViaTf ? 'border-color: rgba(16, 185, 129, 0.5);' : ''}" title="${escapeHtml(`${a.original_filename} · ${ownerShort}${a.camera_model} · ${a.date_created_utc}`)}">
+          <input type="checkbox" class="disjoint-tf-asset-cb" data-asset-id="${escapeHtml(a.asset_id)}" ${checked ? 'checked' : ''} ${alreadyInc ? `disabled title="${a.in_source ? 'Already in primary Moment' : 'Already included in Consolidation'}"` : 'style="cursor: pointer; flex-shrink: 0;"'} />
           <img class="tag-db-asset-thumb btn-tf-preview-asset" data-asset-id="${escapeHtml(a.asset_id)}" src="/api/media/cleanup/thumbnail/${encodeURIComponent(a.asset_id)}" alt="${escapeHtml(a.original_filename)}" loading="lazy" />
           <div class="btn-tf-preview-asset" data-asset-id="${escapeHtml(a.asset_id)}" style="min-width: 0; flex: 1; cursor: pointer;">
             <div class="font-mono" style="font-size: 0.66rem; font-weight: 600; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
@@ -442,10 +465,32 @@ export function renderDisjointTimeframeDevicesUI(): void {
   });
 }
 
+export function flushCheckedTimeframeAssets(): number {
+  if (!disjointTimeframeData) return 0;
+  const includedViaTfIds = new Set<string>();
+  deps.getCombinedExtraMoments().forEach(entry => {
+    if (entry.isTimeframeDeviceSelection) {
+      entry.assetIds.forEach(aid => includedViaTfIds.add(aid));
+    }
+  });
+  const pending = (disjointTimeframeData.assets || []).filter(
+    a => !a.in_source && !includedViaTfIds.has(a.asset_id) && disjointTimeframeCheckedIds.has(a.asset_id)
+  );
+  if (!pending.length) return 0;
+  addCheckedTimeframeDeviceAssetsToConsolidation();
+  return pending.length;
+}
+
 function addCheckedTimeframeDeviceAssetsToConsolidation(): void {
   if (!disjointTimeframeData) return;
+  const includedViaTfIds = new Set<string>();
+  deps.getCombinedExtraMoments().forEach(entry => {
+    if (entry.isTimeframeDeviceSelection) {
+      entry.assetIds.forEach(aid => includedViaTfIds.add(aid));
+    }
+  });
   const chosenAssets = (disjointTimeframeData.assets || []).filter(
-    a => !a.in_source && disjointTimeframeCheckedIds.has(a.asset_id)
+    a => !a.in_source && !includedViaTfIds.has(a.asset_id) && disjointTimeframeCheckedIds.has(a.asset_id)
   );
   if (!chosenAssets.length) return;
 
@@ -463,7 +508,10 @@ function addCheckedTimeframeDeviceAssetsToConsolidation(): void {
   const combinedExtraMoments = deps.getCombinedExtraMoments();
   const existing = combinedExtraMoments.get(keyLabel);
   const nextSet = new Set<string>(existing ? Array.from(existing.assetIds) : []);
-  chosenAssets.forEach(a => nextSet.add(a.asset_id));
+  chosenAssets.forEach(a => {
+    nextSet.add(a.asset_id);
+    disjointTimeframeCheckedIds.delete(a.asset_id);
+  });
 
   combinedExtraMoments.set(keyLabel, {
     momentName: keyLabel,
@@ -480,5 +528,6 @@ function addCheckedTimeframeDeviceAssetsToConsolidation(): void {
       }))
   });
 
+  renderDisjointTimeframeDevicesUI();
   deps.onConsolidationUpdated();
 }

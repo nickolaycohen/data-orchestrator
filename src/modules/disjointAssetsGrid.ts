@@ -1,5 +1,14 @@
 import type { DisjointDetailAsset } from '../types/api.ts';
-import { escapeHtml, formatBytes, formatDuration } from '../utils/formatters.ts';
+import {
+  PEOPLE_RANK_FORMULA_SUMMARY,
+  candidateAssetMeta,
+  compareAssetsByPeopleRank,
+  computePeopleRankBreakdown,
+  escapeHtml,
+  formatBytes,
+  formatDuration,
+  formatPeopleRankTooltip,
+} from '../utils/formatters.ts';
 import { openCleanupPreviewModal } from './cleanup.ts';
 import type { CombinedExtraMomentEntry } from './disjointTimeframeDevices.ts';
 import type { TaggingEngineState } from './taggingEngine.ts';
@@ -56,9 +65,7 @@ export function selectTopExpectedKeepersInDialog(): void {
   });
   const primaryQuota = Math.max(1, expected - extraSelected);
   const nonDups = resolveDisjointAssets.filter(a => !a.is_duplicate_copy);
-  const ranked = [...(nonDups.length ? nonDups : resolveDisjointAssets)].sort(
-    (a, b) => b.score_normalized - a.score_normalized
-  );
+  const ranked = [...(nonDups.length ? nonDups : resolveDisjointAssets)].sort(compareAssetsByPeopleRank);
   resolveDisjointSelectedIds.clear();
   ranked.slice(0, primaryQuota).forEach(a => resolveDisjointSelectedIds.add(a.asset_id));
   renderResolveDisjointAssets();
@@ -207,6 +214,24 @@ export function refreshExpectedCuratedUI(): void {
       totalDups > 0
         ? `<span class="badge badge-xs badge-amber font-mono" title="${totalDups} duplicate copy asset(s) auto-excluded from recommendation scale">♻️ ${totalDups} dups excluded</span>`
         : '';
+    const nonDupPool = resolveDisjointAssets.filter(a => !a.is_duplicate_copy);
+    const poolForFaces = nonDupPool.length > 0 ? nonDupPool : resolveDisjointAssets;
+    const facesCount = poolForFaces.filter(
+      a => (a.face_count || 0) > 0 || (a.named_face_count || 0) > 0
+    ).length;
+    const namedAssetsCount = poolForFaces.filter(a => (a.named_face_count || 0) > 0).length;
+    const uniquePeople = new Set<string>();
+    poolForFaces.forEach(a => (a.recognized_people || []).forEach(p => { if (p) uniquePeople.add(p); }));
+    const peopleListTip = uniquePeople.size > 0 ? `Recognized people: ${Array.from(uniquePeople).join(', ')}` : '';
+    const faceBannerHtml =
+      facesCount > 0
+        ? `<div style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; width: 100%; margin-top: 0.1rem;">
+             <span class="badge badge-xs badge-cyan font-mono" title="${escapeHtml([PEOPLE_RANK_FORMULA_SUMMARY, peopleListTip].filter(Boolean).join(' · '))}">👥 Face Ranking Active: ${facesCount}/${poolForFaces.length} with faces${namedAssetsCount > 0 ? ` · ${namedAssetsCount} named` : ''}</span>
+             <span class="text-muted" style="font-size: 0.67rem;">${escapeHtml(PEOPLE_RANK_FORMULA_SUMMARY)}</span>
+           </div>`
+        : `<div style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; width: 100%; margin-top: 0.1rem;">
+             <span class="badge badge-xs badge-outline font-mono">🏞️ Face Ranking: 0/${poolForFaces.length} human faces detected — ranking by AI score</span>
+           </div>`;
     expTextEl.innerHTML =
       poolTotal > 0
         ? `<div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; width: 100%;">
@@ -223,13 +248,25 @@ export function refreshExpectedCuratedUI(): void {
            <div class="text-muted" style="font-size: 0.67rem; width: 100%;">
              📊 <strong>ln(N) Reference Scale:</strong> 1–4 assets ➜ <strong>1</strong> · 5–12 ➜ <strong>2</strong> · 13–33 ➜ <strong>3</strong> · 34–90 ➜ <strong>4</strong> · 91–244 ➜ <strong>5</strong> · 245+ ➜ <strong>6+</strong>
            </div>
+           ${faceBannerHtml}
            ${mismatchNote}`
         : '<span>🎯 <strong>Expected Curated Target (ln N):</strong> —</span>';
   }
 
   const selExpBtn = document.getElementById('btn-disjoint-select-expected');
   if (selExpBtn) {
-    selExpBtn.textContent = expected > 0 ? `🎯 Select Top ${expected} (ln ${poolTotal})` : '🎯 Select Top ln(N)';
+    const hasAnyFaces = resolveDisjointAssets.some(
+      a => (a.face_count || 0) > 0 || (a.named_face_count || 0) > 0
+    );
+    selExpBtn.textContent =
+      expected > 0
+        ? hasAnyFaces
+          ? `👥 Select Top ${expected} (ln ${poolTotal})`
+          : `🎯 Select Top ${expected} (ln ${poolTotal})`
+        : '🎯 Select Top ln(N)';
+    selExpBtn.title = hasAnyFaces
+      ? `Auto-select the top ${expected} keepers ranked by face recognition (People-first) + AI score`
+      : `Auto-select the top ${expected} highest-scoring non-duplicate assets as curated keepers`;
   }
 
   const manCurTargetPill = document.getElementById('resolve-disjoint-manual-curate-target-pill');
@@ -317,9 +354,7 @@ export function renderResolveDisjointAssets(): void {
   const poolForCards = getCombinedPoolTotalCount(disjointFilterHideDuplicates);
   const { expected: expForCards, lnRaw: lnForCards } = deps.computeExpectedCuratedStats(poolForCards);
   const nonDupCards = resolveDisjointAssets.filter(a => !a.is_duplicate_copy);
-  const rankedRecCards = [...(nonDupCards.length ? nonDupCards : resolveDisjointAssets)].sort(
-    (a, b) => b.score_normalized - a.score_normalized
-  );
+  const rankedRecCards = [...(nonDupCards.length ? nonDupCards : resolveDisjointAssets)].sort(compareAssetsByPeopleRank);
   const recommendedCardRank = new Map<string, number>();
   rankedRecCards.slice(0, expForCards).forEach((a, idx) => recommendedCardRank.set(a.asset_id, idx + 1));
 
@@ -342,7 +377,22 @@ export function renderResolveDisjointAssets(): void {
       const recRank = recommendedCardRank.get(a.asset_id) || 0;
       const recBadge =
         resolveDisjointIsCurateM200 && recRank > 0
-          ? `<span class="badge badge-xs badge-purple font-mono" title="Top ${expForCards} recommended keeper by AI score: round(ln(${poolForCards})) = round(${lnForCards.toFixed(2)}) = ${expForCards}">🎯 Rec #${recRank}/${expForCards} (ln ${poolForCards})</span>`
+          ? `<span class="badge badge-xs badge-purple font-mono" title="Top ${expForCards} recommended keeper by face recognition (People-first) + AI score: round(ln(${poolForCards})) = round(${lnForCards.toFixed(2)}) = ${expForCards}">🎯 Rec #${recRank}/${expForCards} (ln ${poolForCards})</span>`
+          : '';
+      const bd = computePeopleRankBreakdown(a);
+      const rankTip = formatPeopleRankTooltip(a);
+      const faceCnt = bd.faceCount;
+      const recPeopleList = bd.recognizedPeople;
+      const peopleBadge =
+        recPeopleList.length > 0 || bd.hasFaces
+          ? `<span class="badge badge-xs badge-cyan font-mono" title="${escapeHtml(rankTip)}">${recPeopleList.length > 0 ? `👥 ${escapeHtml(recPeopleList.slice(0, 3).join(', '))}${recPeopleList.length > 3 ? ` +${recPeopleList.length - 3}` : ''}` : `👤 ${faceCnt} face${faceCnt === 1 ? '' : 's'}`}</span>`
+          : '';
+      const peopleRankInline = bd.hasFaces
+        ? `<span class="font-mono" style="font-size: 0.69rem; color: #38bdf8; font-weight: 600;" title="${escapeHtml(rankTip)}">👥 Rank ${bd.peopleRankScore.toFixed(4)} (${bd.delta >= 0 ? '+' : ''}${bd.delta.toFixed(3)})</span>`
+        : '';
+      const closedEyesBadge =
+        bd.closedEyesCount > 0
+          ? `<span class="badge badge-xs badge-amber font-mono" title="${bd.closedEyesCount} face(s) with closed eyes (−${bd.closedEyesPenalty.toFixed(4)})">😑 Eyes</span>`
           : '';
       const isHighratedUnselected = !checked && Boolean(hrPreviewForCards?.highratedIds.has(a.asset_id));
       const overTarget = resolveDisjointIsCurateM200 && totalSelected > expForCards;
@@ -405,10 +455,13 @@ export function renderResolveDisjointAssets(): void {
               <div style="display: flex; align-items: center; gap: 0.35rem; margin-top: 0.15rem; flex-wrap: wrap;">
                 ${keeperBadge}
                 ${recBadge}
+                ${peopleBadge}
+                ${closedEyesBadge}
                 ${qualBadge}
                 ${typeBadge}
                 ${dupBadge}
                 <span class="font-mono text-amber" style="font-size: 0.69rem;">Score ${a.score_normalized.toFixed(4)}</span>
+                ${peopleRankInline}
                 <span class="font-mono text-muted" style="font-size: 0.68rem;">${escapeHtml(dateStr)}${escapeHtml(sizeStr)}</span>
               </div>
               ${assetTagsHtml}
@@ -434,6 +487,53 @@ export function renderResolveDisjointAssets(): void {
     btn.addEventListener('click', () => {
       const aid = btn.dataset.assetId || '';
       if (aid) {
+        // Re-sync authoritative per-asset face recognition metrics into candidateAssetMeta
+        // in case an async timeframe/consolidation preview refreshed entries without them.
+        resolveDisjointAssets.forEach(a => {
+          const prev = candidateAssetMeta.get(a.asset_id);
+          const sz = a.file_size_bytes || prev?.file_size_bytes || 0;
+          candidateAssetMeta.set(a.asset_id, {
+            ...prev,
+            asset_id: a.asset_id,
+            filename: prev?.filename || a.original_filename,
+            original_filename: prev?.original_filename || a.original_filename,
+            camera_model: prev?.camera_model || a.camera_model || 'Library',
+            primary_owner: prev?.primary_owner || a.primary_owner || '',
+            month: prev?.month || a.month || (a.date_created_utc || '').slice(0, 7),
+            date_created_utc: prev?.date_created_utc || a.date_created_utc || '',
+            capture_timestamp: prev?.capture_timestamp || a.date_created_utc || '',
+            file_size_bytes: sz,
+            bytes: sz,
+            file_size_mb: sz / (1024 * 1024),
+            score_normalized: a.score_normalized,
+            score_quartile: prev?.score_quartile || (a.qualified ? 'Qualified' : 'Below Threshold'),
+            assigned_moment: prev?.assigned_moment || resolveDisjointMomentName,
+            asset_tags: a.asset_tags ?? prev?.asset_tags,
+            media_type: a.media_type ?? prev?.media_type,
+            duration_sec: a.duration || prev?.duration_sec || 0,
+            width: a.width || prev?.width || 0,
+            height: a.height || prev?.height || 0,
+            fps: prev?.fps || 0,
+            is_duplicate_copy: Boolean(a.is_duplicate_copy),
+            face_count: a.face_count || 0,
+            named_face_count: a.named_face_count || 0,
+            recognized_people: a.recognized_people || [],
+            avg_face_quality: a.avg_face_quality || 0,
+            smiling_face_count: a.smiling_face_count || 0,
+            closed_eyes_count: a.closed_eyes_count || 0,
+            people_rank_score: a.people_rank_score,
+          });
+        });
+
+        const nonDupPool = resolveDisjointAssets.filter(a => !a.is_duplicate_copy);
+        const poolForFaces = nonDupPool.length > 0 ? nonDupPool : resolveDisjointAssets;
+        const facesCount = poolForFaces.filter(
+          a => (a.face_count || 0) > 0 || (a.named_face_count || 0) > 0
+        ).length;
+        const namedAssetsCount = poolForFaces.filter(a => (a.named_face_count || 0) > 0).length;
+        const uniquePeople = new Set<string>();
+        poolForFaces.forEach(a => (a.recognized_people || []).forEach(p => { if (p) uniquePeople.add(p); }));
+
         const poolNow = getCombinedPoolTotalCount(disjointFilterHideDuplicates);
         const { expected: expNow } = deps.computeExpectedCuratedStats(poolNow);
         openCleanupPreviewModal(aid, {
@@ -443,7 +543,13 @@ export function renderResolveDisjointAssets(): void {
           selectedIds: resolveDisjointSelectedIds,
           targetSelectionCount: resolveDisjointIsCurateM200 ? expNow : undefined,
           logPoolTotal: resolveDisjointIsCurateM200 ? poolNow : undefined,
-          defaultSort: 'score',
+          faceStats: {
+            facesCount,
+            namedAssetsCount,
+            poolCount: poolForFaces.length,
+            recognizedPeople: Array.from(uniquePeople),
+          },
+          defaultSort: resolveDisjointIsCurateM200 || facesCount > 0 ? 'people' : 'score',
           defaultFilter: disjointFilterHideDuplicates ? 'unique' : 'all',
           onSelectionChange: () => {
             renderResolveDisjointAssets();

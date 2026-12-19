@@ -1,12 +1,23 @@
 import type { MomentTagItem } from '../types/api.ts';
 import { openV4PublishLinksModal } from './assetStatusList.ts';
 import {
+  PEOPLE_RANK_FORMULA_SUMMARY,
   candidateAssetMeta,
+  compareAssetsByPeopleRank,
+  computePeopleRankBreakdown,
   escapeHtml,
   formatAppleBytes,
   formatCaptureTimestampParts,
   formatDuration,
+  formatPeopleRankTooltip,
 } from '../utils/formatters.ts';
+
+export interface PreviewFaceRankingStats {
+  facesCount: number;
+  namedAssetsCount: number;
+  poolCount: number;
+  recognizedPeople: string[];
+}
 
 export interface PreviewGroupContext {
   assetIds: string[];
@@ -17,7 +28,8 @@ export interface PreviewGroupContext {
   selectableAssetIds?: Set<string>;
   targetSelectionCount?: number;
   logPoolTotal?: number;
-  defaultSort?: 'timestamp' | 'score';
+  faceStats?: PreviewFaceRankingStats;
+  defaultSort?: 'timestamp' | 'score' | 'people';
   defaultFilter?: 'all' | 'selected' | 'unselected' | 'unique';
   onSelectionChange?: (assetId: string, selected: boolean, selectedIds: Set<string>) => void;
   onClose?: (mutated: boolean) => void;
@@ -33,12 +45,14 @@ let previewSelectedIds: Set<string> | null = null;
 let previewSelectableIds: Set<string> | null = null;
 let previewTargetCount: number | null = null;
 let previewLogPoolTotal: number | null = null;
+let previewPassedFaceStats: PreviewFaceRankingStats | null = null;
 let previewSelectionChangeCb: ((assetId: string, selected: boolean, selectedIds: Set<string>) => void) | null = null;
 let previewOnCloseCb: ((mutated: boolean) => void) | null = null;
 let previewModalMutated = false;
-let previewSortMode: 'timestamp' | 'score' = 'timestamp';
+let previewSortMode: 'timestamp' | 'score' | 'people' = 'timestamp';
 let previewFilterMode: 'all' | 'selected' | 'unselected' | 'unique' = 'all';
 let previewDetailsExpanded = false;
+let previewTaggingExpanded = false;
 
 export interface MediaCleanupTaggingDeps {
   createEmptyTaggingState: (
@@ -286,7 +300,8 @@ export function setupAssetPreviewModal(deps: AssetPreviewModalDeps): void {
 
   document.querySelectorAll<HTMLElement>('.cleanup-preview-sort-order-btn').forEach(btn => {
     btn.addEventListener('click', () => {
-      previewSortMode = btn.dataset.previewSort === 'score' ? 'score' : 'timestamp';
+      const nextSort = btn.dataset.previewSort;
+      previewSortMode = nextSort === 'people' || nextSort === 'score' ? nextSort : 'timestamp';
       applyPreviewSortOrder(true);
     });
   });
@@ -300,6 +315,10 @@ export function setupAssetPreviewModal(deps: AssetPreviewModalDeps): void {
 
   document.getElementById('btn-preview-toggle-details')?.addEventListener('click', () => {
     togglePreviewDetailsExpanded();
+  });
+
+  document.getElementById('btn-preview-toggle-tagging')?.addEventListener('click', () => {
+    togglePreviewTaggingExpanded();
   });
 
   document.getElementById('btn-preview-select-log-top')?.addEventListener('click', () => {
@@ -356,6 +375,9 @@ export function setupAssetPreviewModal(deps: AssetPreviewModalDeps): void {
     } else if (e.key === 'i' || e.key === 'I') {
       e.preventDefault();
       togglePreviewDetailsExpanded();
+    } else if (e.key === 't' || e.key === 'T') {
+      e.preventDefault();
+      togglePreviewTaggingExpanded();
     } else if (e.key === 'Escape') {
       e.preventDefault();
       closeCleanupPreviewModal();
@@ -426,6 +448,17 @@ function togglePreviewDetailsExpanded(forceVal?: boolean): void {
   }
 }
 
+function togglePreviewTaggingExpanded(forceVal?: boolean): void {
+  previewTaggingExpanded = forceVal !== undefined ? forceVal : !previewTaggingExpanded;
+  const mountEl = document.getElementById('cleanup-preview-tagging-mount');
+  const btnEl = document.getElementById('btn-preview-toggle-tagging');
+  mountEl?.classList.toggle('collapsed', !previewTaggingExpanded);
+  if (btnEl) {
+    btnEl.textContent = previewTaggingExpanded ? '▴ Hide Tagging' : '🏷️ Tagging';
+    btnEl.classList.toggle('active', previewTaggingExpanded);
+  }
+}
+
 function navigateCleanupPreview(delta: number): void {
   if (previewGroupAssetIds.length <= 1) return;
   const visible = getVisiblePreviewIndices();
@@ -485,6 +518,11 @@ function isPreviewAssetSelectable(assetId: string | null): boolean {
 
 function computePreviewLogarithmicStats(selectableIds: string[]): {
   hasLogRule: boolean;
+  hasAnyFaces: boolean;
+  facesCount: number;
+  namedAssetsCount: number;
+  facePoolTotal: number;
+  recognizedPeople: string[];
   poolTotal: number;
   uniquePoolTotal: number;
   duplicateCount: number;
@@ -499,9 +537,14 @@ function computePreviewLogarithmicStats(selectableIds: string[]): {
     previewLogPoolTotal && previewLogPoolTotal > 0
       ? previewLogPoolTotal
       : (duplicateCount > 0 ? uniquePoolTotal : Math.max(selectableIds.length, previewTargetCount || 0));
-  if (poolTotal <= 0) {
+  if (poolTotal <= 0 && !previewPassedFaceStats) {
     return {
       hasLogRule: false,
+      hasAnyFaces: false,
+      facesCount: 0,
+      namedAssetsCount: 0,
+      facePoolTotal: 0,
+      recognizedPeople: [],
       poolTotal: 0,
       uniquePoolTotal: 0,
       duplicateCount: 0,
@@ -515,11 +558,35 @@ function computePreviewLogarithmicStats(selectableIds: string[]): {
     previewTargetCount && previewTargetCount > 0
       ? previewTargetCount
       : Math.min(poolTotal, Math.max(1, Math.round(lnRaw)));
-  const rankedByScore = [...(nonDups.length ? nonDups : selectableIds)].sort(compareAssetsByScore);
+  const poolForRank = nonDups.length ? nonDups : selectableIds;
+  const computedFacesCount = poolForRank.filter(id => {
+    const meta = candidateAssetMeta.get(id);
+    return (meta?.face_count || 0) > 0 || (meta?.named_face_count || 0) > 0;
+  }).length;
+  const computedNamedAssetsCount = poolForRank.filter(id => (candidateAssetMeta.get(id)?.named_face_count || 0) > 0).length;
+  const peopleSet = new Set<string>();
+  poolForRank.forEach(id => {
+    (candidateAssetMeta.get(id)?.recognized_people || []).forEach(p => {
+      if (p) peopleSet.add(p);
+    });
+  });
+  const facesCount = previewPassedFaceStats ? previewPassedFaceStats.facesCount : computedFacesCount;
+  const namedAssetsCount = previewPassedFaceStats ? previewPassedFaceStats.namedAssetsCount : computedNamedAssetsCount;
+  const facePoolTotal = previewPassedFaceStats ? previewPassedFaceStats.poolCount : poolTotal;
+  const recognizedPeople = previewPassedFaceStats?.recognizedPeople?.length
+    ? previewPassedFaceStats.recognizedPeople
+    : Array.from(peopleSet);
+  const hasAnyFaces = facesCount > 0;
+  const rankedByPeople = [...poolForRank].sort(compareAssetsByPeople);
   const recommendedRankMap = new Map<string, number>();
-  rankedByScore.slice(0, recommendedCount).forEach((id, idx) => recommendedRankMap.set(id, idx + 1));
+  rankedByPeople.slice(0, recommendedCount).forEach((id, idx) => recommendedRankMap.set(id, idx + 1));
   return {
     hasLogRule: Boolean((previewLogPoolTotal && previewLogPoolTotal > 0) || (previewTargetCount && previewTargetCount > 0)),
+    hasAnyFaces,
+    facesCount,
+    namedAssetsCount,
+    facePoolTotal,
+    recognizedPeople,
     poolTotal,
     uniquePoolTotal,
     duplicateCount,
@@ -590,6 +657,15 @@ function syncPreviewSelectionControls(): void {
   const activeIsHighrated = Boolean(previewModalAssetId && highratedPreviewSet.has(previewModalAssetId));
 
   if (logBarEl && logTextEl) {
+    const peopleListTip = logStats.recognizedPeople.length > 0
+      ? `Recognized people: ${logStats.recognizedPeople.join(', ')}`
+      : '';
+    const facePill = logStats.hasAnyFaces
+      ? `<span class="badge badge-xs badge-cyan font-mono" title="${escapeHtml([PEOPLE_RANK_FORMULA_SUMMARY, peopleListTip].filter(Boolean).join(' · '))}">👥 Face Ranking: ${logStats.facesCount}/${logStats.facePoolTotal} with faces${logStats.namedAssetsCount > 0 ? ` (${logStats.namedAssetsCount} named)` : ''}</span>`
+      : `<span class="badge badge-xs badge-outline font-mono">🏞️ 0/${logStats.facePoolTotal} faces · AI Score ranking</span>`;
+    const faceSubline = logStats.hasAnyFaces
+      ? `<span class="text-muted" style="font-size: 0.66rem; width: 100%;">👥 People-first: Tier 1 (People) above non-face photos · People Rank = AI Score + Named (≤+0.12) + Faces (≤+0.08) + Quality (≤+0.05) + Smiles (≤+0.03) − Closed Eyes (≤−0.04)</span>`
+      : '';
     if (logStats.hasLogRule && previewSelectedIds) {
       logBarEl.style.display = 'flex';
       const diff = selectedCount - logStats.recommendedCount;
@@ -613,14 +689,31 @@ function syncPreviewSelectionControls(): void {
         <span class="badge badge-xs ${statusCls} font-mono">${statusTxt}</span>
         ${hrPill}
         ${dupPill}
+        ${facePill}
         <span class="text-muted" title="Natural logarithm curation scale: round(ln(N))">📊 Scale: 1–4➜1 · 5–12➜2 · 13–33➜3 · 34–90➜4 · 91–244➜5</span>
+        ${faceSubline}
       `;
       if (logTopBtn) {
-        logTopBtn.textContent = `🎯 Select Top ${logStats.recommendedCount} (ln ${logStats.poolTotal})`;
+        logTopBtn.style.display = '';
+        logTopBtn.textContent = logStats.hasAnyFaces
+          ? `👥 Select Top ${logStats.recommendedCount} (ln ${logStats.poolTotal})`
+          : `🎯 Select Top ${logStats.recommendedCount} (ln ${logStats.poolTotal})`;
+        logTopBtn.title = logStats.hasAnyFaces
+          ? `Select the top round(ln(${logStats.poolTotal})) keepers ranked by face recognition (People-first) + AI score`
+          : `Select the top round(ln(${logStats.poolTotal})) highest-scoring non-duplicate assets as curated keepers`;
+      }
+    } else if (previewPassedFaceStats || logStats.hasAnyFaces) {
+      logBarEl.style.display = 'flex';
+      logTextEl.innerHTML = `${facePill}${faceSubline}`;
+      if (logTopBtn) {
+        logTopBtn.style.display = 'none';
       }
     } else {
       logBarEl.style.display = 'none';
       logTextEl.innerHTML = '';
+      if (logTopBtn) {
+        logTopBtn.style.display = '';
+      }
     }
   }
 
@@ -678,18 +771,23 @@ function syncPreviewSelectionControls(): void {
         logStats.hasLogRule && activeRecRank > 0
           ? ` · 🎯 Top ln(${logStats.poolTotal}) Pick #${activeRecRank}/${goalDenom}`
           : '';
+      const activeMeta = previewModalAssetId ? candidateAssetMeta.get(previewModalAssetId) : undefined;
+      const activeFaceBd = computePeopleRankBreakdown(activeMeta);
+      const peopleRibbonTag = activeFaceBd.hasFaces
+        ? ` · 👥 People Rank ${activeFaceBd.peopleRankScore.toFixed(4)}`
+        : '';
       if (activeSelected) {
         if (logStats.hasLogRule && selectedCount !== goalDenom) {
-          stageRibbonEl.textContent = `⚠️ SELECTED (#${activeKeeperRank} of ${selectedCount}) — Target: 🎯 ${goalDenom} Keeper${goalDenom === 1 ? '' : 's'} (round(ln ${logStats.poolTotal}) = ${goalDenom})${recTag}`;
+          stageRibbonEl.textContent = `⚠️ SELECTED (#${activeKeeperRank} of ${selectedCount}) — Target: 🎯 ${goalDenom} Keeper${goalDenom === 1 ? '' : 's'} (round(ln ${logStats.poolTotal}) = ${goalDenom})${recTag}${peopleRibbonTag}`;
         } else {
           stageRibbonEl.textContent = logStats.hasLogRule
-            ? `★ CURATED #${activeKeeperRank} / 🎯 ${goalDenom} (ln(${logStats.poolTotal}) = ${logStats.lnRaw.toFixed(2)} ✓)${recTag}`
-            : `★ CURATED #${activeKeeperRank} / ${goalDenom}`;
+            ? `★ CURATED #${activeKeeperRank} / 🎯 ${goalDenom} (ln(${logStats.poolTotal}) = ${logStats.lnRaw.toFixed(2)} ✓)${recTag}${peopleRibbonTag}`
+            : `★ CURATED #${activeKeeperRank} / ${goalDenom}${peopleRibbonTag}`;
         }
       } else if (activeIsHighrated) {
-        stageRibbonEl.textContent = `⚡ UNSELECTED ➜ Highrated assets (Score > Max Keeper ${maxKeeperScore.toFixed(4)})${recTag}`;
+        stageRibbonEl.textContent = `⚡ UNSELECTED ➜ Highrated assets (Score > Max Keeper ${maxKeeperScore.toFixed(4)})${recTag}${peopleRibbonTag}`;
       } else {
-        stageRibbonEl.textContent = `⏭️ UNSELECTED — Press Space to Keep (${selectedCount} / 🎯 ${goalDenom} selected)${recTag}`;
+        stageRibbonEl.textContent = `⏭️ UNSELECTED — Press Space to Keep (${selectedCount} / 🎯 ${goalDenom} selected)${recTag}${peopleRibbonTag}`;
       }
     } else {
       stageRibbonEl.style.display = 'none';
@@ -838,11 +936,15 @@ function renderPreviewFilmstrip(): void {
       const hasScore = typeof meta?.score_normalized === 'number';
       const scoreVal = hasScore ? meta!.score_normalized.toFixed(4) : '';
       const scoreLabel = hasScore ? ` · ${scoreVal}` : '';
+      const bd = computePeopleRankBreakdown(meta);
+      const faceHint = bd.hasFaces ? `· ${formatPeopleRankTooltip(meta)}` : '';
       const subLine =
-        previewSortMode === 'score' && hasScore
-          ? `★ ${scoreVal}${shortTs !== '—' ? ` · ${shortTs.slice(5, 16)}` : ''}`
-          : shortTs;
-      const tooltipParts = [`#${idx + 1} ${filename}`, captureTs, scoreLabel, isDupCopy ? '· ♻️ Photos Dup Copy' : ''].filter(Boolean).join(' ');
+        previewSortMode === 'people' && bd.hasFaces
+          ? `👥 ${bd.faceCount} · Rank ${bd.peopleRankScore.toFixed(3)}`
+          : (previewSortMode === 'people' || previewSortMode === 'score') && hasScore
+            ? `★ ${scoreVal}${shortTs !== '—' ? ` · ${shortTs.slice(5, 16)}` : ''}`
+            : shortTs;
+      const tooltipParts = [`#${idx + 1} ${filename}`, captureTs, scoreLabel, faceHint, isDupCopy ? '· ♻️ Photos Dup Copy' : ''].filter(Boolean).join(' ');
       const selectable = isPreviewAssetSelectable(aid);
       const isSelected = Boolean(selectable && previewSelectedIds?.has(aid));
       const selCls = selectable ? ` has-selection-mode ${isSelected ? 'is-selected' : 'is-unselected'}` : '';
@@ -1054,10 +1156,17 @@ function renderCleanupPreviewAsset(assetId: string): void {
       devEl.textContent = `${c.camera_model || 'Unknown Device'} (${c.primary_owner || 'Unassigned'}) · ${locStatusText}`;
     }
   }
+  const activeFaceBd = computePeopleRankBreakdown(c);
+  const activeRankTip = formatPeopleRankTooltip(c);
   if (scoreEl) {
     const qPrefix =
       typeof c.score_quartile === 'number' ? `Q${c.score_quartile}` : c.score_quartile || 'High Rank';
-    scoreEl.textContent = `${qPrefix} · Score ${(c.score_normalized || 0).toFixed(4)}`;
+    scoreEl.textContent = `${qPrefix} · Score ${(c.score_normalized || 0).toFixed(4)}${activeFaceBd.hasFaces ? ` · People Rank ${activeFaceBd.peopleRankScore.toFixed(4)} (${activeFaceBd.delta >= 0 ? '+' : ''}${activeFaceBd.delta.toFixed(4)})` : ''}`;
+  }
+  const faceRankEl = document.getElementById('cleanup-preview-face-rank');
+  if (faceRankEl) {
+    faceRankEl.textContent = activeRankTip;
+    faceRankEl.style.color = activeFaceBd.hasFaces ? '#38bdf8' : 'var(--text-muted)';
   }
   if (momEl) momEl.textContent = c.assigned_moment || '—';
   if (uuidEl) uuidEl.textContent = `Asset UUID: ${c.asset_id}`;
@@ -1065,6 +1174,14 @@ function renderCleanupPreviewAsset(assetId: string): void {
   const compactSummaryEl = document.getElementById('cleanup-preview-compact-summary');
   if (compactSummaryEl) {
     const scoreStr = typeof c.score_normalized === 'number' ? `⭐ ${c.score_normalized.toFixed(4)}` : '';
+    const peopleShort = activeFaceBd.hasFaces
+      ? activeFaceBd.recognizedPeople.length > 0
+        ? `${activeFaceBd.recognizedPeople.slice(0, 2).join(', ')}${activeFaceBd.recognizedPeople.length > 2 ? ` +${activeFaceBd.recognizedPeople.length - 2}` : ''}`
+        : `${activeFaceBd.faceCount} face${activeFaceBd.faceCount === 1 ? '' : 's'}`
+      : '';
+    const faceRankShort = activeFaceBd.hasFaces
+      ? `👥 ${peopleShort} · Rank ${activeFaceBd.peopleRankScore.toFixed(4)} (${activeFaceBd.delta >= 0 ? '+' : ''}${activeFaceBd.delta.toFixed(3)})`
+      : '';
     const dateShort = tsParts.dateLine && tsParts.dateLine !== '—'
       ? `📅 ${tsParts.dateLine}${tsParts.timeLine ? ` ${tsParts.timeLine.slice(0, 5)}` : ''}`
       : '';
@@ -1076,8 +1193,9 @@ function renderCleanupPreviewAsset(assetId: string): void {
           ? `👤 ${c.primary_owner}`
           : '';
     const durShort = isVideo && c.duration_sec ? `⏱️ ${formatDuration(c.duration_sec)}` : '';
-    const compactParts = [dateShort, scoreStr, durShort, resShort, devShort].filter(Boolean);
+    const compactParts = [dateShort, scoreStr, faceRankShort, durShort, resShort, devShort].filter(Boolean);
     compactSummaryEl.textContent = compactParts.join('  ·  ') || c.original_filename;
+    compactSummaryEl.title = activeRankTip;
   }
 
   const compactTagsEl = document.getElementById('cleanup-preview-compact-tags');
@@ -1194,6 +1312,12 @@ function compareAssetsByScore(aId: string, bId: string): number {
   return compareAssetsByCaptureDate(aId, bId);
 }
 
+function compareAssetsByPeople(aId: string, bId: string): number {
+  const cmp = compareAssetsByPeopleRank(candidateAssetMeta.get(aId), candidateAssetMeta.get(bId));
+  if (cmp !== 0) return cmp;
+  return compareAssetsByCaptureDate(aId, bId);
+}
+
 function syncPreviewSortButtons(): void {
   document.querySelectorAll<HTMLElement>('.cleanup-preview-sort-order-btn').forEach(btn => {
     btn.classList.toggle('active', (btn.dataset.previewSort || 'timestamp') === previewSortMode);
@@ -1204,7 +1328,12 @@ function applyPreviewSortOrder(focusFirst = false): void {
   syncPreviewSortButtons();
   if (!previewGroupAssetIds.length) return;
 
-  const comparator = previewSortMode === 'score' ? compareAssetsByScore : compareAssetsByCaptureDate;
+  const comparator =
+    previewSortMode === 'people'
+      ? compareAssetsByPeople
+      : previewSortMode === 'score'
+        ? compareAssetsByScore
+        : compareAssetsByCaptureDate;
   previewGroupAssetIds.sort(comparator);
 
   if (focusFirst || !previewModalAssetId) {
@@ -1249,6 +1378,7 @@ export function openCleanupPreviewModal(assetId: string, context?: PreviewGroupC
   previewSelectableIds = context?.selectableAssetIds || null;
   previewTargetCount = context?.targetSelectionCount ?? null;
   previewLogPoolTotal = context?.logPoolTotal ?? null;
+  previewPassedFaceStats = context?.faceStats || null;
   previewSelectionChangeCb = context?.onSelectionChange || null;
   previewOnCloseCb = context?.onClose || null;
   previewModalMutated = false;
@@ -1264,6 +1394,7 @@ export function openCleanupPreviewModal(assetId: string, context?: PreviewGroupC
     previewSortMode = context.defaultSort;
   }
   togglePreviewDetailsExpanded(false);
+  togglePreviewTaggingExpanded(false);
 
   renderCleanupPreviewAsset(assetId);
   applyPreviewSortOrder();
@@ -1304,6 +1435,7 @@ export function closeCleanupPreviewModal(): void {
   previewSelectableIds = null;
   previewTargetCount = null;
   previewLogPoolTotal = null;
+  previewPassedFaceStats = null;
   previewSelectionChangeCb = null;
   const onCloseCb = previewOnCloseCb;
   const didMutate = previewModalMutated;
@@ -1311,6 +1443,7 @@ export function closeCleanupPreviewModal(): void {
   previewModalMutated = false;
   previewFilterMode = 'all';
   togglePreviewDetailsExpanded(false);
+  togglePreviewTaggingExpanded(false);
   syncPreviewSelectionControls();
   syncPreviewFooterActionButtons();
   if (onCloseCb) onCloseCb(didMutate);

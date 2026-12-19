@@ -257,7 +257,9 @@ export async function openCandidateMomentPreview(momentName: string): Promise<vo
     const allIds = assets.map(a => a.asset_id);
     const histMinVal = data.historical_min ?? 0.5315;
     assets.forEach(a => {
+      const prev = candidateAssetMeta.get(a.asset_id);
       candidateAssetMeta.set(a.asset_id, {
+        ...prev,
         asset_id: a.asset_id,
         filename: a.original_filename,
         original_filename: a.original_filename,
@@ -275,10 +277,17 @@ export async function openCandidateMomentPreview(momentName: string): Promise<vo
         asset_tags: a.asset_tags,
         media_type: a.media_type,
         duration_sec: a.duration || 0,
-        width: a.width || 0,
-        height: a.height || 0,
-        fps: 0,
-        is_duplicate_copy: Boolean(a.is_duplicate_copy)
+        width: a.width || prev?.width || 0,
+        height: a.height || prev?.height || 0,
+        fps: prev?.fps || 0,
+        is_duplicate_copy: Boolean(a.is_duplicate_copy),
+        face_count: a.face_count ?? prev?.face_count,
+        named_face_count: a.named_face_count ?? prev?.named_face_count,
+        recognized_people: a.recognized_people?.length ? a.recognized_people : prev?.recognized_people,
+        avg_face_quality: a.avg_face_quality ?? prev?.avg_face_quality,
+        smiling_face_count: a.smiling_face_count ?? prev?.smiling_face_count,
+        closed_eyes_count: a.closed_eyes_count ?? prev?.closed_eyes_count,
+        people_rank_score: a.people_rank_score ?? prev?.people_rank_score,
       });
     });
 

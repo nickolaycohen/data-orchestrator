@@ -47,6 +47,7 @@ export interface DisjointActionsDeps {
     allUnselectedIds: string[];
   };
   addPreviewedCandidateToCombined: () => boolean;
+  flushCheckedTimeframeAssets: () => number;
   renderResolveDisjointCombineTray: () => void;
   renderCandidateMomentChips: (
     list: Array<{
@@ -131,8 +132,8 @@ export function openResolveActionConfirmDialog(action: ResolveDisjointAction, sk
   const isCurate = action === 'curate';
   const targetMoment = (targetInp?.value || '').trim();
   const resolvedParent = parentSel?.value || 'Moments';
-  const resolveDisjointSelectedIds = deps.getSelectedIds();
-  const assetIds = Array.from(resolveDisjointSelectedIds);
+  let resolveDisjointSelectedIds = deps.getSelectedIds();
+  let assetIds = Array.from(resolveDisjointSelectedIds);
   const delSrc = Boolean(delSrcCb?.checked ?? true);
   const combinedExtraMoments = deps.getCombinedExtraMoments();
   const previewedCandidateMomentName = deps.getPreviewedCandidateMomentName();
@@ -150,6 +151,13 @@ export function openResolveActionConfirmDialog(action: ResolveDisjointAction, sk
   ) {
     if (deps.addPreviewedCandidateToCombined()) {
       autoIncludedName = previewedCandidateMomentName;
+    }
+  }
+  if (!skipAutoInclude && (isMerge || isCurate)) {
+    const flushedTf = deps.flushCheckedTimeframeAssets();
+    if (flushedTf > 0) {
+      resolveDisjointSelectedIds = deps.getSelectedIds();
+      assetIds = Array.from(resolveDisjointSelectedIds);
     }
   }
 
@@ -523,7 +531,17 @@ export async function submitResolveDisjoint(action: ResolveDisjointAction): Prom
     tags: Array<{ category: string; tag_value: string; include_in_name: boolean }>;
   }> = [];
   if ((action === 'merge_new' || isCurate) && savePerSource) {
-    const primaryTagTargetIds = isCurate ? resolveDisjointAssets.map(a => a.asset_id) : assetIds;
+    const timeframeExtraIds: string[] = [];
+    if (!isCurate) {
+      combinedExtraMoments.forEach(entry => {
+        if (entry.isTimeframeDeviceSelection) {
+          entry.assetIds.forEach(aid => timeframeExtraIds.push(aid));
+        }
+      });
+    }
+    const primaryTagTargetIds = Array.from(
+      new Set(isCurate ? resolveDisjointAssets.map(a => a.asset_id) : [...assetIds, ...timeframeExtraIds])
+    );
     if (sourceTagState.tags.length && primaryTagTargetIds.length) {
       momentTagGroups.push({
         moment_name: sourceMomentName,
@@ -672,7 +690,11 @@ export async function submitResolveDisjoint(action: ResolveDisjointAction): Prom
     deps.stopPhotosUploadProgressPolling();
     if (statusEl) {
       statusEl.style.display = 'flex';
-      const totalCount = (data as any).assets_total || assetIds.length;
+      const totalCount =
+        (data as any).assets_total ||
+        (data as any).db_updated ||
+        (data as any).selected_count ||
+        (assetIds.length + additionalAssetIds.length);
       statusEl.innerHTML = `
         <div style="width: 100%; display: flex; flex-direction: column; gap: 0.42rem;">
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;">

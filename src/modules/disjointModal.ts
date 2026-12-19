@@ -10,7 +10,7 @@ import type {
   TagCatalogItem,
   TagLookupResponse,
 } from '../types/api.ts';
-import { candidateAssetMeta, escapeHtml } from '../utils/formatters.ts';
+import { candidateAssetMeta, compareAssetsByPeopleRank, escapeHtml } from '../utils/formatters.ts';
 import {
   isSubmittingDisjointAction,
   openResolveActionConfirmDialog,
@@ -39,6 +39,7 @@ import {
 } from './disjointConsolidation.ts';
 import {
   type CombinedExtraMomentEntry,
+  flushCheckedTimeframeAssets,
   resetAndFetchDisjointTimeframeDevices,
   setDisjointTimeframeWindowDays,
   setupDisjointTimeframeDevices,
@@ -309,6 +310,7 @@ export function setupDisjointModal(initDeps: DisjointModalDeps): void {
     computeExpectedCuratedStats: (poolTotal: number) => deps.computeExpectedCuratedStats(poolTotal),
     computeHighratedUnselectedPreview,
     addPreviewedCandidateToCombined,
+    flushCheckedTimeframeAssets,
     renderResolveDisjointCombineTray,
     renderCandidateMomentChips,
     renderPropagateTagsPreview,
@@ -1068,7 +1070,14 @@ export async function openResolveDisjointModal(
         width: a.width || 0,
         height: a.height || 0,
         fps: 0,
-        is_duplicate_copy: Boolean(a.is_duplicate_copy)
+        is_duplicate_copy: Boolean(a.is_duplicate_copy),
+        face_count: a.face_count || 0,
+        named_face_count: a.named_face_count || 0,
+        recognized_people: a.recognized_people || [],
+        avg_face_quality: a.avg_face_quality || 0,
+        smiling_face_count: a.smiling_face_count || 0,
+        closed_eyes_count: a.closed_eyes_count || 0,
+        people_rank_score: a.people_rank_score,
       });
     });
     const distinctDaysInDetail = new Set(
@@ -1107,15 +1116,14 @@ export async function openResolveDisjointModal(
     if (resolveDisjointIsCurateM200 && assets.length > 0) {
       const { expected } = deps.computeExpectedCuratedStats(uniquePoolCount);
       const existingOrgCurated = assets.filter(a => a.in_organizer_curated);
+      resolveDisjointAssets = [...assets].sort(compareAssetsByPeopleRank);
       resolveDisjointSelectedIds.clear();
       if (existingOrgCurated.length === expected && expected > 0) {
         // Preserve already-curated Media Organizer keeper(s) when re-opening a curated Moment
         existingOrgCurated.forEach(a => resolveDisjointSelectedIds.add(a.asset_id));
       } else {
-        // Default keeper selection to the top round(ln(N)) highest-scoring non-duplicate assets
-        const ranked = [...(nonDups.length ? nonDups : assets)].sort(
-          (a, b) => b.score_normalized - a.score_normalized
-        );
+        // Default keeper selection to the top round(ln(N)) assets ranked by face recognition (People-first) + AI score
+        const ranked = [...(nonDups.length ? nonDups : assets)].sort(compareAssetsByPeopleRank);
         ranked.slice(0, expected).forEach(a => resolveDisjointSelectedIds.add(a.asset_id));
       }
     } else {

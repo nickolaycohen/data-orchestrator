@@ -295,7 +295,14 @@ end splitPath
         )
         if proc.returncode != 0:
             return {"ok": False, "error": (proc.stderr or proc.stdout or "AppleScript error").strip()}
-        return {"ok": True, "result": (proc.stdout or "OK").strip()}
+        res_txt = (proc.stdout or "OK").strip()
+        if alb_name and res_txt == "OK|activated":
+            lib_label = "All-Media" if scope == "all_media" else "Media Organizer"
+            return {
+                "ok": False,
+                "error": f"Album '{full_path or alb_name}' was not found in {lib_label}.photoslibrary (it may be tracked in DB-only mode).",
+            }
+        return {"ok": True, "result": res_txt}
     except Exception as e:
         return {"ok": False, "error": str(e)}
 
@@ -514,6 +521,13 @@ def get_unified_grouping_assets(moment_name: str):
                 per_asset_tags = m._load_per_asset_tags_map(cur, aid_list)
             except sqlite3.OperationalError:
                 per_asset_tags = {}
+            from .tag_helpers import _compute_people_rank_score, _load_per_asset_face_metrics
+
+            face_metrics_map = _load_per_asset_face_metrics(cur, aid_list)
+            try:
+                dup_map = m._detect_duplicates_for_asset_list(conn, cur, aid_list, hist_min, excluded_aids)
+            except Exception:
+                dup_map = {}
 
             assets_enriched = []
             for r in kept_rows:
@@ -522,6 +536,7 @@ def get_unified_grouping_assets(moment_name: str):
                 sc_f = float(sc or 0.0)
                 ext = os.path.splitext(fn or "")[1].lower()
                 m_type = "video" if (int(zkind or 0) == 1 or ext in m.VIDEO_EXTENSIONS) else "photo"
+                d_info = dup_map.get(aid)
                 assets_enriched.append(
                     {
                         "asset_id": aid,
@@ -538,7 +553,13 @@ def get_unified_grouping_assets(moment_name: str):
                         "file_size_bytes": int(fbytes or 0),
                         "camera_model": cam or "Unknown",
                         "primary_owner": owner or "Shared/Other",
-                        "is_duplicate_copy": False,
+                        "is_duplicate_copy": bool(d_info),
+                        "duplicate_keeper_id": d_info["duplicate_keeper_id"] if d_info else None,
+                        "duplicate_keeper_filename": d_info["duplicate_keeper_filename"] if d_info else None,
+                        "duplicate_keeper_moment": d_info["duplicate_keeper_moment"] if d_info else None,
+                        "duplicate_match_tier": d_info["duplicate_match_tier"] if d_info else None,
+                        "duplicate_similarity_pct": d_info["duplicate_similarity_pct"] if d_info else None,
+                        "duplicate_enrichment_flags": d_info.get("duplicate_enrichment_flags", []) if d_info else [],
                         "in_moments": aid in in_moments_set,
                         "in_to_be_curated": aid in in_tbc_set,
                         "in_curated": aid in effective_cur_set,
@@ -547,6 +568,13 @@ def get_unified_grouping_assets(moment_name: str):
                         "in_organizer_library": aid in mapped_src_aids or bool(org_folders_by_src_aid.get(aid)),
                         "organizer_folders": [x["full_path"] for x in org_folders_by_src_aid.get(aid, [])],
                         "asset_tags": per_asset_tags.get(aid, []),
+                        "face_count": int(face_metrics_map[aid]["face_count"]) if aid in face_metrics_map else 0,
+                        "named_face_count": int(face_metrics_map[aid]["named_face_count"]) if aid in face_metrics_map else 0,
+                        "recognized_people": face_metrics_map[aid]["recognized_people"] if aid in face_metrics_map else [],
+                        "avg_face_quality": float(face_metrics_map[aid]["avg_face_quality"]) if aid in face_metrics_map else 0.0,
+                        "smiling_face_count": int((face_metrics_map.get(aid) or {}).get("smiling_face_count", 0)),
+                        "closed_eyes_count": int((face_metrics_map.get(aid) or {}).get("closed_eyes_count", 0)),
+                        "people_rank_score": _compute_people_rank_score(sc_f, face_metrics_map.get(aid)),
                     }
                 )
 

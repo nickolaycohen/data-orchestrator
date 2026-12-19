@@ -317,7 +317,14 @@ function registerUnifiedAssetsForPreview(assets: UnifiedGroupingAssetItem[], gro
       width: a.width || 0,
       height: a.height || 0,
       fps: 0,
-      is_duplicate_copy: Boolean(a.is_duplicate_copy)
+      is_duplicate_copy: Boolean(a.is_duplicate_copy),
+      face_count: a.face_count || 0,
+      named_face_count: a.named_face_count || 0,
+      recognized_people: a.recognized_people || [],
+      avg_face_quality: a.avg_face_quality || 0,
+      smiling_face_count: a.smiling_face_count || 0,
+      closed_eyes_count: a.closed_eyes_count || 0,
+      people_rank_score: a.people_rank_score,
     });
   });
 }
@@ -786,13 +793,29 @@ export function renderAllUnifiedGroupings(): void {
       const sampleAid = g.preview_assets?.[0]?.asset_id || '';
       let photosFolderPillHtml = '';
       if (orgFolders.length > 0) {
-        const primaryOrg = orgFolders[0];
-        const primaryOrgPath = primaryOrg?.full_path || '';
-        const primaryOrgAlbum = primaryOrg?.album_name || g.name;
-        const pathLabel = orgFolders.map(pf => pf.full_path).join(' + ');
-        photosFolderPillHtml = `<button type="button" class="badge badge-xs badge-green font-mono pub-badge-link btn-ugrp-open-photos" data-grouping-id="${escapeHtml(g.grouping_id)}" data-library-scope="organizer" data-album-name="${escapeHtml(primaryOrgAlbum)}" data-full-path="${escapeHtml(primaryOrgPath)}" data-sample-aid="${escapeHtml(sampleAid)}" title="${escapeHtml(
-          `In Media Organizer.photoslibrary:\n${orgFolders.map(pf => `• ${pf.full_path}${pf.asset_count ? ` (${pf.asset_count})` : ''}`).join('\n')}\nClick to open in Media Organizer Photos`
-        )}">⚡ Media Organizer: ${escapeHtml(pathLabel)} ↗</button>`;
+        const liveOrgPhotosFolders = orgFolders.filter(pf => pf.in_photos_library !== false);
+        const dbOnlyOrgFolders = orgFolders.filter(pf => pf.in_photos_library === false);
+        const pillParts: string[] = [];
+        if (liveOrgPhotosFolders.length > 0) {
+          const primaryOrg = liveOrgPhotosFolders[0];
+          const primaryOrgPath = primaryOrg?.full_path || '';
+          const primaryOrgAlbum = primaryOrg?.album_name || g.name;
+          const pathLabel = liveOrgPhotosFolders.map(pf => pf.full_path).join(' + ');
+          pillParts.push(
+            `<button type="button" class="badge badge-xs badge-green font-mono pub-badge-link btn-ugrp-open-photos" data-grouping-id="${escapeHtml(g.grouping_id)}" data-library-scope="organizer" data-album-name="${escapeHtml(primaryOrgAlbum)}" data-full-path="${escapeHtml(primaryOrgPath)}" data-sample-aid="${escapeHtml(sampleAid)}" title="${escapeHtml(
+              `In Media Organizer.photoslibrary:\n${liveOrgPhotosFolders.map(pf => `• ${pf.full_path}${pf.asset_count ? ` (${pf.asset_count})` : ''}`).join('\n')}\nClick to open in Media Organizer Photos`
+            )}">⚡ Media Organizer: ${escapeHtml(pathLabel)} ↗</button>`
+          );
+        }
+        if (dbOnlyOrgFolders.length > 0) {
+          const dbOnlyPathLabel = dbOnlyOrgFolders.map(pf => pf.full_path).join(' + ');
+          pillParts.push(
+            `<span class="badge badge-xs badge-outline font-mono" style="border-color: rgba(16, 185, 129, 0.45); color: #6ee7b7;" title="${escapeHtml(
+              `Tracked in media_organizer.db (DB-first mode — not copied to Media Organizer.photoslibrary until published via v4 Featured):\n${dbOnlyOrgFolders.map(pf => `• ${pf.full_path}${pf.asset_count ? ` (${pf.asset_count})` : ''}`).join('\n')}`
+            )}">🗄️ Organizer DB: ${escapeHtml(dbOnlyPathLabel)}</span>`
+          );
+        }
+        photosFolderPillHtml = pillParts.join(' ');
         if (showAllMediaSourceLinks && srcAllMedia.length > 0) {
           const topSrc = srcAllMedia[0];
           const extraSrcCnt = srcAllMedia.length - 1;
@@ -1328,7 +1351,10 @@ export function renderAllUnifiedGroupings(): void {
       try {
         const assets = await ensureGroupingAssetsLoaded(g);
         const isTaggingCompleteThumb = g.kind === 'moment' && Boolean(g.is_tagged);
-        const poolN = Math.max(g.event_total_assets || g.total_assets, assets.length);
+        const nonDupsThumb = assets.filter(x => !x.is_duplicate_copy);
+        const dupsCntThumb = Math.max(0, assets.length - nonDupsThumb.length);
+        const rawPoolN = Math.max(g.event_total_assets || g.total_assets, assets.length);
+        const poolN = dupsCntThumb > 0 && nonDupsThumb.length > 0 ? Math.max(1, rawPoolN - dupsCntThumb) : rawPoolN;
         const { expected: expCnt } = deps.computeExpectedCuratedStats(poolN);
         const selSet = getOrInitGroupingSelectedSet(gid, assets, poolN, isTaggingCompleteThumb);
         openCleanupPreviewModal(aid, {
@@ -1338,7 +1364,7 @@ export function renderAllUnifiedGroupings(): void {
           selectedIds: selSet,
           targetSelectionCount: isTaggingCompleteThumb ? expCnt : undefined,
           logPoolTotal: isTaggingCompleteThumb ? poolN : undefined,
-          defaultSort: 'score',
+          defaultSort: 'people',
           onSelectionChange: () => {
             if (expandedUnifiedGroupingIds.has(gid)) {
               const bodyEl = listEl.querySelector<HTMLElement>(
@@ -1498,7 +1524,7 @@ export function renderAllUnifiedGroupings(): void {
       }
       btn.disabled = true;
       try {
-        await fetch('/api/media/memories/open-photos-album', {
+        const res = await fetch('/api/media/memories/open-photos-album', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1508,6 +1534,10 @@ export function renderAllUnifiedGroupings(): void {
             library_scope: libScope
           })
         });
+        const d = await res.json().catch(() => null);
+        if (!res.ok || (d && d.ok === false)) {
+          alert(d?.error || `Could not open album "${fullPath || albName}" in Photos (HTTP ${res.status})`);
+        }
       } finally {
         btn.disabled = false;
       }

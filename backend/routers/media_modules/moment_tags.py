@@ -675,8 +675,19 @@ def _load_moment_detail_core(
             a_obj["duplicate_enrichment_flags"] = d_info.get("duplicate_enrichment_flags", [])
 
     per_asset_tags = _media_mod._load_per_asset_tags_map(cur, [a["asset_id"] for a in assets_out])
+    from .tag_helpers import _compute_people_rank_score, _load_per_asset_face_metrics
+
+    face_metrics_map = _load_per_asset_face_metrics(cur, [a["asset_id"] for a in assets_out])
     for a_obj in assets_out:
         a_obj["asset_tags"] = per_asset_tags.get(a_obj["asset_id"], [])
+        fm = face_metrics_map.get(a_obj["asset_id"])
+        a_obj["face_count"] = int(fm["face_count"]) if fm else 0
+        a_obj["named_face_count"] = int(fm["named_face_count"]) if fm else 0
+        a_obj["recognized_people"] = fm["recognized_people"] if fm else []
+        a_obj["avg_face_quality"] = float(fm["avg_face_quality"]) if fm else 0.0
+        a_obj["smiling_face_count"] = int(fm.get("smiling_face_count", 0)) if fm else 0
+        a_obj["closed_eyes_count"] = int(fm.get("closed_eyes_count", 0)) if fm else 0
+        a_obj["people_rank_score"] = _compute_people_rank_score(a_obj.get("score_normalized") or 0.0, fm)
 
     cur.execute(
         """

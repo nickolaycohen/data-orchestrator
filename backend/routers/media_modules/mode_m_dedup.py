@@ -298,6 +298,18 @@ def _detect_duplicates_for_asset_list(
                     sim = 99.5 if me["ext"] == c["ext"] else 99.0
                     _record(aid, cid, tier, 0, sim)
                     matched_meta = True
+                elif (
+                    dt_diff <= 1.0
+                    and me["width"] > 0
+                    and me["height"] > 0
+                    and c["width"] == me["width"]
+                    and c["height"] == me["height"]
+                    and me["size"] > 0
+                    and c["size"] > 0
+                    and abs(me["size"] - c["size"]) <= max(me["size"], c["size"]) * 0.05
+                ):
+                    _record(aid, cid, "Tier 2: Same Capture Time+Dims", 0, 99.0)
+                    matched_meta = True
 
             if use_phash and me["kind"] == 0 and not matched_meta and (getattr(mod, "HAS_IMAGEHASH", False) or cached_hashes_db):
                 my_h = _get_phash_int(me)

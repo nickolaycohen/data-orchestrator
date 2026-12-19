@@ -9,7 +9,15 @@ import type {
   UnifiedGroupingAssetItem,
   UnifiedGroupingItem,
 } from '../types/api.ts';
-import { escapeHtml, formatBytes, formatDuration } from '../utils/formatters.ts';
+import {
+  PEOPLE_RANK_FORMULA_SUMMARY,
+  compareAssetsByPeopleRank,
+  computePeopleRankBreakdown,
+  escapeHtml,
+  formatBytes,
+  formatDuration,
+  formatPeopleRankTooltip,
+} from '../utils/formatters.ts';
 import { openPersonalOutboxFolder } from './assetStatusList.ts';
 import { openCleanupPreviewModal } from './cleanup.ts';
 import { openSplitSubeventsModal } from './splitSubeventsModal.ts';
@@ -85,15 +93,15 @@ export function getOrInitGroupingSelectedSet(
       // Before Moment Tagging is complete, select ALL non-duplicate event assets for Step 1 Moment Creation
       (nonDups.length ? nonDups : assets).forEach(a => sel.add(a.asset_id));
     } else {
-      const poolN = Math.max(poolTotalHint || 0, assets.length);
+      const dupsCnt = Math.max(0, assets.length - nonDups.length);
+      const rawPoolN = Math.max(poolTotalHint || 0, assets.length);
+      const poolN = dupsCnt > 0 && nonDups.length > 0 ? Math.max(1, rawPoolN - dupsCnt) : rawPoolN;
       const { expected } = deps.computeExpectedCuratedStats(poolN);
       const existingCurated = assets.filter(a => a.in_curated && a.in_organizer_library);
       if (existingCurated.length > 0 && existingCurated.length === expected) {
         existingCurated.forEach(a => sel.add(a.asset_id));
       } else {
-        const ranked = [...(nonDups.length ? nonDups : assets)].sort(
-          (a, b) => b.score_normalized - a.score_normalized
-        );
+        const ranked = [...(nonDups.length ? nonDups : assets)].sort(compareAssetsByPeopleRank);
         ranked.slice(0, expected).forEach(a => sel.add(a.asset_id));
       }
     }
@@ -127,10 +135,13 @@ export function renderExpandedGroupingBodyHtml(g: UnifiedGroupingItem, assets: U
   const selCount = keeperRankMap.size;
   const allChecked = assets.length > 0 && assets.every(a => selSet.has(a.asset_id));
 
-  const evTotExp = g.event_total_assets || g.total_assets;
+  const nonDupsForExp = assets.filter(a => !a.is_duplicate_copy);
+  const dupsCountExp = Math.max(0, assets.length - nonDupsForExp.length);
+  const rawEvTotExp = g.event_total_assets || g.total_assets;
+  const evTotExp = dupsCountExp > 0 && nonDupsForExp.length > 0 ? Math.max(1, rawEvTotExp - dupsCountExp) : rawEvTotExp;
   const { expected: expCurExp, lnRaw: expLnExp } = deps.computeExpectedCuratedStats(evTotExp);
-  const effectiveExpExp = g.expected_curated_count ?? expCurExp;
-  const effectiveLnExp = g.expected_curated_ln ?? expLnExp;
+  const effectiveExpExp = dupsCountExp > 0 ? expCurExp : (g.expected_curated_count ?? expCurExp);
+  const effectiveLnExp = dupsCountExp > 0 ? expLnExp : (g.expected_curated_ln ?? expLnExp);
   const isCuratedExp =
     Boolean(g.curation_matches_log) &&
     (g.moment_status === 'M300' ||
@@ -189,9 +200,11 @@ export function renderExpandedGroupingBodyHtml(g: UnifiedGroupingItem, assets: U
              <button type="button" class="btn btn-xs btn-purple btn-ugrp-curate" data-grouping-id="${escapeHtml(g.grouping_id)}" title="Open Manual Curation (target ${effectiveExpExp} keepers; tagging collapsed by default)">🎨 Manual Curate (${effectiveExpExp})</button>`;
 
   const nonDupExp = assets.filter(a => !a.is_duplicate_copy);
-  const rankedRecExp = [...(nonDupExp.length ? nonDupExp : assets)].sort(
-    (a, b) => b.score_normalized - a.score_normalized
-  );
+  const poolForFacesExp = nonDupExp.length ? nonDupExp : assets;
+  const facesCountExp = poolForFacesExp.filter(
+    a => (a.face_count || 0) > 0 || (a.named_face_count || 0) > 0
+  ).length;
+  const rankedRecExp = [...poolForFacesExp].sort(compareAssetsByPeopleRank);
   const expRecRankMap = new Map<string, number>();
   rankedRecExp.slice(0, effectiveExpExp).forEach((a, idx) => expRecRankMap.set(a.asset_id, idx + 1));
 
@@ -206,8 +219,16 @@ export function renderExpandedGroupingBodyHtml(g: UnifiedGroupingItem, assets: U
       const expRecRank = expRecRankMap.get(a.asset_id) || 0;
       const recBadge =
         isTaggingCompleteExp && expRecRank > 0
-          ? `<span class="badge badge-xs badge-purple font-mono" title="Top ${effectiveExpExp} recommended keeper by AI score: round(ln(${evTotExp})) = round(${effectiveLnExp.toFixed(2)}) = ${effectiveExpExp}">🎯 Rec #${expRecRank}/${effectiveExpExp} (ln ${evTotExp})</span>`
+          ? `<span class="badge badge-xs badge-purple font-mono" title="Top ${effectiveExpExp} recommended keeper by face recognition (People-first) + AI score: round(ln(${evTotExp})) = round(${effectiveLnExp.toFixed(2)}) = ${effectiveExpExp}">🎯 Rec #${expRecRank}/${effectiveExpExp} (ln ${evTotExp})</span>`
           : '';
+      const bd = computePeopleRankBreakdown(a);
+      const rankTip = formatPeopleRankTooltip(a);
+      const peopleBadgeExp = bd.hasFaces
+        ? `<span class="badge badge-xs badge-cyan font-mono" title="${escapeHtml(rankTip)}">${bd.recognizedPeople.length > 0 ? `👥 ${escapeHtml(bd.recognizedPeople.slice(0, 3).join(', '))}${bd.recognizedPeople.length > 3 ? ` +${bd.recognizedPeople.length - 3}` : ''}` : `👤 ${bd.faceCount} face${bd.faceCount === 1 ? '' : 's'}`}</span>`
+        : '';
+      const peopleRankInlineExp = bd.hasFaces
+        ? `<span class="font-mono" style="font-size: 0.69rem; color: #38bdf8; font-weight: 600;" title="${escapeHtml(rankTip)}">👥 Rank ${bd.peopleRankScore.toFixed(4)} (${bd.delta >= 0 ? '+' : ''}${bd.delta.toFixed(3)})</span>`
+        : '';
       const expOverTarget = isTaggingCompleteExp && selCount > effectiveExpExp;
       const keeperBadge = checked
         ? isTaggingCompleteExp
@@ -276,6 +297,7 @@ export function renderExpandedGroupingBodyHtml(g: UnifiedGroupingItem, assets: U
                 ${searchMatchBadge}
                 ${keeperBadge}
                 ${recBadge}
+                ${peopleBadgeExp}
                 ${qualBadge}
                 ${typeBadge}
                 ${batchBadge}
@@ -283,6 +305,7 @@ export function renderExpandedGroupingBodyHtml(g: UnifiedGroupingItem, assets: U
                 ${dupBadge}
                 ${a.primary_owner ? `<span class="badge badge-xs badge-outline font-mono" style="border-color: rgba(148, 163, 184, 0.35); color: #cbd5e1;" title="Asset Creator (device owner)">👤 ${escapeHtml(a.primary_owner)}</span>` : ''}
                 <span class="font-mono text-amber" style="font-size: 0.69rem;">Score ${a.score_normalized.toFixed(4)}</span>
+                ${peopleRankInlineExp}
                 <span class="font-mono text-muted" style="font-size: 0.68rem;">${escapeHtml(dateStr)}${escapeHtml(sizeStr)}</span>
               </div>
               ${tagsHtml}
@@ -338,6 +361,9 @@ export function renderExpandedGroupingBodyHtml(g: UnifiedGroupingItem, assets: U
           <span>Select All</span>
         </label>
         <span class="badge badge-xs badge-green font-mono">${selCount} / ${assets.length} selected</span>
+        ${facesCountExp > 0
+      ? `<span class="badge badge-xs badge-cyan font-mono" title="${escapeHtml(PEOPLE_RANK_FORMULA_SUMMARY)}">👥 ${facesCountExp}/${poolForFacesExp.length} with faces</span>`
+      : ''}
         ${isPersonalAlbumExp
       ? `<span class="badge badge-xs badge-cyan font-mono" title="Routed to MBP Private.photoslibrary — excluded from v4 Featured DB">🔒 MBP Personal/${escapeHtml(g.personal_album || '')}</span>`
       : isTaggingCompleteExp
@@ -406,7 +432,10 @@ export function wireExpandedGroupingBodyEvents(bodyEl: HTMLElement, g: UnifiedGr
     btn.addEventListener('click', () => {
       const aid = btn.dataset.assetId || '';
       if (!aid) return;
-      const poolN = Math.max(g.event_total_assets || g.total_assets, assets.length);
+      const nonDupsPrev = assets.filter(a => !a.is_duplicate_copy);
+      const dupsPrev = Math.max(0, assets.length - nonDupsPrev.length);
+      const rawPoolN = Math.max(g.event_total_assets || g.total_assets, assets.length);
+      const poolN = dupsPrev > 0 && nonDupsPrev.length > 0 ? Math.max(1, rawPoolN - dupsPrev) : rawPoolN;
       const { expected: expCnt } = deps.computeExpectedCuratedStats(poolN);
       openCleanupPreviewModal(aid, {
         assetIds: assets.map(a => a.asset_id),
@@ -415,7 +444,7 @@ export function wireExpandedGroupingBodyEvents(bodyEl: HTMLElement, g: UnifiedGr
         selectedIds: selSet,
         targetSelectionCount: isTaggingComplete ? expCnt : undefined,
         logPoolTotal: isTaggingComplete ? poolN : undefined,
-        defaultSort: 'score',
+        defaultSort: 'people',
         onSelectionChange: () => rerenderBody()
       });
     });

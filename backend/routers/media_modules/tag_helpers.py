@@ -1,6 +1,7 @@
 """Tagging, Naming Suggestion, and Asset/Moment Tag Metadata Helpers (extracted from media.py)."""
 
 import json
+import math
 import re
 import sqlite3
 from datetime import datetime
@@ -31,7 +32,14 @@ def _load_photos_moment_metadata(asset_ids: list[str]) -> dict:
         Path("/Users/nickolaycohen/Photos Library DB/All-Media-Extreme/database/Photos.sqlite"),
         Path("/Volumes/Macintosh HD/Users/nickolaycohen/Photos Library DB/All-Media-Extreme/database/Photos.sqlite"),
     ]
-    replica_path = next((p for p in replica_candidates if p.exists()), None)
+    replica_path = None
+    for p in replica_candidates:
+        try:
+            if p.exists():
+                replica_path = p
+                break
+        except OSError:
+            continue
     if not replica_path:
         return info
 
@@ -103,6 +111,189 @@ def _load_photos_moment_metadata(asset_ids: list[str]) -> dict:
         p["short_name"] = fn if first_names.get(fn.lower(), 0) == 1 else p["name"]
     info["people"] = raw_people
     return info
+
+
+def _compute_people_rank_score(score_normalized: float, fm: Optional[dict]) -> float:
+    """Boost AI score using human face recognition metrics (named people, face count, quality, smiles)."""
+    base = float(score_normalized or 0.0)
+    if not fm:
+        return round(base, 4)
+    face_cnt = max(int(fm.get("face_count", 0) or 0), int(fm.get("named_face_count", 0) or 0))
+    named_cnt = int(fm.get("named_face_count", 0) or 0)
+    if face_cnt <= 0 and named_cnt <= 0:
+        return round(base, 4)
+    avg_qual = float(fm.get("avg_face_quality", 0.0) or 0.0)
+    smile_cnt = int(fm.get("smiling_face_count", 0) or 0)
+    closed_cnt = int(fm.get("closed_eyes_count", 0) or 0)
+    named_bonus = 0.12 * min(1.0, math.log1p(named_cnt) / math.log1p(4))
+    face_bonus = 0.08 * min(1.0, math.log1p(face_cnt) / math.log1p(6))
+    qual_bonus = 0.05 * max(0.0, min(1.0, avg_qual))
+    smile_bonus = 0.03 * (smile_cnt / max(1, face_cnt))
+    closed_penalty = 0.04 * (closed_cnt / max(1, face_cnt))
+    return round(base + named_bonus + face_bonus + qual_bonus + smile_bonus - closed_penalty, 4)
+
+
+def _load_per_asset_face_metrics(cur: sqlite3.Cursor, asset_ids: list[str]) -> dict[str, dict]:
+    """Load per-asset human face recognition metrics by merging media_organizer.db and unlocked Photos.sqlite replica."""
+    clean_ids = list(dict.fromkeys([str(a).strip() for a in (asset_ids or []) if a and str(a).strip()]))
+    if not clean_ids:
+        return {}
+
+    buckets: dict[str, dict] = {}
+
+    def _get_bucket(aid: str) -> dict:
+        b = buckets.get(aid)
+        if b is None:
+            b = {
+                "raw_face_count": 0,
+                "named_set": set(),
+                "qual_sum": 0.0,
+                "qual_n": 0,
+                "smiling_face_count": 0,
+                "closed_eyes_count": 0,
+            }
+            buckets[aid] = b
+        return b
+
+    # 1) media_organizer.db: assets.recognized_people and asset_people
+    for chunk in _iter_id_chunks(clean_ids, 450):
+        ph = ",".join("?" for _ in chunk)
+        try:
+            for aid, rec_ppl in cur.execute(
+                f"SELECT asset_id, COALESCE(recognized_people, '') FROM assets WHERE asset_id IN ({ph})",
+                chunk,
+            ).fetchall():
+                if not aid or not rec_ppl:
+                    continue
+                b = _get_bucket(str(aid).strip())
+                for part in str(rec_ppl).split(","):
+                    nm = re.sub(r"\s+", " ", part.strip())
+                    if nm:
+                        b["named_set"].add(nm)
+        except sqlite3.OperationalError:
+            pass
+        try:
+            for aid, pname in cur.execute(
+                f"SELECT asset_id, COALESCE(person_name, '') FROM asset_people WHERE asset_id IN ({ph})",
+                chunk,
+            ).fetchall():
+                if not aid or not pname:
+                    continue
+                nm = re.sub(r"\s+", " ", str(pname).strip())
+                if nm:
+                    _get_bucket(str(aid).strip())["named_set"].add(nm)
+        except sqlite3.OperationalError:
+            pass
+
+    # 2) Unlocked Photos.sqlite replica: ZDETECTEDFACE + ZPERSON (human detection type only; excludes pets)
+    replica_candidates = [
+        Path("/Users/nickolaycohen/Photos Library DB/All-Media-Extreme/database/Photos.sqlite"),
+        Path("/Volumes/Macintosh HD/Users/nickolaycohen/Photos Library DB/All-Media-Extreme/database/Photos.sqlite"),
+    ]
+    replica_path = None
+    for p in replica_candidates:
+        try:
+            if p.exists():
+                replica_path = p
+                break
+        except OSError:
+            continue
+    if replica_path:
+        try:
+            rconn = sqlite3.connect(f"file:{replica_path}?mode=ro&immutable=1", uri=True, timeout=3)
+            try:
+                rcur = rconn.cursor()
+                df_cols = {r[1] for r in rcur.execute("PRAGMA table_info(ZDETECTEDFACE)").fetchall()}
+                p_cols = {r[1] for r in rcur.execute("PRAGMA table_info(ZPERSON)").fetchall()}
+                if df_cols and "ZASSETFORFACE" in df_cols:
+                    person_ref_cols = [
+                        c for c in ("ZPERSONFORFACE", "ZPERSONFORTORSO", "ZPERSONFORTEMPORALDETECTEDFACES") if c in df_cols
+                    ]
+                    if person_ref_cols and p_cols:
+                        p_ref_expr = (
+                            f"COALESCE({', '.join(f'df.{c}' for c in person_ref_cols)})"
+                            if len(person_ref_cols) > 1
+                            else f"df.{person_ref_cols[0]}"
+                        )
+                        p_join = f"LEFT JOIN ZPERSON p ON {p_ref_expr} = p.Z_PK"
+                        name_parts = [c for c in ("ZFULLNAME", "ZDISPLAYNAME") if c in p_cols]
+                        raw_name_expr = (
+                            f"COALESCE({', '.join(f'NULLIF(TRIM(p.{c}), \'\')' for c in name_parts)})"
+                            if name_parts
+                            else "NULL"
+                        )
+                        p_name_expr = (
+                            f"CASE WHEN COALESCE(p.ZDETECTIONTYPE, 1) = 1 THEN {raw_name_expr} ELSE NULL END"
+                            if "ZDETECTIONTYPE" in p_cols
+                            else raw_name_expr
+                        )
+                    else:
+                        p_join = ""
+                        p_name_expr = "NULL"
+
+                    qual_expr = "df.ZQUALITY" if "ZQUALITY" in df_cols else "0.0"
+                    smile_expr = "COALESCE(df.ZHASMILE, 0)" if "ZHASMILE" in df_cols else "0"
+                    eye_parts = [c for c in ("ZISLEFTEYECLOSED", "ZISRIGHTEYECLOSED") if c in df_cols]
+                    closed_expr = (
+                        f"CASE WHEN {' OR '.join(f'COALESCE(df.{c}, 0) = 1' for c in eye_parts)} THEN 1 ELSE 0 END"
+                        if eye_parts
+                        else "0"
+                    )
+                    df_where_extra = " AND COALESCE(df.ZDETECTIONTYPE, 1) = 1" if "ZDETECTIONTYPE" in df_cols else ""
+                    if "ZHIDDEN" in df_cols:
+                        df_where_extra += " AND COALESCE(df.ZHIDDEN, 0) = 0"
+                    if "ZISINTRASH" in df_cols:
+                        df_where_extra += " AND COALESCE(df.ZISINTRASH, 0) = 0"
+
+                    for chunk in _iter_id_chunks(clean_ids, 450):
+                        ph = ",".join("?" for _ in chunk)
+                        sql = f"""
+                            SELECT a.ZUUID, {p_name_expr} AS pname, {qual_expr} AS zqual,
+                                   {smile_expr} AS has_smile, {closed_expr} AS eyes_closed
+                            FROM ZASSET a
+                            JOIN ZDETECTEDFACE df ON df.ZASSETFORFACE = a.Z_PK
+                            {p_join}
+                            WHERE a.ZUUID IN ({ph}){df_where_extra}
+                        """
+                        for z_uuid, pname, zqual, has_smile, eyes_closed in rcur.execute(sql, chunk).fetchall():
+                            if not z_uuid:
+                                continue
+                            b = _get_bucket(str(z_uuid).strip())
+                            b["raw_face_count"] += 1
+                            if pname:
+                                clean_nm = re.sub(r"\s+", " ", str(pname).strip())
+                                if clean_nm:
+                                    b["named_set"].add(clean_nm)
+                            try:
+                                q_val = float(zqual or 0.0)
+                            except (TypeError, ValueError):
+                                q_val = 0.0
+                            if q_val > 0.0:
+                                b["qual_sum"] += q_val
+                                b["qual_n"] += 1
+                            if int(has_smile or 0) == 1:
+                                b["smiling_face_count"] += 1
+                            if int(eyes_closed or 0) == 1:
+                                b["closed_eyes_count"] += 1
+            finally:
+                rconn.close()
+        except Exception:
+            pass
+
+    out: dict[str, dict] = {}
+    for aid, b in buckets.items():
+        names_sorted = sorted(b["named_set"], key=lambda s: s.lower())
+        raw_fc = int(b["raw_face_count"] or 0)
+        qn = int(b["qual_n"] or 0)
+        out[aid] = {
+            "face_count": max(raw_fc, len(names_sorted)),
+            "named_face_count": len(names_sorted),
+            "recognized_people": names_sorted,
+            "avg_face_quality": round(b["qual_sum"] / qn, 4) if qn > 0 else 0.0,
+            "smiling_face_count": int(b["smiling_face_count"] or 0),
+            "closed_eyes_count": int(b["closed_eyes_count"] or 0),
+        }
+    return out
 
 
 _ACTIVITY_RULES: list[tuple[tuple[str, ...], str, str]] = [

@@ -248,6 +248,14 @@ def _resolve_source_originals_map(cur: sqlite3.Cursor, asset_ids: list[str]) -> 
     return out
 
 
+_live_organizer_photos_album_keys: Optional[set[tuple[str, str]]] = None
+
+
+def get_live_organizer_photos_album_keys() -> Optional[set[tuple[str, str]]]:
+    """Return cached (album_lower, parent_lower) keys seen in live Media Organizer.photoslibrary."""
+    return _live_organizer_photos_album_keys
+
+
 def _reconcile_organizer_albums_from_photos_db(
     cur: sqlite3.Cursor,
 ) -> tuple[set[str], dict[str, list[dict]]]:
@@ -255,6 +263,8 @@ def _reconcile_organizer_albums_from_photos_db(
     self-heal any missing 'organizer'-scoped rows in media_organizer.db, and return
     (mapped_source_asset_ids, source_asset_id -> list of Media Organizer folder dicts).
     """
+    global _live_organizer_photos_album_keys
+    _live_organizer_photos_album_keys = None
     _media_mod._ensure_organizer_library_tables(cur)
     org_to_src: dict[str, str] = {}
     mapped_src_aids: set[str] = set()
@@ -398,6 +408,7 @@ def _reconcile_organizer_albums_from_photos_db(
                 except sqlite3.OperationalError:
                     pass
 
+                live_keys: set[tuple[str, str]] = set()
                 for z_pk, z_title, par_title, full_p, z_kind, _depth in album_rows:
                     if int(z_kind) != 2:
                         continue
@@ -405,6 +416,9 @@ def _reconcile_organizer_albums_from_photos_db(
                     par_nm = str(par_title or "").strip()
                     if not alb_nm:
                         continue
+                    live_keys.add((alb_nm.lower(), par_nm.lower()))
+                    if not par_nm:
+                        live_keys.add((alb_nm.lower(), "photos"))
                     member_org_uuids = org_zpk_to_uuids.get(int(z_pk), [])
                     member_src_ids = [org_to_src[u] for u in member_org_uuids if u in org_to_src]
                     key_lc = (alb_nm.lower(), par_nm.lower())
@@ -434,6 +448,7 @@ def _reconcile_organizer_albums_from_photos_db(
                                     )
                             except sqlite3.OperationalError:
                                 pass
+                _live_organizer_photos_album_keys = live_keys
             finally:
                 c_org.close()
         except Exception:

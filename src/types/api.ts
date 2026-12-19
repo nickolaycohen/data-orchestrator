@@ -125,6 +125,13 @@ export interface CleanupCandidateAsset {
   device_location_filename?: string | null;
   device_match_tier?: string | null;
   device_source_folder?: string | null;
+  face_count?: number;
+  named_face_count?: number;
+  recognized_people?: string[];
+  avg_face_quality?: number;
+  smiling_face_count?: number;
+  closed_eyes_count?: number;
+  people_rank_score?: number;
 }
 
 export interface CleanupCandidatesResponse {
@@ -678,6 +685,13 @@ export interface DisjointDetailAsset {
   duplicate_similarity_pct?: number;
   duplicate_enrichment_flags?: string[];
   asset_tags?: MomentTagItem[];
+  face_count?: number;
+  named_face_count?: number;
+  recognized_people?: string[];
+  avg_face_quality?: number;
+  smiling_face_count?: number;
+  closed_eyes_count?: number;
+  people_rank_score?: number;
 }
 
 export interface MomentTagItem {
@@ -887,6 +901,7 @@ export interface UnifiedGroupingPhotosFolder {
   full_path: string;
   asset_count: number;
   library_scope?: 'organizer' | 'all_media';
+  in_photos_library?: boolean;
 }
 
 export interface OrganizerTargetFolderRef {
@@ -1008,6 +1023,13 @@ export interface UnifiedGroupingAssetItem {
   in_organizer_library?: boolean;
   organizer_folders?: string[];
   asset_tags?: MomentTagItem[];
+  face_count?: number;
+  named_face_count?: number;
+  recognized_people?: string[];
+  avg_face_quality?: number;
+  smiling_face_count?: number;
+  closed_eyes_count?: number;
+  people_rank_score?: number;
 }
 
 export interface ProposedPublishPreviewItem {
@@ -1121,6 +1143,13 @@ export interface SubeventSectionAssetItem {
   already_in_subevent?: string;
   duplicate_enrichment_flags?: string[];
   asset_tags?: MomentTagItem[];
+  face_count?: number;
+  named_face_count?: number;
+  recognized_people?: string[];
+  avg_face_quality?: number;
+  smiling_face_count?: number;
+  closed_eyes_count?: number;
+  people_rank_score?: number;
 }
 
 export interface SubeventSuggestionSection {

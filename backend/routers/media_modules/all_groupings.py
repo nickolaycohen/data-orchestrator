@@ -55,6 +55,9 @@ def get_all_unified_groupings():
 
             # 3. Album memberships across Apple Photos (Media Organizer target library + All-Media source library)
             mapped_src_aids, org_folders_by_src_aid = m._reconcile_organizer_albums_from_photos_db(cur)
+            from . import photos_sync
+
+            live_org_album_keys = photos_sync.get_live_organizer_photos_album_keys()
             migrated_aids: set[str] = set(mapped_src_aids) | set(org_folders_by_src_aid.keys())
             migrated_moment_lcs_by_aid: dict[str, set[str]] = {
                 aid_k: {x["album_name"].lower() for x in refs if x.get("album_name")}
@@ -106,6 +109,14 @@ def get_all_unified_groupings():
                         par_clean = "Photos"
                     fp_clean = (full_p or "").strip() or f"{par_clean}/{nm}"
                     scope_clean = "organizer" if str(lib_scope or "").strip().lower() == "organizer" else "all_media"
+                    in_photos_lib = (
+                        True
+                        if (scope_clean != "organizer" or live_org_album_keys is None)
+                        else (
+                            (lc, par_clean.lower()) in live_org_album_keys
+                            or (par_clean.lower() == "photos" and (lc, "") in live_org_album_keys)
+                        )
+                    )
                     album_parents_by_lc.setdefault(lc, set()).add(par_clean)
                     f_bucket = photos_folders_by_lc.setdefault(lc, {})
                     entry = f_bucket.setdefault(
@@ -116,6 +127,7 @@ def get_all_unified_groupings():
                             "full_path": fp_clean,
                             "asset_count": int(ac_cnt or 0),
                             "library_scope": scope_clean,
+                            "in_photos_library": in_photos_lib,
                             "_aids": set(),
                         },
                     )
@@ -727,6 +739,7 @@ def get_all_unified_groupings():
                         "full_path": fv["full_path"],
                         "asset_count": max(int(fv["asset_count"] or 0), len(fv["_aids"])),
                         "library_scope": fv.get("library_scope", "all_media"),
+                        "in_photos_library": bool(fv.get("in_photos_library", True)),
                     }
                     for fv in sorted(
                         raw_f_bucket.values(),

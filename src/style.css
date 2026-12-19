@@ -3037,6 +3037,14 @@ body {
   display: none;
 }
 
+.cleanup-preview-tagging-mount {
+  flex-shrink: 0;
+}
+
+.cleanup-preview-tagging-mount.collapsed {
+  display: none;
+}
+
 .cleanup-preview-stage video,
 .cleanup-preview-stage img {
   max-width: 100%;
