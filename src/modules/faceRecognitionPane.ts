@@ -263,6 +263,11 @@ export async function fetchFaceRankedAssets(): Promise<void> {
         const momentHtml = a.moment_name
           ? `<button type="button" class="badge badge-xs badge-blue font-mono btn-fr-focus-moment" data-moment-name="${escapeHtml(a.moment_name)}" title="Filter Moment Picker to '${escapeHtml(a.moment_name)}'" style="cursor: pointer; border: none;">🏷️ ${escapeHtml(a.moment_name)}</button>`
           : '<span class="badge badge-xs badge-outline font-mono" style="opacity: 0.65;">Unassigned</span>';
+        const sfHtml = a.shutterfly_url
+          ? `<a href="${escapeHtml(a.shutterfly_url)}" target="_blank" rel="noopener noreferrer" class="badge badge-xs badge-amber font-mono pub-badge-link" title="${escapeHtml(
+              `Open Shutterfly Album (${a.shutterfly_scope === 'asset' ? 'Asset Published' : 'Moment Published'}${a.shutterfly_label ? ` · ${a.shutterfly_label}` : ''}): ${a.shutterfly_url}`
+            )}">📷 Shutterfly${a.shutterfly_scope === 'asset' ? ' ★' : ''} ↗</a>`
+          : '';
 
         const deltaTxt = `${bd.delta >= 0 ? '+' : ''}${bd.delta.toFixed(3)}`;
         const rankBadgeHtml = a.has_faces
@@ -294,6 +299,7 @@ export async function fetchFaceRankedAssets(): Promise<void> {
                 <div style="display: flex; align-items: center; gap: 0.32rem; margin-top: 0.2rem; flex-wrap: wrap;">
                   ${peopleHtml}
                   ${momentHtml}
+                  ${sfHtml}
                   <span class="font-mono text-muted" style="font-size: 0.67rem;">${escapeHtml(a.date_created_utc)}${a.device ? ` · ${escapeHtml(a.device)}` : ''}</span>
                 </div>
               </div>

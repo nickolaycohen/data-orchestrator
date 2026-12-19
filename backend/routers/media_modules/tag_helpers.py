@@ -29,6 +29,7 @@ def _load_photos_moment_metadata(asset_ids: list[str]) -> dict:
     if not asset_ids:
         return info
     replica_candidates = [
+        Path("/Volumes/Extreme Pro/Photos Library/All-Media.photoslibrary/database/Photos.sqlite"),
         Path("/Users/nickolaycohen/Photos Library DB/All-Media-Extreme/database/Photos.sqlite"),
         Path("/Volumes/Macintosh HD/Users/nickolaycohen/Photos Library DB/All-Media-Extreme/database/Photos.sqlite"),
     ]
@@ -46,7 +47,10 @@ def _load_photos_moment_metadata(asset_ids: list[str]) -> dict:
     moment_counts: dict[str, int] = {}
     people_counts: dict[str, int] = {}
     try:
-        rconn = sqlite3.connect(f"file:{replica_path}?mode=ro&immutable=1", uri=True, timeout=3)
+        try:
+            rconn = sqlite3.connect(f"file:{replica_path}?mode=ro", uri=True, timeout=3)
+        except sqlite3.OperationalError:
+            rconn = sqlite3.connect(f"file:{replica_path}?mode=ro&immutable=1", uri=True, timeout=3)
         try:
             rcur = rconn.cursor()
             chunk_size = 450
@@ -224,8 +228,9 @@ def _load_per_asset_face_metrics(cur: sqlite3.Cursor, asset_ids: list[str]) -> d
         except sqlite3.OperationalError:
             pass
 
-    # 2) Unlocked Photos.sqlite replica: ZDETECTEDFACE + ZPERSON (human detection type only; excludes pets)
+    # 2) All-Media LIVE Photos.sqlite (falling back to legacy replica): ZDETECTEDFACE + ZPERSON (human only)
     replica_candidates = [
+        Path("/Volumes/Extreme Pro/Photos Library/All-Media.photoslibrary/database/Photos.sqlite"),
         Path("/Users/nickolaycohen/Photos Library DB/All-Media-Extreme/database/Photos.sqlite"),
         Path("/Volumes/Macintosh HD/Users/nickolaycohen/Photos Library DB/All-Media-Extreme/database/Photos.sqlite"),
     ]
@@ -239,7 +244,10 @@ def _load_per_asset_face_metrics(cur: sqlite3.Cursor, asset_ids: list[str]) -> d
             continue
     if replica_path:
         try:
-            rconn = sqlite3.connect(f"file:{replica_path}?mode=ro&immutable=1", uri=True, timeout=3)
+            try:
+                rconn = sqlite3.connect(f"file:{replica_path}?mode=ro", uri=True, timeout=3)
+            except sqlite3.OperationalError:
+                rconn = sqlite3.connect(f"file:{replica_path}?mode=ro&immutable=1", uri=True, timeout=3)
             try:
                 rcur = rconn.cursor()
                 df_cols = {r[1] for r in rcur.execute("PRAGMA table_info(ZDETECTEDFACE)").fetchall()}

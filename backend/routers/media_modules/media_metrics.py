@@ -307,9 +307,26 @@ def get_media_metrics():
         """)
         recent_triage = [dict(r) for r in cur.fetchall()]
 
-        # Monthly timeline (total assets vs Google AI enriched vs Featured/Published v3/v4 assets)
-        cur.execute(
+        # Monthly timeline (total assets vs Google AI enriched vs Featured/Published v3/v4 assets vs Face Recognition)
+        cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='asset_face_scan_status' LIMIT 1")
+        has_face_scan_tbl = cur.fetchone() is not None
+        if has_face_scan_tbl:
+            face_timeline_cols = """
+                   SUM(CASE WHEN afs.asset_id IS NOT NULL THEN 1 ELSE 0 END) AS face_scanned_cnt,
+                   SUM(CASE WHEN COALESCE(afs.face_count, 0) > 0 THEN 1 ELSE 0 END) AS face_with_faces_cnt,
+                   SUM(CASE WHEN COALESCE(afs.named_count, 0) > 0 THEN 1 ELSE 0 END) AS face_named_cnt
             """
+            face_timeline_join = "LEFT JOIN asset_face_scan_status afs ON afs.asset_id = a.asset_id"
+        else:
+            face_timeline_cols = """
+                   0 AS face_scanned_cnt,
+                   0 AS face_with_faces_cnt,
+                   0 AS face_named_cnt
+            """
+            face_timeline_join = ""
+
+        cur.execute(
+            f"""
             WITH pub_assets AS (
                 SELECT DISTINCT moaa.asset_id
                 FROM media_organizer_album_assets moaa
@@ -339,10 +356,12 @@ def get_media_metrics():
                            THEN 1 ELSE 0
                        END
                    ) AS enriched_cnt,
-                   SUM(CASE WHEN pa.asset_id IS NOT NULL THEN 1 ELSE 0 END) AS featured_cnt
+                   SUM(CASE WHEN pa.asset_id IS NOT NULL THEN 1 ELSE 0 END) AS featured_cnt,
+                   {face_timeline_cols}
             FROM assets a
             LEFT JOIN month_batches mb ON mb.month = a.month
             LEFT JOIN pub_assets pa ON pa.asset_id = a.asset_id
+            {face_timeline_join}
             WHERE a.month IS NOT NULL AND TRIM(a.month) != ''
               AND COALESCE(a.removed_from_source, 0) = 0
             GROUP BY a.month
@@ -355,6 +374,9 @@ def get_media_metrics():
                 "total": int(r[1] or 0),
                 "enriched": int(r[2] or 0),
                 "featured": int(r[3] or 0),
+                "face_scanned": int(r[4] or 0),
+                "face_with_faces": int(r[5] or 0),
+                "face_named": int(r[6] or 0),
             }
             for r in cur.fetchall()
         ]
@@ -427,6 +449,49 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
         score_expr = "COALESCE(v.score_normalized, 0.0)" if has_ranked_view else "COALESCE(a.aesthetic_score, 0.0)"
         score_join = "LEFT JOIN ranked_assets_view v ON v.asset_id = a.asset_id" if has_ranked_view else ""
 
+        cur.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('asset_face_scan_status', 'asset_faces')"
+        )
+        face_tbls = {r[0] for r in cur.fetchall()}
+        has_face_scan_tbl = "asset_face_scan_status" in face_tbls
+        has_asset_faces_tbl = "asset_faces" in face_tbls
+        face_join = "LEFT JOIN asset_face_scan_status afs ON afs.asset_id = a.asset_id" if has_face_scan_tbl else ""
+
+        if has_face_scan_tbl:
+            face_summary_cols = """
+                SUM(CASE WHEN afs.asset_id IS NOT NULL THEN 1 ELSE 0 END) AS face_scanned_cnt,
+                SUM(CASE WHEN COALESCE(afs.face_count, 0) > 0 THEN 1 ELSE 0 END) AS face_with_faces_cnt,
+                SUM(CASE WHEN COALESCE(afs.named_count, 0) > 0 THEN 1 ELSE 0 END) AS face_named_cnt,
+                SUM(COALESCE(afs.face_count, 0)) AS total_faces_cnt
+            """
+            face_daily_cols = """
+                SUM(CASE WHEN afs.asset_id IS NOT NULL THEN 1 ELSE 0 END) AS face_scanned_cnt,
+                SUM(CASE WHEN COALESCE(afs.face_count, 0) > 0 THEN 1 ELSE 0 END) AS face_with_faces_cnt,
+                SUM(CASE WHEN COALESCE(afs.named_count, 0) > 0 THEN 1 ELSE 0 END) AS face_named_cnt
+            """
+            face_asset_cols = """
+                CASE WHEN afs.asset_id IS NOT NULL THEN 1 ELSE 0 END AS is_face_scanned,
+                COALESCE(afs.face_count, 0) AS face_cnt,
+                COALESCE(afs.named_count, 0) AS named_cnt
+            """
+        else:
+            face_summary_cols = """
+                0 AS face_scanned_cnt,
+                0 AS face_with_faces_cnt,
+                0 AS face_named_cnt,
+                0 AS total_faces_cnt
+            """
+            face_daily_cols = """
+                0 AS face_scanned_cnt,
+                0 AS face_with_faces_cnt,
+                0 AS face_named_cnt
+            """
+            face_asset_cols = """
+                0 AS is_face_scanned,
+                0 AS face_cnt,
+                0 AS named_cnt
+            """
+
         pub_cte = """
             WITH pub_assets AS (
                 SELECT DISTINCT moaa.asset_id
@@ -460,11 +525,13 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
                 COUNT(DISTINCT NULLIF(TRIM(COALESCE(a.MomentsAlbumName, '')), '')) AS moments_cnt,
                 AVG({score_expr}) AS avg_score,
                 MIN(SUBSTR(COALESCE(a.date_created_utc, ''), 1, 10)) AS d_min,
-                MAX(SUBSTR(COALESCE(a.date_created_utc, ''), 1, 10)) AS d_max
+                MAX(SUBSTR(COALESCE(a.date_created_utc, ''), 1, 10)) AS d_max,
+                {face_summary_cols}
             FROM assets a
             {score_join}
             LEFT JOIN month_batches mb ON mb.month = a.month
             LEFT JOIN pub_assets pa ON pa.asset_id = a.asset_id
+            {face_join}
             WHERE {period_where}
               AND COALESCE(a.removed_from_source, 0) = 0
             """,
@@ -481,6 +548,10 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
             "avg_score": round(float((s_row[4] if s_row else 0.0) or 0.0), 4),
             "date_min": (s_row[5] or "") if s_row else "",
             "date_max": (s_row[6] or "") if s_row else "",
+            "face_scanned": int((s_row[7] if s_row else 0) or 0),
+            "face_with_faces": int((s_row[8] if s_row else 0) or 0),
+            "face_named": int((s_row[9] if s_row else 0) or 0),
+            "total_faces": int((s_row[10] if s_row else 0) or 0),
         }
 
         # 2) Daily breakdown for month granularity
@@ -493,10 +564,12 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
                     SUBSTR(COALESCE(a.date_created_utc, ''), 1, 10) AS day_str,
                     COUNT(*) AS total_cnt,
                     SUM({enriched_case}) AS enr_cnt,
-                    SUM(CASE WHEN pa.asset_id IS NOT NULL THEN 1 ELSE 0 END) AS feat_cnt
+                    SUM(CASE WHEN pa.asset_id IS NOT NULL THEN 1 ELSE 0 END) AS feat_cnt,
+                    {face_daily_cols}
                 FROM assets a
                 LEFT JOIN month_batches mb ON mb.month = a.month
                 LEFT JOIN pub_assets pa ON pa.asset_id = a.asset_id
+                {face_join}
                 WHERE {period_where}
                   AND COALESCE(a.removed_from_source, 0) = 0
                   AND LENGTH(TRIM(COALESCE(a.date_created_utc, ''))) >= 10
@@ -511,10 +584,40 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
                     "total": int(r[1] or 0),
                     "enriched": int(r[2] or 0),
                     "featured": int(r[3] or 0),
+                    "face_scanned": int(r[4] or 0),
+                    "face_with_faces": int(r[5] or 0),
+                    "face_named": int(r[6] or 0),
                 }
                 for r in cur.fetchall()
                 if r[0]
             ]
+
+        # 2b) Top recognized people in this period
+        top_people: list[dict] = []
+        if has_asset_faces_tbl:
+            try:
+                cur.execute(
+                    f"""
+                    SELECT TRIM(af.person_name) AS person_name,
+                           COUNT(DISTINCT af.asset_id) AS asset_cnt
+                    FROM asset_faces af
+                    JOIN assets a ON a.asset_id = af.asset_id
+                    WHERE {period_where}
+                      AND COALESCE(a.removed_from_source, 0) = 0
+                      AND TRIM(COALESCE(af.person_name, '')) != ''
+                    GROUP BY LOWER(TRIM(af.person_name))
+                    ORDER BY asset_cnt DESC, person_name ASC
+                    LIMIT 15
+                    """,
+                    (period_param,),
+                )
+                top_people = [
+                    {"name": str(r[0]), "assets": int(r[1] or 0)}
+                    for r in cur.fetchall()
+                    if r[0]
+                ]
+            except Exception:
+                top_people = []
 
         # Collect organizer album paths for assets in this period
         cur.execute(
@@ -619,11 +722,13 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
                 TRIM(COALESCE(a.MomentsAlbumName, '')) AS moment_name,
                 {enriched_case} AS is_enriched,
                 CASE WHEN pa.asset_id IS NOT NULL THEN 1 ELSE 0 END AS is_featured,
-                COALESCE(NULLIF(TRIM(a.resolved_camera_model), ''), a.carrier_device, 'Library') AS camera_model
+                COALESCE(NULLIF(TRIM(a.resolved_camera_model), ''), a.carrier_device, 'Library') AS camera_model,
+                {face_asset_cols}
             FROM assets a
             {score_join}
             LEFT JOIN month_batches mb ON mb.month = a.month
             LEFT JOIN pub_assets pa ON pa.asset_id = a.asset_id
+            {face_join}
             WHERE {period_where}
               AND COALESCE(a.removed_from_source, 0) = 0
             ORDER BY is_featured DESC, score_val DESC, a.date_created_utc ASC
@@ -635,9 +740,12 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
         moment_acc: dict[str, dict] = {}
         featured_assets: list[dict] = []
 
-        for aid, orig_fn, dt_utc, score_val, mom_name, is_enr_i, is_feat_i, cam_model in period_rows:
+        for aid, orig_fn, dt_utc, score_val, mom_name, is_enr_i, is_feat_i, cam_model, is_fs_i, face_cnt, named_cnt in period_rows:
             is_enriched = bool(is_enr_i)
             is_featured = bool(is_feat_i)
+            is_face_scanned = bool(is_fs_i)
+            fc = int(face_cnt or 0)
+            nc = int(named_cnt or 0)
             sc_f = round(float(score_val or 0.0), 4)
             folders = asset_org_folders.get(aid, [])
 
@@ -659,6 +767,9 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
                         "total_assets": 0,
                         "enriched_assets": 0,
                         "featured_assets": 0,
+                        "face_scanned_assets": 0,
+                        "face_with_faces_assets": 0,
+                        "face_named_assets": 0,
                         "score_sum": 0.0,
                         "has_v4": False,
                         "has_pub_cur": False,
@@ -672,6 +783,12 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
                     rec["enriched_assets"] += 1
                 if is_featured:
                     rec["featured_assets"] += 1
+                if is_face_scanned:
+                    rec["face_scanned_assets"] += 1
+                if fc > 0:
+                    rec["face_with_faces_assets"] += 1
+                if nc > 0:
+                    rec["face_named_assets"] += 1
                 rec["score_sum"] += sc_f
                 if aid in asset_in_featured_lib:
                     rec["has_v4"] = True
@@ -699,8 +816,47 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
                         "featured_folders": folders,
                         "camera_model": cam_model or "Library",
                         "media_type": "video" if ext in _TIMELINE_VIDEO_EXTS else "photo",
+                        "face_scanned": is_face_scanned,
+                        "face_count": fc,
+                        "named_face_count": nc,
+                        "recognized_people": [],
+                        "avg_face_quality": 0.0,
                     }
                 )
+
+        if has_asset_faces_tbl and featured_assets:
+            try:
+                fa_by_id = {a["asset_id"]: a for a in featured_assets}
+                placeholders = ",".join("?" for _ in fa_by_id)
+                cur.execute(
+                    f"""
+                    SELECT asset_id,
+                           TRIM(COALESCE(person_name, '')),
+                           COALESCE(face_quality, 0.0)
+                    FROM asset_faces
+                    WHERE asset_id IN ({placeholders})
+                    ORDER BY det_score DESC
+                    """,
+                    tuple(fa_by_id.keys()),
+                )
+                seen_people: dict[str, set[str]] = {}
+                qual_acc: dict[str, list[float]] = {}
+                for f_aid, p_name, f_qual in cur.fetchall():
+                    item = fa_by_id.get(f_aid)
+                    if not item:
+                        continue
+                    qual_acc.setdefault(f_aid, []).append(float(f_qual or 0.0))
+                    if p_name:
+                        pk = p_name.lower()
+                        s_set = seen_people.setdefault(f_aid, set())
+                        if pk not in s_set:
+                            s_set.add(pk)
+                            item["recognized_people"].append(p_name)
+                for f_aid, q_list in qual_acc.items():
+                    if q_list:
+                        fa_by_id[f_aid]["avg_face_quality"] = round(sum(q_list) / len(q_list), 3)
+            except Exception:
+                pass
 
         moments_out: list[dict] = []
         for mk, rec in moment_acc.items():
@@ -723,6 +879,9 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
                     "total_assets": rec["total_assets"],
                     "enriched_assets": rec["enriched_assets"],
                     "featured_assets": rec["featured_assets"],
+                    "face_scanned_assets": rec["face_scanned_assets"],
+                    "face_with_faces_assets": rec["face_with_faces_assets"],
+                    "face_named_assets": rec["face_named_assets"],
                     "avg_score": round(rec["score_sum"] / cnt, 4),
                     "memory_stage": m_stage,
                     "pipeline_version": pipe_ver,
@@ -742,6 +901,7 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
             "ok": True,
             "summary": summary,
             "daily": daily,
+            "top_people": top_people,
             "moments": moments_out,
             "featured_assets": featured_assets,
         }

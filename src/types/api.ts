@@ -1265,6 +1265,9 @@ export interface FaceRankedAssetItem {
   width?: number;
   height?: number;
   orientation?: 'portrait' | 'landscape' | 'square' | 'unknown';
+  shutterfly_url?: string;
+  shutterfly_scope?: 'asset' | 'moment' | '';
+  shutterfly_label?: string;
 }
 
 export interface FaceRankedAssetsResponse {

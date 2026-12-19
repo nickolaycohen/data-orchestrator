@@ -169,12 +169,17 @@ def _rematch_unverified_in_db(
     margin: float = DEFAULT_MATCH_MARGIN,
 ) -> int:
     protos: list[tuple[str, list[float]]] = []
-    for pname, blob in conn.execute(
-        "SELECT person_name, embedding FROM people_prototypes WHERE embedding IS NOT NULL AND TRIM(COALESCE(person_name, '')) != ''"
+    person_samples: dict[str, int] = {}
+    for pname, blob, scnt in conn.execute(
+        "SELECT person_name, embedding, COALESCE(sample_count, 1) FROM people_prototypes WHERE embedding IS NOT NULL AND TRIM(COALESCE(person_name, '')) != ''"
     ).fetchall():
         vec = _unpack_norm_vec(blob)
         if vec:
-            protos.append((str(pname).strip(), vec))
+            nm = str(pname).strip()
+            protos.append((nm, vec))
+            s_int = int(scnt or 1)
+            if s_int > person_samples.get(nm, 0):
+                person_samples[nm] = s_int
     if not protos:
         return 0
     dim = len(protos[0][1])
@@ -197,7 +202,8 @@ def _rematch_unverified_in_db(
                 best_by_person[pname] = sim
         ranked = sorted(best_by_person.items(), key=lambda kv: kv[1], reverse=True)
         best_name, best_sim = ranked[0]
-        if best_sim < threshold or (len(ranked) >= 2 and (best_sim - ranked[1][1]) < margin):
+        req_thresh = max(threshold, 0.52) if person_samples.get(best_name, 1) < 3 else threshold
+        if best_sim < req_thresh or (len(ranked) >= 2 and (best_sim - ranked[1][1]) < margin):
             new_name = None
         else:
             new_name = best_name
@@ -761,6 +767,64 @@ def get_face_ranked_assets(
                             "manual_verified": True,
                         }
 
+        # Load Shutterfly publication URLs (asset-level & moment-level)
+        moment_sf_url_by_lc: dict[str, tuple[str, str]] = {}
+        asset_sf_url_by_aid: dict[str, tuple[str, str]] = {}
+        if "curated_moments" in tables:
+            try:
+                cm_cols = {r[1] for r in conn.execute("PRAGMA table_info(curated_moments)").fetchall()}
+                if "shutterfly_url" in cm_cols:
+                    for m_nm_c, sf_u_c in conn.execute(
+                        """
+                        SELECT moment_name, TRIM(COALESCE(shutterfly_url, ''))
+                        FROM curated_moments
+                        WHERE TRIM(COALESCE(shutterfly_url, '')) != ''
+                        """
+                    ).fetchall():
+                        if m_nm_c and sf_u_c:
+                            mc_clean = str(m_nm_c).strip()
+                            moment_sf_url_by_lc[mc_clean.lower()] = (str(sf_u_c).strip(), mc_clean)
+            except sqlite3.OperationalError:
+                pass
+        if "publications" in tables:
+            try:
+                pub_cols = {r[1] for r in conn.execute("PRAGMA table_info(publications)").fetchall()}
+                if "published_url" in pub_cols:
+                    pub_rows = conn.execute(
+                        """
+                        SELECT TRIM(COALESCE(asset_uuid, '')),
+                               TRIM(COALESCE(moment_name, '')),
+                               TRIM(COALESCE(published_url, '')),
+                               LOWER(COALESCE(platform, ''))
+                        FROM publications
+                        ORDER BY rowid DESC
+                        """
+                    ).fetchall()
+                    # First pass: collect latest moment-level Shutterfly URLs
+                    for _p_aid, p_mom, p_url, p_plat in pub_rows:
+                        if not p_url:
+                            continue
+                        if "shutterfly" in p_plat or "shutterfly" in p_url.lower():
+                            if p_mom and p_mom.lower() not in moment_sf_url_by_lc:
+                                moment_sf_url_by_lc[p_mom.lower()] = (p_url, p_mom)
+                    # Second pass: resolve asset-level Shutterfly URLs (falling back to row's moment URL)
+                    for p_aid, p_mom, p_url, p_plat in pub_rows:
+                        if not p_aid or p_aid in asset_sf_url_by_aid:
+                            continue
+                        is_sf = "shutterfly" in p_plat or (p_url and "shutterfly" in p_url.lower())
+                        if not is_sf:
+                            continue
+                        resolved_url = p_url
+                        resolved_lbl = p_mom
+                        if not resolved_url and p_mom:
+                            m_hit = moment_sf_url_by_lc.get(p_mom.lower())
+                            if m_hit:
+                                resolved_url, resolved_lbl = m_hit[0], m_hit[1]
+                        if resolved_url:
+                            asset_sf_url_by_aid[p_aid] = (resolved_url, resolved_lbl)
+            except sqlite3.OperationalError:
+                pass
+
         rows = conn.execute(
             """
             SELECT
@@ -858,6 +922,19 @@ def get_face_ranked_assets(
                 if q_lc not in hay:
                     continue
 
+            sf_url = ""
+            sf_scope = ""
+            sf_label = ""
+            a_sf_hit = asset_sf_url_by_aid.get(aid_s)
+            if a_sf_hit:
+                sf_url, sf_label = a_sf_hit
+                sf_scope = "asset"
+            elif moment_nm:
+                m_sf_hit = moment_sf_url_by_lc.get(str(moment_nm).strip().lower())
+                if m_sf_hit:
+                    sf_url, sf_label = m_sf_hit
+                    sf_scope = "moment"
+
             enriched_all.append(
                 {
                     "asset_id": aid_s,
@@ -878,6 +955,9 @@ def get_face_ranked_assets(
                     "width": w_int,
                     "height": h_int,
                     "orientation": item_orient,
+                    "shutterfly_url": sf_url,
+                    "shutterfly_scope": sf_scope,
+                    "shutterfly_label": sf_label,
                 }
             )
 

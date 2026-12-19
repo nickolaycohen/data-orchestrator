@@ -6,6 +6,9 @@ export interface TimelineRawRow {
   total: number;
   enriched: number;
   featured: number;
+  face_scanned?: number;
+  face_with_faces?: number;
+  face_named?: number;
 }
 
 interface TimelineBucket {
@@ -14,6 +17,9 @@ interface TimelineBucket {
   total: number;
   enriched: number;
   featured: number;
+  faceScanned: number;
+  faceWithFaces: number;
+  faceNamed: number;
 }
 
 interface TimelineDailyBucket {
@@ -21,6 +27,9 @@ interface TimelineDailyBucket {
   total: number;
   enriched: number;
   featured: number;
+  face_scanned?: number;
+  face_with_faces?: number;
+  face_named?: number;
 }
 
 interface TimelineDetailMoment {
@@ -28,6 +37,9 @@ interface TimelineDetailMoment {
   total_assets: number;
   enriched_assets: number;
   featured_assets: number;
+  face_scanned_assets?: number;
+  face_with_faces_assets?: number;
+  face_named_assets?: number;
   avg_score: number;
   memory_stage: string;
   pipeline_version: string;
@@ -48,6 +60,11 @@ interface TimelineDetailAsset {
   featured_folders: string[];
   camera_model: string;
   media_type: 'photo' | 'video';
+  face_scanned?: boolean;
+  face_count?: number;
+  named_face_count?: number;
+  recognized_people?: string[];
+  avg_face_quality?: number;
 }
 
 interface TimelineDetailResponse {
@@ -63,8 +80,13 @@ interface TimelineDetailResponse {
     avg_score: number;
     date_min: string;
     date_max: string;
+    face_scanned?: number;
+    face_with_faces?: number;
+    face_named?: number;
+    total_faces?: number;
   };
   daily?: TimelineDailyBucket[];
+  top_people?: Array<{ name: string; assets: number }>;
   moments?: TimelineDetailMoment[];
   featured_assets?: TimelineDetailAsset[];
 }
@@ -86,7 +108,8 @@ let mediaTimelineGranularity: 'month' | 'year' = 'month';
 let zoomYear: string | null = null;
 let selectedPeriod: string | null = null;
 let selectedDay: string | null = null;
-let detailFilter: 'all' | 'featured' | 'enriched' = 'all';
+let selectedPerson: string | null = null;
+let detailFilter: 'all' | 'featured' | 'enriched' | 'faces' | 'named' = 'all';
 let isDetailOpen = false;
 let detailLoadingPeriod: string | null = null;
 const detailCache = new Map<string, TimelineDetailResponse>();
@@ -106,6 +129,7 @@ export function setupTimelineChart(initDeps: TimelineChartDeps): void {
         const yr = selectedPeriod.slice(0, 4);
         selectedPeriod = yr;
         selectedDay = null;
+        selectedPerson = null;
         void loadAndRenderTimelineDetail(yr);
       }
     });
@@ -182,6 +206,7 @@ function renderZoomControls(): void {
     if (!activeYr) return;
     selectedPeriod = activeYr;
     selectedDay = null;
+    selectedPerson = null;
     isDetailOpen = true;
     renderMediaTimelineChart();
     void loadAndRenderTimelineDetail(activeYr);
@@ -195,6 +220,7 @@ function resetTimelineZoom(): void {
   zoomYear = null;
   selectedPeriod = null;
   selectedDay = null;
+  selectedPerson = null;
   isDetailOpen = false;
   renderMediaTimelineChart();
   const detailEl = document.getElementById('media-stats-timeline-detail');
@@ -214,6 +240,7 @@ function selectPeriodAndZoom(label: string): void {
   if (!label) return;
   selectedPeriod = label;
   selectedDay = null;
+  selectedPerson = null;
   isDetailOpen = true;
   if (!zoomYear) {
     zoomYear = label.length === 4 ? label : label.slice(0, 4);
@@ -227,6 +254,7 @@ export function renderMediaTimelineChart(): void {
   const totPill = document.getElementById('media-timeline-total-pill');
   const enrPill = document.getElementById('media-timeline-enriched-pill');
   const featPill = document.getElementById('media-timeline-featured-pill');
+  const facesPill = document.getElementById('media-timeline-faces-pill');
   const readoutEl = document.getElementById('media-timeline-hover-readout');
   if (!chartEl) return;
 
@@ -254,6 +282,9 @@ export function renderMediaTimelineChart(): void {
         total: row?.total || 0,
         enriched: row?.enriched || 0,
         featured: row?.featured || 0,
+        faceScanned: row?.face_scanned || 0,
+        faceWithFaces: row?.face_with_faces || 0,
+        faceNamed: row?.face_named || 0,
       };
     });
   } else if (mediaTimelineGranularity === 'year') {
@@ -261,10 +292,21 @@ export function renderMediaTimelineChart(): void {
     mediaTimelineRaw.forEach(r => {
       const y = (r.month || '').slice(0, 4);
       if (!y) return;
-      const cur = byYear.get(y) || { label: y, total: 0, enriched: 0, featured: 0 };
+      const cur = byYear.get(y) || {
+        label: y,
+        total: 0,
+        enriched: 0,
+        featured: 0,
+        faceScanned: 0,
+        faceWithFaces: 0,
+        faceNamed: 0,
+      };
       cur.total += r.total || 0;
       cur.enriched += r.enriched || 0;
       cur.featured += r.featured || 0;
+      cur.faceScanned += r.face_scanned || 0;
+      cur.faceWithFaces += r.face_with_faces || 0;
+      cur.faceNamed += r.face_named || 0;
       byYear.set(y, cur);
     });
     buckets = Array.from(byYear.values()).sort((a, b) => a.label.localeCompare(b.label));
@@ -274,14 +316,21 @@ export function renderMediaTimelineChart(): void {
       total: r.total || 0,
       enriched: r.enriched || 0,
       featured: r.featured || 0,
+      faceScanned: r.face_scanned || 0,
+      faceWithFaces: r.face_with_faces || 0,
+      faceNamed: r.face_named || 0,
     }));
   }
 
   const sumTotal = buckets.reduce((s, b) => s + b.total, 0);
   const sumEnriched = buckets.reduce((s, b) => s + b.enriched, 0);
   const sumFeatured = buckets.reduce((s, b) => s + b.featured, 0);
+  const sumFaceScanned = buckets.reduce((s, b) => s + b.faceScanned, 0);
+  const sumFaceWithFaces = buckets.reduce((s, b) => s + b.faceWithFaces, 0);
+  const sumFaceNamed = buckets.reduce((s, b) => s + b.faceNamed, 0);
   const enrPctAll = sumTotal > 0 ? ((sumEnriched / sumTotal) * 100).toFixed(1) : '0.0';
   const featPctAll = sumTotal > 0 ? ((sumFeatured / sumTotal) * 100).toFixed(1) : '0.0';
+  const frPctAll = sumTotal > 0 ? ((sumFaceScanned / sumTotal) * 100).toFixed(1) : '0.0';
   if (totPill) {
     totPill.textContent = `${zoomYear ? `${zoomYear} ` : ''}Tot: ${sumTotal.toLocaleString()}`;
     totPill.title = `Total Assets in Library: ${sumTotal.toLocaleString()}`;
@@ -294,10 +343,15 @@ export function renderMediaTimelineChart(): void {
     featPill.textContent = `Feat: ${sumFeatured.toLocaleString()} (${featPctAll}%)`;
     featPill.title = `Featured Assets (v3/v4): ${sumFeatured.toLocaleString()} (${featPctAll}%)`;
   }
+  if (facesPill) {
+    facesPill.textContent = `FR: ${sumFaceScanned.toLocaleString()} (${frPctAll}%)`;
+    facesPill.title = `Face Recognition: ${sumFaceScanned.toLocaleString()} scanned (${frPctAll}%) · ${sumFaceWithFaces.toLocaleString()} with faces · ${sumFaceNamed.toLocaleString()} with named people`;
+  }
 
   const maxTotal = Math.max(1, ...buckets.map(b => b.total));
   const maxEnriched = Math.max(1, ...buckets.map(b => b.enriched));
   const maxFeatured = Math.max(1, ...buckets.map(b => b.featured));
+  const maxFaceScanned = Math.max(1, ...buckets.map(b => b.faceScanned));
 
   const n = buckets.length;
   const colStep = zoomYear
@@ -315,17 +369,21 @@ export function renderMediaTimelineChart(): void {
   const svgW = Math.max(680, padL + n * colStep + padR);
 
   const featTop = 12;
-  const featH = 42;
+  const featH = 40;
   const featBase = featTop + featH;
 
-  const enrTop = 68;
-  const enrH = 52;
+  const faceTop = 64;
+  const faceH = 44;
+  const faceBase = faceTop + faceH;
+
+  const enrTop = 120;
+  const enrH = 48;
   const enrBase = enrTop + enrH;
 
-  const totTop = 136;
-  const totH = 90;
+  const totTop = 182;
+  const totH = 84;
   const totBase = totTop + totH;
-  const svgH = 250;
+  const svgH = 290;
 
   const barsSvg: string[] = [];
   const ticksSvg: string[] = [];
@@ -335,12 +393,19 @@ export function renderMediaTimelineChart(): void {
     const x = padL + idx * colStep;
     const barX = zoomYear ? x + Math.floor((colStep - barW) / 2) : x;
     const fBarH = b.featured > 0 ? Math.max(2, Math.round((b.featured / maxFeatured) * featH)) : 0;
+    const fsBarH = b.faceScanned > 0 ? Math.max(2, Math.round((b.faceScanned / maxFaceScanned) * faceH)) : 0;
+    const fwBarH = b.faceWithFaces > 0 ? Math.max(2, Math.round((b.faceWithFaces / maxFaceScanned) * faceH)) : 0;
+    const fnBarH = b.faceNamed > 0 ? Math.max(2, Math.round((b.faceNamed / maxFaceScanned) * faceH)) : 0;
     const eBarH = b.enriched > 0 ? Math.max(2, Math.round((b.enriched / maxEnriched) * enrH)) : 0;
     const tBarH = b.total > 0 ? Math.max(2, Math.round((b.total / maxTotal) * totH)) : 0;
     const fY = featBase - fBarH;
+    const fsY = faceBase - fsBarH;
+    const fwY = faceBase - fwBarH;
+    const fnY = faceBase - fnBarH;
     const eY = enrBase - eBarH;
     const tY = totBase - tBarH;
     const enrPct = b.total > 0 ? ((b.enriched / b.total) * 100).toFixed(1) : '0.0';
+    const frPct = b.total > 0 ? ((b.faceScanned / b.total) * 100).toFixed(1) : '0.0';
     const isSelected = Boolean(selectedPeriod && (b.label === selectedPeriod || (zoomYear === selectedPeriod && selectedPeriod.length === 4)));
     const backdropRect = b.label === selectedPeriod
       ? `<rect class="tl-col-sel" x="${x + 1}" y="${featTop - 4}" width="${Math.max(4, colStep - 2)}" height="${totBase - featTop + 8}" rx="3" fill="rgba(56, 189, 248, 0.14)" stroke="rgba(56, 189, 248, 0.48)" stroke-width="1" />`
@@ -351,10 +416,19 @@ export function renderMediaTimelineChart(): void {
       : '';
 
     barsSvg.push(
-      `<g class="tl-col" data-label="${escapeHtml(b.label)}" data-total="${b.total}" data-enriched="${b.enriched}" data-featured="${b.featured}" data-enr-pct="${enrPct}" data-selected="${isSelected ? '1' : '0'}" style="cursor: pointer;">` +
+      `<g class="tl-col" data-label="${escapeHtml(b.label)}" data-total="${b.total}" data-enriched="${b.enriched}" data-featured="${b.featured}" data-enr-pct="${enrPct}" data-face-scanned="${b.faceScanned}" data-face-with-faces="${b.faceWithFaces}" data-face-named="${b.faceNamed}" data-fr-pct="${frPct}" data-selected="${isSelected ? '1' : '0'}" style="cursor: pointer;">` +
         backdropRect +
         (fBarH > 0
           ? `<rect class="tl-bar-feat" x="${barX}" y="${fY}" width="${barW}" height="${fBarH}" rx="1.5" fill="#fbbf24" opacity="${isSelected ? '1' : '0.92'}" />`
+          : '') +
+        (fsBarH > 0
+          ? `<rect class="tl-bar-face-scan" x="${barX}" y="${fsY}" width="${barW}" height="${fsBarH}" rx="1.5" fill="#0ea5e9" opacity="${isSelected ? '0.52' : '0.36'}" />`
+          : '') +
+        (fwBarH > 0
+          ? `<rect class="tl-bar-face-with" x="${barX}" y="${fwY}" width="${barW}" height="${fwBarH}" rx="1.5" fill="#38bdf8" opacity="${isSelected ? '0.95' : '0.82'}" />`
+          : '') +
+        (fnBarH > 0
+          ? `<rect class="tl-bar-face-named" x="${barX}" y="${fnY}" width="${barW}" height="${fnBarH}" rx="1.5" fill="#bae6fd" opacity="${isSelected ? '1' : '0.92'}" />`
           : '') +
         (eBarH > 0
           ? `<rect class="tl-bar-enr" x="${barX}" y="${eY}" width="${barW}" height="${eBarH}" rx="1.5" fill="#34d399" opacity="${isSelected ? '1' : '0.92'}" />`
@@ -391,6 +465,10 @@ export function renderMediaTimelineChart(): void {
       <text x="4" y="${featBase - 2}" fill="#64748b" font-size="8.5" font-family="ui-monospace, monospace">Featured</text>
       <line x1="${padL}" y1="${featBase}" x2="${svgW - padR}" y2="${featBase}" stroke="rgba(251,191,36,0.28)" stroke-width="1" />
 
+      <text x="4" y="${faceTop + 8}" fill="#38bdf8" font-size="9" font-family="ui-monospace, monospace">👥 ${maxFaceScanned.toLocaleString()}</text>
+      <text x="4" y="${faceBase - 2}" fill="#64748b" font-size="8.5" font-family="ui-monospace, monospace">Faces</text>
+      <line x1="${padL}" y1="${faceBase}" x2="${svgW - padR}" y2="${faceBase}" stroke="rgba(56,189,248,0.28)" stroke-width="1" />
+
       <text x="4" y="${enrTop + 8}" fill="#34d399" font-size="9" font-family="ui-monospace, monospace">✨ ${maxEnriched.toLocaleString()}</text>
       <text x="4" y="${enrBase - 2}" fill="#64748b" font-size="8.5" font-family="ui-monospace, monospace">Enriched</text>
       <line x1="${padL}" y1="${enrBase}" x2="${svgW - padR}" y2="${enrBase}" stroke="rgba(52,211,153,0.28)" stroke-width="1" />
@@ -411,17 +489,25 @@ export function renderMediaTimelineChart(): void {
       const enr = Number(g.dataset.enriched || '0');
       const feat = Number(g.dataset.featured || '0');
       const enrPct = g.dataset.enrPct || '0.0';
+      const frSc = Number(g.dataset.faceScanned || '0');
+      const frWf = Number(g.dataset.faceWithFaces || '0');
+      const frNm = Number(g.dataset.faceNamed || '0');
+      const frPct = g.dataset.frPct || '0.0';
       if (readoutEl) {
-        const msg = `${lbl} · Tot: ${tot.toLocaleString()} · Enr: ${enr.toLocaleString()} (${enrPct}%) · Feat: ${feat.toLocaleString()}`;
+        const msg = `${lbl} · Tot: ${tot.toLocaleString()} · Enr: ${enr.toLocaleString()} (${enrPct}%) · FR: ${frSc.toLocaleString()} (${frPct}% · 👥 ${frWf.toLocaleString()} · ✓ ${frNm.toLocaleString()}) · Feat: ${feat.toLocaleString()}`;
         readoutEl.textContent = msg;
         readoutEl.title = `${msg} · Click to inspect`;
         readoutEl.style.color = '#e2e8f0';
       }
-      g.querySelectorAll('rect.tl-bar-feat, rect.tl-bar-enr, rect.tl-bar-tot').forEach(r => r.setAttribute('opacity', '1'));
+      g.querySelectorAll('rect.tl-bar-feat, rect.tl-bar-face-with, rect.tl-bar-face-named, rect.tl-bar-enr, rect.tl-bar-tot').forEach(r => r.setAttribute('opacity', '1'));
+      g.querySelectorAll('rect.tl-bar-face-scan').forEach(r => r.setAttribute('opacity', '0.62'));
     });
     g.addEventListener('mouseleave', () => {
       const keepBright = g.dataset.selected === '1';
       g.querySelectorAll('rect.tl-bar-feat').forEach(r => r.setAttribute('opacity', keepBright ? '1' : '0.92'));
+      g.querySelectorAll('rect.tl-bar-face-scan').forEach(r => r.setAttribute('opacity', keepBright ? '0.52' : '0.36'));
+      g.querySelectorAll('rect.tl-bar-face-with').forEach(r => r.setAttribute('opacity', keepBright ? '0.95' : '0.82'));
+      g.querySelectorAll('rect.tl-bar-face-named').forEach(r => r.setAttribute('opacity', keepBright ? '1' : '0.92'));
       g.querySelectorAll('rect.tl-bar-enr').forEach(r => r.setAttribute('opacity', keepBright ? '1' : '0.92'));
       g.querySelectorAll('rect.tl-bar-tot').forEach(r => r.setAttribute('opacity', keepBright ? '1' : '0.88'));
     });
@@ -485,6 +571,7 @@ async function loadAndRenderTimelineDetail(period: string): Promise<void> {
 function closeTimelineDrawer(): void {
   isDetailOpen = false;
   selectedDay = null;
+  selectedPerson = null;
   const detailEl = document.getElementById('media-stats-timeline-detail');
   if (detailEl) {
     detailEl.style.display = 'none';
@@ -505,14 +592,17 @@ function renderDailyMiniSvg(daily: TimelineDailyBucket[]): string {
     const x = 8 + idx * step;
     const hTot = d.total > 0 ? Math.max(3, Math.round((d.total / maxTot) * 34)) : 0;
     const hEnr = d.enriched > 0 ? Math.max(3, Math.round((d.enriched / maxTot) * 34)) : 0;
+    const hFace = (d.face_with_faces || 0) > 0 ? Math.max(3, Math.round(((d.face_with_faces || 0) / maxTot) * 34)) : 0;
     const hFeat = d.featured > 0 ? Math.max(3, Math.round((d.featured / maxTot) * 34)) : 0;
     const dayNum = d.day.slice(8, 10) || d.day;
     const isSel = selectedDay === d.day;
+    const dayTitle = `${d.day} · Total: ${d.total} · Enriched: ${d.enriched} · Featured: ${d.featured} · FR: ${d.face_scanned ?? 0} (👥 ${d.face_with_faces ?? 0}, ✓ ${d.face_named ?? 0})`;
     return `
-      <g class="tl-day-col" data-day="${escapeHtml(d.day)}" style="cursor: pointer;" title="${escapeHtml(d.day)} · Total: ${d.total} · Enriched: ${d.enriched} · Featured: ${d.featured}">
+      <g class="tl-day-col" data-day="${escapeHtml(d.day)}" style="cursor: pointer;" title="${escapeHtml(dayTitle)}">
         <rect x="${x - 1}" y="4" width="${step}" height="${svgH - 4}" rx="2" fill="${isSel ? 'rgba(56, 189, 248, 0.18)' : 'transparent'}" stroke="${isSel ? 'rgba(56, 189, 248, 0.55)' : 'none'}" />
         ${hTot > 0 ? `<rect x="${x}" y="${base - hTot}" width="${bw}" height="${hTot}" rx="1.5" fill="#818cf8" opacity="0.72" />` : ''}
         ${hEnr > 0 ? `<rect x="${x}" y="${base - hEnr}" width="${bw}" height="${hEnr}" rx="1.5" fill="#34d399" opacity="0.92" />` : ''}
+        ${hFace > 0 ? `<rect x="${x}" y="${base - hFace}" width="${bw}" height="${hFace}" rx="1.5" fill="#38bdf8" opacity="0.88" />` : ''}
         ${hFeat > 0 ? `<rect x="${x}" y="${base - hFeat}" width="${bw}" height="${hFeat}" rx="1.5" fill="#fbbf24" opacity="0.96" />` : ''}
         <text x="${x + bw / 2}" y="${base + 12}" text-anchor="middle" fill="${isSel ? '#38bdf8' : '#94a3b8'}" font-weight="${isSel ? '700' : '400'}" font-size="8.5" font-family="ui-monospace, monospace">${escapeHtml(dayNum)}</text>
       </g>
@@ -536,19 +626,55 @@ function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
 
   const s = data.summary;
   const daily = data.daily || [];
+  const topPeople = data.top_people || [];
   const moments = data.moments || [];
   const allAssets = data.featured_assets || [];
 
-  const filteredAssets = allAssets.filter(a => {
+  const frScanned = s.face_scanned || 0;
+  const frWithFaces = s.face_with_faces || 0;
+  const frNamed = s.face_named || 0;
+  const totalFaces = s.total_faces || 0;
+  const frPct = s.total > 0 ? ((frScanned / s.total) * 100).toFixed(1) : '0.0';
+
+  const matchesDayAndPerson = (a: TimelineDetailAsset): boolean => {
     if (selectedDay && a.day !== selectedDay) return false;
+    if (selectedPerson) {
+      const target = selectedPerson.toLowerCase();
+      const people = a.recognized_people || [];
+      if (!people.some(p => (p || '').toLowerCase() === target)) return false;
+    }
+    return true;
+  };
+
+  const baseAssets = allAssets.filter(matchesDayAndPerson);
+  const filteredAssets = baseAssets.filter(a => {
     if (detailFilter === 'featured') return a.is_featured;
     if (detailFilter === 'enriched') return a.is_enriched;
+    if (detailFilter === 'faces') return (a.face_count || 0) > 0;
+    if (detailFilter === 'named') return (a.named_face_count || 0) > 0;
     return true;
   });
 
-  const featCnt = allAssets.filter(a => (!selectedDay || a.day === selectedDay) && a.is_featured).length;
-  const enrCnt = allAssets.filter(a => (!selectedDay || a.day === selectedDay) && a.is_enriched).length;
-  const allCnt = allAssets.filter(a => !selectedDay || a.day === selectedDay).length;
+  const featCnt = baseAssets.filter(a => a.is_featured).length;
+  const enrCnt = baseAssets.filter(a => a.is_enriched).length;
+  const facesCnt = baseAssets.filter(a => (a.face_count || 0) > 0).length;
+  const namedCnt = baseAssets.filter(a => (a.named_face_count || 0) > 0).length;
+  const allCnt = baseAssets.length;
+
+  const topPeopleHtml = topPeople.length
+    ? `
+      <div style="margin-bottom: 0.65rem; padding: 0.45rem 0.55rem; border-radius: var(--radius-sm); background: rgba(2, 6, 23, 0.35); border: 1px solid rgba(56, 189, 248, 0.22);">
+        <div style="display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">
+          <span class="font-mono text-muted" style="font-size: 0.68rem; font-weight: 600;">👥 Recognized People in ${escapeHtml(s.period)} (${topPeople.length}):</span>
+          ${topPeople.map(p => {
+            const isSel = selectedPerson && selectedPerson.toLowerCase() === p.name.toLowerCase();
+            return `<button type="button" class="btn btn-xs ${isSel ? 'btn-cyan' : 'btn-outline'} tl-person-chip" data-person="${escapeHtml(p.name)}" style="font-size: 0.63rem; padding: 0.1rem 0.38rem;${isSel ? ' border-color: #38bdf8; color: #0f172a; background: #38bdf8; font-weight: 700;' : ' border-color: rgba(56, 189, 248, 0.35); color: #bae6fd;'}" title="Filter assets below to ${escapeHtml(p.name)}">${escapeHtml(p.name)} (${p.assets.toLocaleString()})</button>`;
+          }).join('')}
+          ${selectedPerson ? `<button type="button" class="btn btn-xs btn-outline" id="tl-clear-person-filter" style="font-size: 0.63rem; padding: 0.1rem 0.38rem;">Person: ${escapeHtml(selectedPerson)} ✕</button>` : ''}
+        </div>
+      </div>
+    `
+    : '';
 
   const momentsHtml = !moments.length
     ? '<div class="text-muted font-mono" style="font-size: 0.7rem; padding: 0.25rem 0;">No Moments tagged in this period.</div>'
@@ -569,6 +695,9 @@ function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
           const sfBtn = m.shutterfly_url
             ? `<a href="${escapeHtml(m.shutterfly_url)}" target="_blank" rel="noopener" class="btn btn-xs btn-outline" style="text-decoration: none;">📸 Shutterfly ↗</a>`
             : '';
+          const faceStatHtml = (m.face_with_faces_assets || 0) > 0
+            ? ` · <span style="color: #38bdf8;" title="FR: ${m.face_scanned_assets || 0} scanned · ${m.face_with_faces_assets || 0} with faces · ${m.face_named_assets || 0} named">👥 ${m.face_with_faces_assets}</span>`
+            : '';
           return `
             <div style="display: flex; flex-direction: column; gap: 0.35rem; padding: 0.5rem 0.6rem; border-radius: var(--radius-sm); background: rgba(30, 41, 59, 0.55); border: 1px solid rgba(148, 163, 184, 0.18);">
               <div style="display: flex; align-items: center; gap: 0.5rem; min-width: 0;">
@@ -578,7 +707,7 @@ function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
                   <div style="display: flex; align-items: center; gap: 0.3rem; flex-wrap: wrap; margin-top: 0.18rem;">
                     <span class="badge badge-xs badge-outline font-mono">${escapeHtml(m.memory_stage)}</span>
                     <span class="badge badge-xs ${pipeBadgeClass} font-mono">${escapeHtml(m.pipeline_version)}</span>
-                    <span class="font-mono text-muted" style="font-size: 0.64rem;">🌟 ${m.featured_assets} · ✨ ${m.enriched_assets} · ${m.total_assets} tot · ${m.avg_score.toFixed(3)}</span>
+                    <span class="font-mono text-muted" style="font-size: 0.64rem;">🌟 ${m.featured_assets} · ✨ ${m.enriched_assets}${faceStatHtml} · ${m.total_assets} tot · ${m.avg_score.toFixed(3)}</span>
                   </div>
                 </div>
               </div>
@@ -597,10 +726,20 @@ function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
     ? '<div class="text-muted font-mono" style="font-size: 0.7rem; padding: 0.35rem 0;">No Featured or Enriched assets match the current filter in this period.</div>'
     : `<div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 0.45rem;">${filteredAssets
         .map(a => {
+          const fc = a.face_count || 0;
+          const people = a.recognized_people || [];
           const statusBadges = [
             a.is_featured ? '<span class="badge badge-xs badge-amber font-mono">🌟 Feat</span>' : '',
             a.is_enriched ? '<span class="badge badge-xs badge-green font-mono">✨ Enr</span>' : '',
           ].filter(Boolean).join('');
+          const faceThumbBadge = fc > 0
+            ? `<span class="font-mono" style="position: absolute; top: 4px; right: 4px; padding: 0.06rem 0.26rem; border-radius: 3px; background: rgba(2, 6, 23, 0.8); color: #38bdf8; font-size: 0.6rem; font-weight: 700;" title="${fc} face(s)${people.length ? `: ${escapeHtml(people.join(', '))}` : ' (unnamed)'}">👥 ${fc}</span>`
+            : '';
+          const peopleLine = people.length
+            ? `<div class="font-mono" style="font-size: 0.61rem; color: #38bdf8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(people.join(', '))}">👥 ${escapeHtml(people.join(', '))}</div>`
+            : fc > 0
+              ? `<div class="font-mono" style="font-size: 0.61rem; color: #7dd3fc; opacity: 0.85;">👤 ${fc} unnamed</div>`
+              : '';
           const folderNote = a.featured_folders.length
             ? `<div class="font-mono" style="font-size: 0.61rem; color: #6ee7b7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(a.featured_folders.join(' | '))}">📁 ${escapeHtml(a.featured_folders[0])}</div>`
             : '';
@@ -612,6 +751,7 @@ function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
               <div class="tl-asset-preview-trigger" data-asset-id="${escapeHtml(a.asset_id)}" style="position: relative; cursor: pointer; border-radius: 4px; overflow: hidden; aspect-ratio: 4/3; background: rgba(15, 23, 42, 0.8);" title="Click to preview ${escapeHtml(a.original_filename)}">
                 <img src="/api/media/cleanup/thumbnail/${encodeURIComponent(a.asset_id)}" alt="${escapeHtml(a.original_filename)}" loading="lazy" style="width: 100%; height: 100%; object-fit: cover; display: block;" />
                 <span class="font-mono" style="position: absolute; bottom: 4px; right: 4px; padding: 0.08rem 0.28rem; border-radius: 3px; background: rgba(2, 6, 23, 0.78); color: #fbbf24; font-size: 0.64rem; font-weight: 700;">★ ${a.score_normalized.toFixed(3)}</span>
+                ${faceThumbBadge}
                 ${a.media_type === 'video' ? '<span class="font-mono" style="position: absolute; top: 4px; left: 4px; padding: 0.06rem 0.25rem; border-radius: 3px; background: rgba(2, 6, 23, 0.78); color: #cbd5e1; font-size: 0.6rem;">🎬</span>' : ''}
               </div>
               <div class="font-mono" style="font-size: 0.67rem; font-weight: 600; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(a.original_filename)}">${escapeHtml(a.original_filename)}</div>
@@ -619,6 +759,7 @@ function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
                 <span class="font-mono text-muted" style="font-size: 0.62rem;">${escapeHtml(a.day || s.period)}</span>
                 <div style="display: flex; gap: 0.2rem;">${statusBadges}</div>
               </div>
+              ${peopleLine}
               ${folderNote}
               ${momentBtn}
             </div>
@@ -635,13 +776,16 @@ function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
           <span class="badge badge-xs badge-purple font-mono">Total: ${s.total.toLocaleString()}</span>
           <span class="badge badge-xs badge-green font-mono">Enriched: ${s.enriched.toLocaleString()}</span>
           <span class="badge badge-xs badge-amber font-mono">Featured: ${s.featured.toLocaleString()}</span>
-          <span class="badge badge-xs badge-cyan font-mono">Moments: ${s.moments_count.toLocaleString()}</span>
+          <span class="badge badge-xs badge-cyan font-mono" title="Total faces detected: ${totalFaces.toLocaleString()}">👥 FR: ${frScanned.toLocaleString()} (${frPct}%) · ${frWithFaces.toLocaleString()} w/ faces · ${frNamed.toLocaleString()} named</span>
+          <span class="badge badge-xs badge-outline font-mono">Moments: ${s.moments_count.toLocaleString()}</span>
           <span class="badge badge-xs badge-outline font-mono">Avg Score: ${s.avg_score.toFixed(4)}</span>
         </div>
         <button type="button" class="btn btn-xs btn-outline" id="tl-detail-close" title="Close period details">✕ Close</button>
       </div>
 
       ${renderDailyMiniSvg(daily)}
+
+      ${topPeopleHtml}
 
       <div style="margin-bottom: 0.7rem;">
         <div class="font-mono text-muted" style="font-size: 0.7rem; font-weight: 600; margin-bottom: 0.35rem;">🧩 Moments in ${escapeHtml(s.period)} (${moments.length})</div>
@@ -655,6 +799,8 @@ function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
             <button type="button" class="cleanup-preview-sort-btn tl-asset-filter-btn ${detailFilter === 'all' ? 'active' : ''}" data-tl-filter="all">All (${allCnt})</button>
             <button type="button" class="cleanup-preview-sort-btn tl-asset-filter-btn ${detailFilter === 'featured' ? 'active' : ''}" data-tl-filter="featured">🌟 Featured (${featCnt})</button>
             <button type="button" class="cleanup-preview-sort-btn tl-asset-filter-btn ${detailFilter === 'enriched' ? 'active' : ''}" data-tl-filter="enriched">✨ Enriched (${enrCnt})</button>
+            <button type="button" class="cleanup-preview-sort-btn tl-asset-filter-btn ${detailFilter === 'faces' ? 'active' : ''}" data-tl-filter="faces">👥 Faces (${facesCnt})</button>
+            <button type="button" class="cleanup-preview-sort-btn tl-asset-filter-btn ${detailFilter === 'named' ? 'active' : ''}" data-tl-filter="named">✓ Named (${namedCnt})</button>
           </div>
         </div>
         ${assetsHtml}
@@ -667,6 +813,17 @@ function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
     selectedDay = null;
     renderTimelineDetailDrawer(data);
   });
+  document.getElementById('tl-clear-person-filter')?.addEventListener('click', () => {
+    selectedPerson = null;
+    renderTimelineDetailDrawer(data);
+  });
+  detailEl.querySelectorAll<HTMLButtonElement>('.tl-person-chip').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const p = btn.dataset.person || '';
+      selectedPerson = selectedPerson && selectedPerson.toLowerCase() === p.toLowerCase() ? null : p;
+      renderTimelineDetailDrawer(data);
+    });
+  });
   detailEl.querySelectorAll<SVGGElement>('.tl-day-col').forEach(dayEl => {
     dayEl.addEventListener('click', () => {
       const d = dayEl.dataset.day || '';
@@ -676,7 +833,7 @@ function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
   });
   detailEl.querySelectorAll<HTMLButtonElement>('.tl-asset-filter-btn').forEach(btn => {
     btn.addEventListener('click', () => {
-      detailFilter = (btn.dataset.tlFilter || 'all') as 'all' | 'featured' | 'enriched';
+      detailFilter = (btn.dataset.tlFilter || 'all') as 'all' | 'featured' | 'enriched' | 'faces' | 'named';
       renderTimelineDetailDrawer(data);
     });
   });
@@ -705,7 +862,8 @@ function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
       const aid = card.dataset.assetId || '';
       if (!aid) return;
       filteredAssets.forEach(a => {
-        if (!candidateAssetMeta.has(a.asset_id)) {
+        const prev = candidateAssetMeta.get(a.asset_id);
+        if (!prev) {
           candidateAssetMeta.set(a.asset_id, {
             asset_id: a.asset_id,
             filename: a.original_filename,
@@ -726,6 +884,18 @@ function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
             width: 0,
             height: 0,
             fps: 0,
+            face_count: a.face_count ?? 0,
+            named_face_count: a.named_face_count ?? 0,
+            recognized_people: a.recognized_people ?? [],
+            avg_face_quality: a.avg_face_quality ?? 0,
+          });
+        } else {
+          candidateAssetMeta.set(a.asset_id, {
+            ...prev,
+            face_count: a.face_count ?? prev.face_count,
+            named_face_count: a.named_face_count ?? prev.named_face_count,
+            recognized_people: a.recognized_people ?? prev.recognized_people,
+            avg_face_quality: a.avg_face_quality ?? prev.avg_face_quality,
           });
         }
       });
