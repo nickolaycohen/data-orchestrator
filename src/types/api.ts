@@ -1225,6 +1225,7 @@ export interface CreateSubeventResponse {
 export interface AllGroupingsResponse {
   ok: boolean;
   error?: string;
+  cache_version?: string;
   historical_min: number;
   total_groupings: number;
   moments_count: number;

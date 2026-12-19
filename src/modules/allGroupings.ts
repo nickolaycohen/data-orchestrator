@@ -50,6 +50,10 @@ let allGroupingsPipelineFilter: 'all' | 'v4' | 'personal' | 'older' | 'v3' | 'v2
 let allGroupingsFeaturedKindFilter: 'all' | 'asset' | 'moment' | 'personal' = 'all';
 let allGroupingsCreatorFilter = 'all';
 let allGroupingsSearchQuery = '';
+let allGroupingsPage = 1;
+let allGroupingsPageSize = 50;
+let lastAllGroupingsEtag: string | null = null;
+let lastFilteredGroupingIds: string[] = [];
 let currentNextV4Moment: { item: UnifiedGroupingItem; rank: number } | null = null;
 const expandedUnifiedGroupingIds = new Set<string>();
 const unifiedGroupingAssetsCache = new Map<string, UnifiedGroupingAssetItem[]>();
@@ -121,7 +125,7 @@ export function setupAllGroupingsListeners(initDeps: AllGroupingsDeps): void {
 
   document.getElementById('btn-refresh-all-groupings')?.addEventListener('click', () => {
     unifiedGroupingAssetsCache.clear();
-    void fetchAllUnifiedGroupings(true);
+    void fetchAllUnifiedGroupings(true, true);
   });
 
   document.getElementById('btn-collapse-all-groupings')?.addEventListener('click', () => {
@@ -143,6 +147,7 @@ export function setupAllGroupingsListeners(initDeps: AllGroupingsDeps): void {
       } else {
         allGroupingsSortMode = 'avg_score';
       }
+      allGroupingsPage = 1;
       renderAllUnifiedGroupings();
     });
   });
@@ -151,6 +156,7 @@ export function setupAllGroupingsListeners(initDeps: AllGroupingsDeps): void {
   batchSel?.addEventListener('change', () => {
     const v = batchSel.value;
     allGroupingsBatchFilter = v === '600_plus' || v === 'under_600' ? v : 'all';
+    allGroupingsPage = 1;
     renderAllUnifiedGroupings();
   });
 
@@ -158,6 +164,7 @@ export function setupAllGroupingsListeners(initDeps: AllGroupingsDeps): void {
   libSel?.addEventListener('change', () => {
     const v = libSel.value;
     allGroupingsLibraryFilter = v === 'organizer' || v === 'source_only' ? v : 'all';
+    allGroupingsPage = 1;
     renderAllUnifiedGroupings();
   });
 
@@ -166,12 +173,14 @@ export function setupAllGroupingsListeners(initDeps: AllGroupingsDeps): void {
     const v = pipeSel.value;
     allGroupingsPipelineFilter =
       v === 'v4' || v === 'personal' || v === 'older' || v === 'v3' || v === 'v2' || v === 'v1' ? v : 'all';
+    allGroupingsPage = 1;
     renderAllUnifiedGroupings();
   });
 
   const creatorSel = document.getElementById('all-groupings-creator-filter') as HTMLSelectElement | null;
   creatorSel?.addEventListener('change', () => {
     allGroupingsCreatorFilter = creatorSel.value || 'all';
+    allGroupingsPage = 1;
     renderAllUnifiedGroupings();
   });
 
@@ -182,6 +191,7 @@ export function setupAllGroupingsListeners(initDeps: AllGroupingsDeps): void {
       document.querySelectorAll<HTMLButtonElement>('.all-groupings-featured-btn').forEach(b => {
         b.classList.toggle('active', (b.dataset.featuredKind || 'all') === allGroupingsFeaturedKindFilter);
       });
+      allGroupingsPage = 1;
       renderAllUnifiedGroupings();
     });
   });
@@ -223,6 +233,7 @@ export function setupAllGroupingsListeners(initDeps: AllGroupingsDeps): void {
   const searchInp = document.getElementById('all-groupings-search') as HTMLInputElement | null;
   searchInp?.addEventListener('input', () => {
     allGroupingsSearchQuery = (searchInp.value || '').trim().toLowerCase();
+    allGroupingsPage = 1;
     renderAllUnifiedGroupings();
   });
 }
@@ -235,6 +246,7 @@ export function focusUnifiedGroupingByName(momentName: string): void {
   allGroupingsBatchFilter = 'all';
   allGroupingsCreatorFilter = 'all';
   allGroupingsSearchQuery = cleanName.toLowerCase();
+  allGroupingsPage = 1;
 
   const searchInp = document.getElementById('all-groupings-search') as HTMLInputElement | null;
   if (searchInp) searchInp.value = cleanName;
@@ -329,31 +341,48 @@ function registerUnifiedAssetsForPreview(assets: UnifiedGroupingAssetItem[], gro
   });
 }
 
-export async function fetchAllUnifiedGroupings(force = false): Promise<void> {
+export async function fetchAllUnifiedGroupings(force = false, forceBackend = false): Promise<void> {
   if (isFetchingAllGroupings) return;
-  if (allGroupingsLoaded && !force && allGroupingsData) {
+  if (allGroupingsLoaded && !force && !forceBackend && allGroupingsData) {
     renderAllUnifiedGroupings();
     return;
   }
 
   const listEl = document.getElementById('all-groupings-list');
   const totalBadge = document.getElementById('all-groupings-badge-total');
+  const hasExistingData = Boolean(allGroupingsData);
   isFetchingAllGroupings = true;
-  if (totalBadge) totalBadge.textContent = 'Loading...';
+  if (totalBadge) {
+    totalBadge.textContent = hasExistingData ? '🔄 Refreshing...' : 'Loading...';
+  }
   const stopProg =
-    listEl && !allGroupingsData
+    listEl && !hasExistingData
       ? renderPaneLoadingProgress(listEl, 'Loading unified groupings across all Moment & Batch statuses...', 610)
       : () => {};
 
   try {
-    const res = await fetch('/api/media/planner/all-groupings');
+    const url = forceBackend ? '/api/media/planner/all-groupings?force=1' : '/api/media/planner/all-groupings';
+    const headers: Record<string, string> = {};
+    if (!forceBackend && lastAllGroupingsEtag && hasExistingData) {
+      headers['If-None-Match'] = lastAllGroupingsEtag;
+    }
+    const res = await fetch(url, { headers });
+    if (res.status === 304 && allGroupingsData) {
+      allGroupingsLoaded = true;
+      if (totalBadge) {
+        totalBadge.textContent = `${allGroupingsData.total_groupings} Groupings`;
+      }
+      return;
+    }
     const data: AllGroupingsResponse = await res.json();
     if (!res.ok || !data.ok) {
-      if (listEl) {
+      if (listEl && !hasExistingData) {
         listEl.innerHTML = `<div class="text-red font-mono" style="padding: 1rem;">❌ ${escapeHtml(data.error || `HTTP ${res.status}`)}</div>`;
       }
       return;
     }
+    const respEtag = res.headers.get('etag');
+    lastAllGroupingsEtag = respEtag || (data.cache_version ? `"${data.cache_version}"` : null);
     allGroupingsData = data;
     allGroupingsLoaded = true;
     const histMin = data.historical_min || 0.5315;
@@ -391,11 +420,14 @@ export async function fetchAllUnifiedGroupings(force = false): Promise<void> {
     });
     renderAllUnifiedGroupings();
   } catch (err: any) {
-    if (listEl) {
+    if (listEl && !hasExistingData) {
       listEl.innerHTML = `<div class="text-red font-mono" style="padding: 1rem;">❌ Network error loading groupings: ${escapeHtml(err?.message || 'Unknown error')}</div>`;
     }
   } finally {
     stopProg();
+    if (totalBadge && allGroupingsData && totalBadge.textContent === '🔄 Refreshing...') {
+      totalBadge.textContent = `${allGroupingsData.total_groupings} Groupings`;
+    }
     isFetchingAllGroupings = false;
   }
 }
@@ -504,29 +536,44 @@ function jumpToNextV4Moment(): void {
     );
 
   if (!findCard()) {
-    allGroupingsStatusFilter = 'all';
-    allGroupingsBatchFilter = 'all';
-    allGroupingsLibraryFilter = 'all';
-    allGroupingsPipelineFilter = 'all';
-    allGroupingsFeaturedKindFilter = 'all';
-    allGroupingsCreatorFilter = 'all';
-    allGroupingsSearchQuery = '';
+    const posInFiltered = lastFilteredGroupingIds.indexOf(target.grouping_id);
+    if (posInFiltered >= 0 && allGroupingsPageSize > 0) {
+      allGroupingsPage = Math.floor(posInFiltered / allGroupingsPageSize) + 1;
+      renderAllUnifiedGroupings();
+    } else {
+      allGroupingsStatusFilter = 'all';
+      allGroupingsBatchFilter = 'all';
+      allGroupingsLibraryFilter = 'all';
+      allGroupingsPipelineFilter = 'all';
+      allGroupingsFeaturedKindFilter = 'all';
+      allGroupingsCreatorFilter = 'all';
+      allGroupingsSearchQuery = '';
+      allGroupingsPage = 1;
 
-    const searchInp = document.getElementById('all-groupings-search') as HTMLInputElement | null;
-    if (searchInp) searchInp.value = '';
-    const batchSel = document.getElementById('all-groupings-batch-filter') as HTMLSelectElement | null;
-    if (batchSel) batchSel.value = 'all';
-    const libSel = document.getElementById('all-groupings-library-filter') as HTMLSelectElement | null;
-    if (libSel) libSel.value = 'all';
-    const pipeSel = document.getElementById('all-groupings-pipeline-filter') as HTMLSelectElement | null;
-    if (pipeSel) pipeSel.value = 'all';
-    const creatorSel = document.getElementById('all-groupings-creator-filter') as HTMLSelectElement | null;
-    if (creatorSel) creatorSel.value = 'all';
-    document.querySelectorAll<HTMLButtonElement>('.all-groupings-featured-btn').forEach(b => {
-      b.classList.toggle('active', (b.dataset.featuredKind || 'all') === 'all');
-    });
+      const searchInp = document.getElementById('all-groupings-search') as HTMLInputElement | null;
+      if (searchInp) searchInp.value = '';
+      const batchSel = document.getElementById('all-groupings-batch-filter') as HTMLSelectElement | null;
+      if (batchSel) batchSel.value = 'all';
+      const libSel = document.getElementById('all-groupings-library-filter') as HTMLSelectElement | null;
+      if (libSel) libSel.value = 'all';
+      const pipeSel = document.getElementById('all-groupings-pipeline-filter') as HTMLSelectElement | null;
+      if (pipeSel) pipeSel.value = 'all';
+      const creatorSel = document.getElementById('all-groupings-creator-filter') as HTMLSelectElement | null;
+      if (creatorSel) creatorSel.value = 'all';
+      document.querySelectorAll<HTMLButtonElement>('.all-groupings-featured-btn').forEach(b => {
+        b.classList.toggle('active', (b.dataset.featuredKind || 'all') === 'all');
+      });
 
-    renderAllUnifiedGroupings();
+      renderAllUnifiedGroupings();
+      const posAfterReset = lastFilteredGroupingIds.indexOf(target.grouping_id);
+      if (posAfterReset >= 0 && allGroupingsPageSize > 0) {
+        const targetPage = Math.floor(posAfterReset / allGroupingsPageSize) + 1;
+        if (targetPage !== allGroupingsPage) {
+          allGroupingsPage = targetPage;
+          renderAllUnifiedGroupings();
+        }
+      }
+    }
   }
 
   const card = findCard();
@@ -655,6 +702,7 @@ export function renderAllUnifiedGroupings(): void {
     pillsEl.querySelectorAll<HTMLButtonElement>('[data-grp-status-filter]').forEach(btn => {
       btn.addEventListener('click', () => {
         allGroupingsStatusFilter = btn.dataset.grpStatusFilter || 'all';
+        allGroupingsPage = 1;
         renderAllUnifiedGroupings();
       });
     });
@@ -751,18 +799,77 @@ export function renderAllUnifiedGroupings(): void {
   });
 
   filtered.sort(compareUnifiedGroupings);
+  lastFilteredGroupingIds = filtered.map(g => g.grouping_id);
 
   if (visiblePill) {
     visiblePill.textContent = `${filtered.length} / ${allItems.length} shown`;
   }
 
+  const pagTopEl = document.getElementById('all-groupings-pagination-top');
+  const pagBotEl = document.getElementById('all-groupings-pagination-bottom');
+
   if (!filtered.length) {
+    if (pagTopEl) pagTopEl.style.display = 'none';
+    if (pagBotEl) pagBotEl.style.display = 'none';
     listEl.innerHTML =
       '<div class="text-center text-muted font-mono" style="padding: 1.5rem;">No groupings match the current filters.</div>';
     return;
   }
 
-  listEl.innerHTML = filtered
+  const effectiveSize = allGroupingsPageSize > 0 ? allGroupingsPageSize : Math.max(1, filtered.length);
+  const totalPages = Math.max(1, Math.ceil(filtered.length / effectiveSize));
+  if (allGroupingsPage > totalPages) allGroupingsPage = totalPages;
+  if (allGroupingsPage < 1) allGroupingsPage = 1;
+  const startIdx = (allGroupingsPage - 1) * effectiveSize;
+  const endIdx = Math.min(filtered.length, startIdx + effectiveSize);
+  const pageItems = filtered.slice(startIdx, endIdx);
+
+  const renderPagBar = (el: HTMLElement | null, scrollToTop: boolean): void => {
+    if (!el) return;
+    if (filtered.length <= 25 && allGroupingsPageSize === 50) {
+      el.style.display = 'none';
+      return;
+    }
+    el.style.display = 'flex';
+    el.innerHTML = `
+      <span class="text-muted">Showing <strong class="text-primary">${startIdx + 1}–${endIdx}</strong> of <strong class="text-primary">${filtered.length}</strong></span>
+      <div style="display: inline-flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">
+        <button type="button" class="btn btn-xs btn-outline btn-ugrp-page" data-page="1" ${allGroupingsPage <= 1 ? 'disabled' : ''}>« First</button>
+        <button type="button" class="btn btn-xs btn-outline btn-ugrp-page" data-page="${allGroupingsPage - 1}" ${allGroupingsPage <= 1 ? 'disabled' : ''}>‹ Prev</button>
+        <span style="padding: 0 0.3rem;">Page <strong>${allGroupingsPage}</strong> / ${totalPages}</span>
+        <button type="button" class="btn btn-xs btn-outline btn-ugrp-page" data-page="${allGroupingsPage + 1}" ${allGroupingsPage >= totalPages ? 'disabled' : ''}>Next ›</button>
+        <button type="button" class="btn btn-xs btn-outline btn-ugrp-page" data-page="${totalPages}" ${allGroupingsPage >= totalPages ? 'disabled' : ''}>Last »</button>
+        <select class="form-control form-control-sm ugrp-page-size-select" style="width: auto; margin-top: 0; padding: 0.16rem 0.4rem; font-size: 0.7rem;" title="Cards per page">
+          <option value="25"${allGroupingsPageSize === 25 ? ' selected' : ''}>25 / page</option>
+          <option value="50"${allGroupingsPageSize === 50 ? ' selected' : ''}>50 / page</option>
+          <option value="100"${allGroupingsPageSize === 100 ? ' selected' : ''}>100 / page</option>
+          <option value="0"${allGroupingsPageSize === 0 ? ' selected' : ''}>All (${filtered.length})</option>
+        </select>
+      </div>
+    `;
+    el.querySelectorAll<HTMLButtonElement>('.btn-ugrp-page').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const nextP = Number(btn.dataset.page);
+        if (Number.isNaN(nextP) || nextP < 1 || nextP > totalPages || nextP === allGroupingsPage) return;
+        allGroupingsPage = nextP;
+        renderAllUnifiedGroupings();
+        if (scrollToTop) {
+          document.getElementById('all-groupings-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      });
+    });
+    const szSel = el.querySelector<HTMLSelectElement>('.ugrp-page-size-select');
+    szSel?.addEventListener('change', () => {
+      const nextSz = Number(szSel.value);
+      allGroupingsPageSize = Number.isNaN(nextSz) ? 50 : nextSz;
+      allGroupingsPage = 1;
+      renderAllUnifiedGroupings();
+    });
+  };
+  renderPagBar(pagTopEl, false);
+  renderPagBar(pagBotEl, true);
+
+  listEl.innerHTML = pageItems
     .map((g, idx) => {
       const isPersonalAlbum = Boolean(g.is_personal_album);
       const isExpanded = expandedUnifiedGroupingIds.has(g.grouping_id);
@@ -1231,7 +1338,7 @@ export function renderAllUnifiedGroupings(): void {
         <div class="unified-grouping-card${isExpanded ? ' expanded' : ''}" data-grouping-id="${escapeHtml(g.grouping_id)}">
           <div class="unified-grouping-header" data-toggle-grouping-id="${escapeHtml(g.grouping_id)}">
             <div class="unified-grouping-left">
-              <span class="font-mono text-muted" style="font-size: 0.72rem; min-width: 34px; padding-top: 0.1rem;">${isExpanded ? '▾' : '▸'} #${idx + 1}</span>
+              <span class="font-mono text-muted" style="font-size: 0.72rem; min-width: 34px; padding-top: 0.1rem;">${isExpanded ? '▾' : '▸'} #${startIdx + idx + 1}</span>
               <div style="min-width: 0; flex: 1;">
                 <div style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap;">
                   <strong style="font-size: 0.85rem; color: var(--text-primary);">${escapeHtml(g.name)}</strong>
@@ -1292,7 +1399,7 @@ export function renderAllUnifiedGroupings(): void {
   const itemById = new Map<string, UnifiedGroupingItem>();
   filtered.forEach(g => itemById.set(g.grouping_id, g));
 
-  filtered.forEach(g => {
+  pageItems.forEach(g => {
     if (expandedUnifiedGroupingIds.has(g.grouping_id) && unifiedGroupingAssetsCache.has(g.grouping_id)) {
       const bodyEl = listEl.querySelector<HTMLElement>(
         `.unified-grouping-body[data-grouping-body-id="${CSS.escape(g.grouping_id)}"]`

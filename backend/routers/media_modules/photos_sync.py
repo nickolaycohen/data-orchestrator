@@ -249,6 +249,15 @@ def _resolve_source_originals_map(cur: sqlite3.Cursor, asset_ids: list[str]) -> 
 
 
 _live_organizer_photos_album_keys: Optional[set[tuple[str, str]]] = None
+_reconcile_org_cache: dict = {"fp": None, "mapped": None, "folders": None, "live_keys": None}
+
+
+def _stat_sig(path: Path) -> tuple[int, int]:
+    try:
+        st = path.stat()
+        return (int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return (0, 0)
 
 
 def get_live_organizer_photos_album_keys() -> Optional[set[tuple[str, str]]]:
@@ -258,14 +267,45 @@ def get_live_organizer_photos_album_keys() -> Optional[set[tuple[str, str]]]:
 
 def _reconcile_organizer_albums_from_photos_db(
     cur: sqlite3.Cursor,
+    force: bool = False,
 ) -> tuple[set[str], dict[str, list[dict]]]:
     """Read live folders/albums from Media Organizer.photoslibrary/database/Photos.sqlite (read-only),
     self-heal any missing 'organizer'-scoped rows in media_organizer.db, and return
     (mapped_source_asset_ids, source_asset_id -> list of Media Organizer folder dicts).
     """
     global _live_organizer_photos_album_keys
-    _live_organizer_photos_album_keys = None
     _media_mod._ensure_organizer_library_tables(cur)
+
+    org_path = _media_mod._resolve_organizer_library_path()
+    org_db = org_path / "database" / "Photos.sqlite"
+    org_db_wal = org_path / "database" / "Photos.sqlite-wal"
+    try:
+        oam_sig = cur.execute("SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM organizer_asset_map").fetchone()
+    except sqlite3.OperationalError:
+        oam_sig = (0, 0)
+    try:
+        moa_sig = cur.execute(
+            "SELECT COUNT(*), COALESCE(SUM(asset_count), 0) FROM media_organizer_albums WHERE LOWER(COALESCE(library_scope, 'all_media')) = 'organizer'"
+        ).fetchone()
+    except sqlite3.OperationalError:
+        moa_sig = (0, 0)
+    rec_fp = (
+        str(org_db),
+        _stat_sig(org_db),
+        _stat_sig(org_db_wal),
+        tuple(oam_sig or (0, 0)),
+        tuple(moa_sig or (0, 0)),
+    )
+    if (
+        not force
+        and _reconcile_org_cache.get("fp") == rec_fp
+        and _reconcile_org_cache.get("mapped") is not None
+        and _reconcile_org_cache.get("folders") is not None
+    ):
+        _live_organizer_photos_album_keys = _reconcile_org_cache["live_keys"]
+        return _reconcile_org_cache["mapped"], _reconcile_org_cache["folders"]
+
+    _live_organizer_photos_album_keys = None
     org_to_src: dict[str, str] = {}
     mapped_src_aids: set[str] = set()
     for src_id, org_uuid in cur.execute(
@@ -276,8 +316,6 @@ def _reconcile_organizer_albums_from_photos_db(
             org_to_src[clean_u] = str(src_id).strip()
             mapped_src_aids.add(str(src_id).strip())
 
-    org_path = _media_mod._resolve_organizer_library_path()
-    org_db = org_path / "database" / "Photos.sqlite"
     dirty_db = False
 
     if _media_mod._is_valid_photos_library(org_path) and org_db.is_file():
@@ -523,6 +561,28 @@ def _reconcile_organizer_albums_from_photos_db(
                 )
     except sqlite3.OperationalError:
         pass
+
+    # Recompute post-commit fingerprint so immediate follow-up calls hit the cache
+    try:
+        oam_sig_post = cur.execute("SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM organizer_asset_map").fetchone()
+    except sqlite3.OperationalError:
+        oam_sig_post = (0, 0)
+    try:
+        moa_sig_post = cur.execute(
+            "SELECT COUNT(*), COALESCE(SUM(asset_count), 0) FROM media_organizer_albums WHERE LOWER(COALESCE(library_scope, 'all_media')) = 'organizer'"
+        ).fetchone()
+    except sqlite3.OperationalError:
+        moa_sig_post = (0, 0)
+    _reconcile_org_cache["fp"] = (
+        str(org_db),
+        _stat_sig(org_db),
+        _stat_sig(org_db_wal),
+        tuple(oam_sig_post or (0, 0)),
+        tuple(moa_sig_post or (0, 0)),
+    )
+    _reconcile_org_cache["mapped"] = mapped_src_aids
+    _reconcile_org_cache["folders"] = org_folders_by_src_aid
+    _reconcile_org_cache["live_keys"] = _live_organizer_photos_album_keys
 
     return mapped_src_aids, org_folders_by_src_aid
 

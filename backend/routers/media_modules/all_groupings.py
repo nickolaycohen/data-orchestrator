@@ -1,28 +1,121 @@
 """Unified All Groupings [G] Aggregation endpoints."""
 
+import hashlib
 import json
 import math
 import os
 import sqlite3
 from datetime import datetime
+from pathlib import Path
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request, Response
+from fastapi.responses import JSONResponse
 
 router = APIRouter()
 
 from backend.routers import media as m
 
+_perf_indexes_ensured_dbs: set[str] = set()
+_all_groupings_cache: dict = {"fp": None, "etag": None, "payload": None}
+_all_groupings_cache_epoch: int = 0
+
+
+def invalidate_all_groupings_cache() -> None:
+    """Bump cache epoch so the next /planner/all-groupings request rebuilds."""
+    global _all_groupings_cache_epoch
+    _all_groupings_cache_epoch += 1
+    _all_groupings_cache["fp"] = None
+    _all_groupings_cache["etag"] = None
+    _all_groupings_cache["payload"] = None
+
+
+def _safe_stat_sig(path: Path) -> tuple[int, int]:
+    try:
+        st = path.stat()
+        return (int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return (0, 0)
+
+
+def _compute_all_groupings_fingerprint(lacie_mounted: bool, pub_lacie_mounted: bool) -> tuple[str, str]:
+    db_path = m.MEDIA_DB_PATH
+    db_wal = Path(f"{db_path}-wal") if db_path else None
+    try:
+        org_path = m._resolve_organizer_library_path()
+        org_db = org_path / "database" / "Photos.sqlite"
+        org_wal = org_path / "database" / "Photos.sqlite-wal"
+    except Exception:
+        org_db = Path("")
+        org_wal = Path("")
+    parts = [
+        str(db_path or ""),
+        str(_safe_stat_sig(db_path) if db_path else (0, 0)),
+        str(_safe_stat_sig(db_wal) if db_wal else (0, 0)),
+        str(_safe_stat_sig(org_db) if str(org_db) else (0, 0)),
+        str(_safe_stat_sig(org_wal) if str(org_wal) else (0, 0)),
+        str(int(bool(lacie_mounted))),
+        str(int(bool(pub_lacie_mounted))),
+        str(_all_groupings_cache_epoch),
+    ]
+    raw_fp = "|".join(parts)
+    etag = f'"{hashlib.sha1(raw_fp.encode("utf-8")).hexdigest()[:16]}"'
+    return raw_fp, etag
+
+
+def _ensure_groupings_perf_indexes(conn: sqlite3.Connection) -> None:
+    if not m.MEDIA_DB_PATH:
+        return
+    db_key = str(m.MEDIA_DB_PATH)
+    if db_key in _perf_indexes_ensured_dbs:
+        return
+    stmts = (
+        "CREATE INDEX IF NOT EXISTS idx_zea_zasset ON ZEXTENDEDATTRIBUTES(ZASSET)",
+        "CREATE INDEX IF NOT EXISTS idx_assets_active_moment ON assets(removed_from_source, MomentsAlbumName)",
+        "CREATE INDEX IF NOT EXISTS idx_moment_tags_moment_lc ON moment_tags(TRIM(LOWER(moment_name)), id)",
+        "CREATE INDEX IF NOT EXISTS idx_assets_has_tags_json ON assets(asset_id) WHERE tags_metadata_json IS NOT NULL AND tags_metadata_json != ''",
+    )
+    created_any = False
+    for sql in stmts:
+        try:
+            conn.execute(sql)
+            created_any = True
+        except sqlite3.OperationalError:
+            pass
+    if created_any:
+        try:
+            conn.commit()
+        except Exception:
+            pass
+    _perf_indexes_ensured_dbs.add(db_key)
+
 
 @router.get("/planner/all-groupings")
-def get_all_unified_groupings():
+def get_all_unified_groupings(request: Request, force: bool = False):
     """Return a unified view of ALL Groupings (Assigned Moments M100-M500 + Unassigned Clusters) ordered by average score."""
     if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}
+
+    lacie_mounted = m._safe_is_dir(m.CURATED_LACIE_DIR)
+    pub_lacie_root = m._get_published_lacie_dir()
+    pub_lacie_mounted = m._safe_is_dir(pub_lacie_root)
+    req_fp, req_etag = _compute_all_groupings_fingerprint(lacie_mounted, pub_lacie_mounted)
+    if not force and _all_groupings_cache.get("fp") == req_fp and _all_groupings_cache.get("payload") is not None:
+        inm = (request.headers.get("if-none-match") or "").strip()
+        if inm == req_etag:
+            return Response(
+                status_code=304,
+                headers={"ETag": req_etag, "Cache-Control": "no-cache", "X-Cache": "HIT-304"},
+            )
+        return JSONResponse(
+            content=_all_groupings_cache["payload"],
+            headers={"ETag": req_etag, "Cache-Control": "no-cache", "X-Cache": "HIT"},
+        )
 
     try:
         conn = sqlite3.connect(str(m.MEDIA_DB_PATH), timeout=25)
         conn.execute("PRAGMA busy_timeout = 25000")
         try:
+            _ensure_groupings_perf_indexes(conn)
             cur = conn.cursor()
             cur.execute("SELECT MIN(threshold_score) FROM threshold_history WHERE threshold_score > 0.0")
             min_row = cur.fetchone()
@@ -54,7 +147,7 @@ def get_all_unified_groupings():
                 pass
 
             # 3. Album memberships across Apple Photos (Media Organizer target library + All-Media source library)
-            mapped_src_aids, org_folders_by_src_aid = m._reconcile_organizer_albums_from_photos_db(cur)
+            mapped_src_aids, org_folders_by_src_aid = m._reconcile_organizer_albums_from_photos_db(cur, force=force)
             from . import photos_sync
 
             live_org_album_keys = photos_sync.get_live_organizer_photos_album_keys()
@@ -364,15 +457,19 @@ def get_all_unified_groupings():
                     """
                     SELECT
                         a.asset_id,
-                        COALESCE(v.original_filename, a.original_filename, ''),
-                        COALESCE(v.score_normalized, 0.0),
-                        COALESCE(v.date_created_utc, a.date_created_utc, ''),
-                        COALESCE(a.month, substr(COALESCE(v.date_created_utc, a.date_created_utc, ''), 1, 7), ''),
+                        COALESCE(a.original_filename, ''),
+                        CASE WHEN a.ignore_continuity_check = 0 OR a.ignore_continuity_check IS NULL THEN
+                            (COALESCE(a.aesthetic_score, 0) * 0.875)
+                            + (COALESCE(a.google_favorite, 0) * 0.125)
+                            + (COALESCE(a.apple_photos_monthly_selection, 0) * 0.15)
+                            + (COALESCE(a.mobile_apple_photos_featured_photos, 0) * 0.15)
+                        ELSE 0.0 END,
+                        COALESCE(a.date_created_utc, ''),
+                        COALESCE(a.month, substr(COALESCE(a.date_created_utc, ''), 1, 7), ''),
                         COALESCE(a.MomentsAlbumName, ''),
                         COALESCE(za.ZKIND, 0),
                         COALESCE(NULLIF(TRIM(a.resolved_camera_model), ''), ze.ZCAMERAMODEL, a.carrier_device, '')
                     FROM assets a
-                    LEFT JOIN ranked_assets_view v ON v.asset_id = a.asset_id
                     LEFT JOIN ZASSET za ON za.ZUUID = a.asset_id
                     LEFT JOIN ZEXTENDEDATTRIBUTES ze ON ze.ZASSET = za.Z_PK
                     WHERE COALESCE(za.ZTRASHEDSTATE, 0) = 0
@@ -384,15 +481,19 @@ def get_all_unified_groupings():
                     """
                     SELECT
                         a.asset_id,
-                        COALESCE(v.original_filename, a.original_filename, ''),
-                        COALESCE(v.score_normalized, 0.0),
-                        COALESCE(v.date_created_utc, a.date_created_utc, ''),
-                        COALESCE(a.month, substr(COALESCE(v.date_created_utc, a.date_created_utc, ''), 1, 7), ''),
+                        COALESCE(a.original_filename, ''),
+                        CASE WHEN a.ignore_continuity_check = 0 OR a.ignore_continuity_check IS NULL THEN
+                            (COALESCE(a.aesthetic_score, 0) * 0.875)
+                            + (COALESCE(a.google_favorite, 0) * 0.125)
+                            + (COALESCE(a.apple_photos_monthly_selection, 0) * 0.15)
+                            + (COALESCE(a.mobile_apple_photos_featured_photos, 0) * 0.15)
+                        ELSE 0.0 END,
+                        COALESCE(a.date_created_utc, ''),
+                        COALESCE(a.month, substr(COALESCE(a.date_created_utc, ''), 1, 7), ''),
                         COALESCE(a.MomentsAlbumName, ''),
                         0,
                         COALESCE(NULLIF(TRIM(a.resolved_camera_model), ''), a.carrier_device, '')
                     FROM assets a
-                    LEFT JOIN ranked_assets_view v ON v.asset_id = a.asset_id
                     """
                 ).fetchall()
 
@@ -410,9 +511,6 @@ def get_all_unified_groupings():
                     moments_col_aids_by_lc.setdefault(lc, set()).add(aid)
 
             tag_status_by_lc, tagged_aids = m._load_moment_tagging_status_map(cur)
-            lacie_mounted = m._safe_is_dir(m.CURATED_LACIE_DIR)
-            pub_lacie_root = m._get_published_lacie_dir()
-            pub_lacie_mounted = m._safe_is_dir(pub_lacie_root)
             now_local = datetime.now()
 
             m._ensure_deduped_moment_groups_table(cur)
@@ -1559,8 +1657,10 @@ def get_all_unified_groupings():
                 key=lambda c: (1 if c == "Shared/Other" else 0, -creator_group_counts[c], c.lower()),
             )
 
-            return {
+            post_fp, post_etag = _compute_all_groupings_fingerprint(lacie_mounted, pub_lacie_mounted)
+            payload = {
                 "ok": True,
+                "cache_version": post_etag.strip('"'),
                 "historical_min": round(hist_min, 4),
                 "total_groupings": len(unified_groupings),
                 "moments_count": moments_cnt,
@@ -1573,6 +1673,13 @@ def get_all_unified_groupings():
                 "available_creators": available_creators,
                 "groupings": unified_groupings,
             }
+            _all_groupings_cache["fp"] = post_fp
+            _all_groupings_cache["etag"] = post_etag
+            _all_groupings_cache["payload"] = payload
+            return JSONResponse(
+                content=payload,
+                headers={"ETag": post_etag, "Cache-Control": "no-cache", "X-Cache": "MISS"},
+            )
         finally:
             conn.close()
     except Exception as e:
