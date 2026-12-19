@@ -158,10 +158,167 @@ export function setupExecutorMonitor(deps: ExecutorMonitorDeps = {}): void {
       if (origText) btn.textContent = origText;
     }
   });
+
+  const sendFaceControl = async (action: 'start' | 'stop' | 'restart'): Promise<void> => {
+    const scopeSel = document.getElementById('face-engine-scope') as HTMLSelectElement | null;
+    const scope = scopeSel?.value || 'moments_qualified';
+    const feedbackEl = document.getElementById('face-engine-feedback');
+    const btnIds = ['btn-face-engine-start', 'btn-face-engine-restart', 'btn-face-engine-stop'];
+    btnIds.forEach(id => {
+      const b = document.getElementById(id) as HTMLButtonElement | null;
+      if (b) b.disabled = true;
+    });
+    if (feedbackEl) {
+      feedbackEl.style.display = 'block';
+      feedbackEl.textContent = `⏳ Face engine action (${action}${action !== 'stop' ? ` · ${scope}` : ''})…`;
+    }
+    try {
+      const res = await fetch('/api/media/faces/control', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, scope })
+      });
+      const data = await res.json();
+      if (feedbackEl) {
+        feedbackEl.textContent = data.ok ? `✅ ${data.message}` : `❌ ${data.message || data.error || 'Action failed'}`;
+      }
+      await fetchFaceEngineStatus();
+    } catch (err) {
+      if (feedbackEl) {
+        feedbackEl.textContent = `❌ ${err instanceof Error ? err.message : String(err)}`;
+      }
+    } finally {
+      btnIds.forEach(id => {
+        const b = document.getElementById(id) as HTMLButtonElement | null;
+        if (b) b.disabled = false;
+      });
+    }
+  };
+  document.getElementById('btn-face-engine-start')?.addEventListener('click', () => void sendFaceControl('start'));
+  document.getElementById('btn-face-engine-restart')?.addEventListener('click', () => void sendFaceControl('restart'));
+  document.getElementById('btn-face-engine-stop')?.addEventListener('click', () => void sendFaceControl('stop'));
+}
+
+function formatEtaShort(sec?: number | null): string {
+  if (typeof sec !== 'number' || !Number.isFinite(sec) || sec <= 0) return '—';
+  const s = Math.round(sec);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${s % 60}s`;
+  const h = Math.floor(m / 60);
+  return `${h}h ${m % 60}m`;
+}
+
+export async function fetchFaceEngineStatus(): Promise<void> {
+  const pill = document.getElementById('face-engine-state-pill');
+  if (!pill) return;
+  try {
+    const res = await fetch('/api/media/faces/status');
+    const data = await res.json();
+    if (!data?.ok) return;
+
+    const isRunning = Boolean(data.is_running);
+    const st = String(data.status || 'IDLE').toUpperCase();
+    const tel = data.telemetry || {};
+    const stats = data.stats || {};
+
+    if (isRunning) {
+      pill.className = 'badge badge-xs badge-cyan pulse';
+      pill.textContent = `👥 RUNNING${data.pid ? ` (PID: ${data.pid})` : ''}`;
+    } else if (st === 'COMPLETED') {
+      pill.className = 'badge badge-xs badge-green';
+      pill.textContent = '✅ COMPLETED';
+    } else if (st === 'STOPPED') {
+      pill.className = 'badge badge-xs badge-amber';
+      pill.textContent = '⏸ STOPPED (Resumable)';
+    } else if (st === 'ERROR') {
+      pill.className = 'badge badge-xs badge-red';
+      pill.textContent = '❌ ERROR';
+    } else {
+      pill.className = 'badge badge-xs badge-outline';
+      pill.textContent = '⚪ IDLE';
+    }
+
+    const btnStart = document.getElementById('btn-face-engine-start');
+    const btnRestart = document.getElementById('btn-face-engine-restart');
+    const btnStop = document.getElementById('btn-face-engine-stop');
+    if (btnStart) {
+      btnStart.style.display = isRunning ? 'none' : 'inline-flex';
+      btnStart.textContent = stats.scanned_photos > 0 ? '▶ Resume' : '▶ Start';
+    }
+    if (btnRestart) btnRestart.style.display = isRunning ? 'inline-flex' : 'none';
+    if (btnStop) btnStop.style.display = isRunning ? 'inline-flex' : 'none';
+
+    const scopeSel = document.getElementById('face-engine-scope') as HTMLSelectElement | null;
+    const selectedScope = scopeSel?.value || tel.scope || 'moments_qualified';
+    const isAllScope = (isRunning ? tel.scope : selectedScope) === 'all';
+    const denom = isRunning && tel.total_target > 0
+      ? Number(tel.total_target)
+      : isAllScope
+        ? Number(stats.total_active_photos || 0)
+        : Number(stats.moments_qualified_total || 0);
+    const done = isRunning && tel.total_target > 0
+      ? Number(tel.already_scanned || 0) + Number(tel.processed_this_run || 0)
+      : isAllScope
+        ? Number(stats.scanned_photos || 0)
+        : Number(stats.moments_qualified_scanned || 0);
+    const pct = denom > 0 ? Math.min(100, (done / denom) * 100) : 0;
+
+    const barEl = document.getElementById('face-engine-progress-bar');
+    const pctEl = document.getElementById('face-engine-progress-pct');
+    const lblEl = document.getElementById('face-engine-progress-label');
+    const subEl = document.getElementById('face-engine-progress-subtext');
+    if (barEl) barEl.style.width = `${pct.toFixed(1)}%`;
+    if (pctEl) pctEl.textContent = `${pct.toFixed(1)}%`;
+    if (lblEl) {
+      lblEl.textContent = isAllScope ? 'Full Archive Scan Coverage' : 'Moments + Qualified Scan Coverage';
+    }
+    if (subEl) {
+      if (isRunning) {
+        const rateTxt = tel.rate_ips ? `${Number(tel.rate_ips).toFixed(1)} img/s` : 'warming up…';
+        const etaTxt = formatEtaShort(tel.eta_seconds);
+        const fnTxt = tel.current_filename ? ` · ${tel.current_filename}` : '';
+        subEl.textContent = `${done.toLocaleString()} / ${denom.toLocaleString()} · ${rateTxt} · ETA ${etaTxt}${fnTxt}`;
+      } else {
+        subEl.textContent = tel.last_message || `${done.toLocaleString()} / ${denom.toLocaleString()} scanned`;
+      }
+    }
+
+    const mScan = document.getElementById('face-metric-scanned');
+    const mScanSub = document.getElementById('face-metric-scanned-sub');
+    const mFaces = document.getElementById('face-metric-faces');
+    const mNamed = document.getElementById('face-metric-named');
+    const mNamedSub = document.getElementById('face-metric-named-sub');
+    const mProtos = document.getElementById('face-metric-protos');
+    const mProtosSub = document.getElementById('face-metric-protos-sub');
+
+    if (mScan) mScan.textContent = Number(stats.scanned_photos || 0).toLocaleString();
+    if (mScanSub) {
+      mScanSub.textContent = `${Number(stats.moments_qualified_scanned || 0).toLocaleString()} / ${Number(stats.moments_qualified_total || 0).toLocaleString()} Moments+Qual`;
+    }
+    if (mFaces) mFaces.textContent = Number(stats.total_faces || 0).toLocaleString();
+    if (mNamed) mNamed.textContent = Number(stats.named_faces || 0).toLocaleString();
+    if (mNamedSub) {
+      const fPct = stats.total_faces > 0 ? ((stats.named_faces / stats.total_faces) * 100).toFixed(1) : '0.0';
+      mNamedSub.textContent = `${fPct}% matched to a person`;
+    }
+    if (mProtos) mProtos.textContent = Number(stats.protos_count ?? stats.prototypes_count ?? 0).toLocaleString();
+    if (mProtosSub) {
+      mProtosSub.textContent = `${Number(stats.unique_people_count || 0).toLocaleString()} people across decades`;
+    }
+
+    const logEl = document.getElementById('face-engine-latest-log');
+    if (logEl) {
+      logEl.textContent = data.latest_log || 'No runs yet — reading logs/extract_faces.log...';
+    }
+  } catch (err) {
+    console.warn('Face engine status fetch failed:', err);
+  }
 }
 
 // 2b. Media Scheduler & Executor Monitor
 export async function fetchExecutorMonitor(): Promise<void> {
+  void fetchFaceEngineStatus();
   try {
     const res = await fetch('/api/media/executor-monitor');
     const data = await res.json();

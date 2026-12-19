@@ -1239,6 +1239,48 @@ export interface AllGroupingsResponse {
   groupings: UnifiedGroupingItem[];
 }
 
+export interface FaceRankedPersonDetail {
+  name: string;
+  confidence: number;
+  manual_verified: boolean;
+}
+
+export interface FaceRankedAssetItem {
+  rank: number;
+  asset_id: string;
+  original_filename: string;
+  score_normalized: number;
+  people_rank_score: number;
+  date_created_utc: string;
+  month: string;
+  device: string;
+  moment_name: string;
+  face_count: number;
+  named_face_count: number;
+  recognized_people: string[];
+  matched_people_details: FaceRankedPersonDetail[];
+  avg_face_quality: number;
+  scanned_at_utc: string;
+  has_faces: boolean;
+  width?: number;
+  height?: number;
+  orientation?: 'portrait' | 'landscape' | 'square' | 'unknown';
+}
+
+export interface FaceRankedAssetsResponse {
+  ok: boolean;
+  error?: string;
+  scanned_total: number;
+  with_faces_total: number;
+  named_total: number;
+  unnamed_total: number;
+  filtered_total: number;
+  limit: number;
+  offset: number;
+  people_counts: Array<{ name: string; count: number }>;
+  items: FaceRankedAssetItem[];
+}
+
 export interface GroupingAssetsResponse {
   ok: boolean;
   error?: string;

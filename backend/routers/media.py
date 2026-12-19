@@ -1521,6 +1521,9 @@ router.include_router(_sharing_contacts_router)
 from backend.routers.media_modules.executor_metrics import router as _executor_metrics_router
 
 router.include_router(_executor_metrics_router)
+from backend.routers.media_modules.face_recognition import router as _face_recognition_router
+
+router.include_router(_face_recognition_router)
 
 from backend.routers.media_modules.media_metrics import router as _media_metrics_router
 

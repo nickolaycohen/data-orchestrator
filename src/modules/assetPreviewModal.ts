@@ -1168,6 +1168,97 @@ function renderCleanupPreviewAsset(assetId: string): void {
     faceRankEl.textContent = activeRankTip;
     faceRankEl.style.color = activeFaceBd.hasFaces ? '#38bdf8' : 'var(--text-muted)';
   }
+  const facesAssignEl = document.getElementById('cleanup-preview-faces-assign');
+  if (facesAssignEl) {
+    facesAssignEl.innerHTML = '';
+    if (!isVideo) {
+      void fetch(`/api/media/faces/asset/${encodeURIComponent(assetId)}`)
+        .then(r => r.json())
+        .then((fdata: any) => {
+          if (previewModalAssetId !== assetId || !fdata?.ok) return;
+          const faces: any[] = fdata.faces || [];
+          const knownPeople: string[] = fdata.known_people || [];
+          if (!faces.length) {
+            facesAssignEl.innerHTML = fdata.scanned
+              ? '<span class="font-mono text-muted" style="font-size: 0.68rem;">InsightFace: 0 faces detected</span>'
+              : '<span class="font-mono text-muted" style="font-size: 0.68rem;">Not yet scanned by InsightFace (run in Background Processes tab)</span>';
+            return;
+          }
+          const datalistId = 'cleanup-preview-known-people-list';
+          const datalistHtml = `<datalist id="${datalistId}">${knownPeople.map(p => `<option value="${escapeHtml(p)}"></option>`).join('')}</datalist>`;
+          facesAssignEl.innerHTML =
+            datalistHtml +
+            faces
+              .map(f => {
+                const qualPct = Math.round((f.face_quality || 0) * 100);
+                const confTxt = f.person_name
+                  ? f.manual_verified
+                    ? '✓ verified'
+                    : `${Math.round((f.match_confidence || 0) * 100)}%`
+                  : 'unnamed';
+                return `
+                  <div class="font-mono" data-face-chip="${f.id}" style="display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.2rem 0.42rem; border-radius: 6px; background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.3); font-size: 0.68rem;">
+                    <span>#${Number(f.face_idx) + 1} · Q${qualPct}% · <em>${escapeHtml(confTxt)}</em></span>
+                    <input type="text" list="${datalistId}" class="form-control form-control-sm face-assign-input" data-face-id="${f.id}" value="${escapeHtml(f.person_name || '')}" placeholder="Assign name…" style="width: 118px; margin-top: 0; padding: 0.1rem 0.3rem; font-size: 0.68rem;" />
+                    <button type="button" class="btn btn-xs btn-cyan btn-face-assign-save" data-face-id="${f.id}" title="Save face identity, update multi-decade prototype &amp; re-match archive">✓</button>
+                  </div>
+                `;
+              })
+              .join('') +
+            '<span class="font-mono text-muted" id="cleanup-preview-face-assign-msg" style="font-size: 0.68rem;"></span>';
+
+          facesAssignEl.querySelectorAll<HTMLButtonElement>('.btn-face-assign-save').forEach(btn => {
+            btn.addEventListener('click', async () => {
+              const fid = Number(btn.dataset.faceId);
+              const inp = facesAssignEl.querySelector<HTMLInputElement>(`.face-assign-input[data-face-id="${fid}"]`);
+              const msgEl = document.getElementById('cleanup-preview-face-assign-msg');
+              const personName = (inp?.value || '').trim();
+              btn.disabled = true;
+              if (msgEl) msgEl.textContent = 'Saving & rematching…';
+              try {
+                const res = await fetch('/api/media/faces/assign', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ asset_id: assetId, face_id: fid, person_name: personName })
+                });
+                const saved = await res.json();
+                if (!saved.ok) {
+                  if (msgEl) msgEl.textContent = `❌ ${saved.error || 'Failed'}`;
+                } else {
+                  previewModalMutated = true;
+                  const extraMatch = saved.newly_matched_count > 0 ? ` · +${saved.newly_matched_count} photo(s) matched!` : '';
+                  if (msgEl) msgEl.textContent = `✓ ${personName || 'Cleared'}${extraMatch}`;
+                  const meta = candidateAssetMeta.get(assetId);
+                  if (meta) {
+                    const updatedNames = Array.from(
+                      facesAssignEl.querySelectorAll<HTMLInputElement>('.face-assign-input')
+                    )
+                      .map(el => el.value.trim())
+                      .filter(Boolean);
+                    meta.recognized_people = Array.from(new Set(updatedNames)).sort((a, b) => a.localeCompare(b));
+                    meta.named_face_count = meta.recognized_people.length;
+                    meta.face_count = Math.max(meta.face_count || 0, faces.length);
+                    const updatedTip = formatPeopleRankTooltip(meta);
+                    if (faceRankEl) {
+                      faceRankEl.textContent = updatedTip;
+                      faceRankEl.style.color = '#38bdf8';
+                    }
+                    syncPreviewSelectionControls();
+                  }
+                }
+              } catch (err) {
+                if (msgEl) msgEl.textContent = `❌ ${err instanceof Error ? err.message : String(err)}`;
+              } finally {
+                btn.disabled = false;
+              }
+            });
+          });
+        })
+        .catch(() => {
+          // silently ignore if offline
+        });
+    }
+  }
   if (momEl) momEl.textContent = c.assigned_moment || '—';
   if (uuidEl) uuidEl.textContent = `Asset UUID: ${c.asset_id}`;
 

@@ -10,6 +10,7 @@ import { setupPruneOrganizerModal } from './pruneOrganizerModal.ts';
 import { openShareMomentModal } from './publishModal.ts';
 import { openSplitSubeventsModal, removeSplitUmbrellaAlbum } from './splitSubeventsModal.ts';
 import { refreshTopRatedAssetsIfActive, setupTopRatedAssetsPane } from './topRatedAssetsPane.ts';
+import { setupFaceRecognitionPane } from './faceRecognitionPane.ts';
 import { refreshHistoricalFeaturedIfActive, setupHistoricalFeaturedPane } from './historicalFeaturedPane.ts';
 import {
   deleteOrganizerMomentGrouping,
@@ -224,6 +225,7 @@ export function setupAllGroupingsListeners(initDeps: AllGroupingsDeps): void {
     focusUnifiedGroupingByName,
     () => fetchAllUnifiedGroupings(true)
   );
+  setupFaceRecognitionPane(focusUnifiedGroupingByName);
   setupHistoricalFeaturedPane(
     deps.openResolveDisjointModal,
     focusUnifiedGroupingByName,

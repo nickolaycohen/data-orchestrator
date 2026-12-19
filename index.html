@@ -1014,6 +1014,77 @@
           </div>
         </div>
 
+        <!-- Face Recognition Results — People-Ranked Assets Pane (Mode [G]) -->
+        <div class="card mb-4" id="face-recognition-pane-card" style="display: none;">
+          <div class="card-header" style="padding: 0.75rem 1rem; gap: 0.75rem;">
+            <div style="display: flex; align-items: center; gap: 0.75rem; min-width: 0; flex: 1 1 auto;">
+              <div class="action-icon icon-cyan"
+                style="width: 34px; height: 34px; font-size: 1.05rem; display: flex; align-items: center; justify-content: center; border-radius: 8px; flex-shrink: 0;">
+                👥</div>
+              <div style="min-width: 0;">
+                <h3 style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; font-size: 0.96rem;">
+                  Face Recognition Results — People-Ranked Assets
+                  <span class="badge badge-xs badge-outline font-mono" id="face-pane-badge-scanned">— scanned</span>
+                  <span class="badge badge-xs badge-cyan font-mono" id="face-pane-badge-faces">— with faces</span>
+                  <span class="badge badge-xs badge-green font-mono" id="face-pane-badge-named">— named</span>
+                  <span class="badge badge-xs badge-amber font-mono" id="face-pane-badge-unnamed">— unnamed</span>
+                </h3>
+                <p class="card-subtitle" style="font-size: 0.74rem; margin-top: 0.1rem;">
+                  InsightFace-processed photos ordered by Face Recognition People Rank (Tier 1 People first + AI score, named people, face count &amp; quality).
+                </p>
+              </div>
+            </div>
+            <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: nowrap; flex-shrink: 0; white-space: nowrap;">
+              <button type="button" class="btn btn-xs btn-outline" id="btn-refresh-face-pane" style="display: none;"
+                title="Refresh face recognition results">🔄 Refresh</button>
+              <button type="button" class="btn btn-xs btn-cyan" id="btn-toggle-face-pane">▾ Expand Face Ranking</button>
+            </div>
+          </div>
+          <div id="face-recognition-pane-body" style="display: none; flex-direction: column; gap: 0.6rem; padding: 0.75rem 1rem;">
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.55rem; flex-wrap: wrap;">
+              <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
+                <div class="cleanup-filter-group" style="padding: 0.16rem 0.3rem;">
+                  <button type="button" class="cleanup-preview-sort-btn face-pane-filter-btn active" data-fr-filter="with_faces">👥 With Faces</button>
+                  <button type="button" class="cleanup-preview-sort-btn face-pane-filter-btn" data-fr-filter="named">✓ Named</button>
+                  <button type="button" class="cleanup-preview-sort-btn face-pane-filter-btn" data-fr-filter="unnamed">❓ Unnamed</button>
+                  <button type="button" class="cleanup-preview-sort-btn face-pane-filter-btn" data-fr-filter="all_scanned">📋 All Scanned</button>
+                </div>
+                <select id="face-pane-person-select" class="form-control form-control-sm font-mono"
+                  style="width: auto; margin-top: 0; padding: 0.22rem 0.45rem; font-size: 0.72rem;"
+                  title="Filter by recognized person">
+                  <option value="">All People</option>
+                </select>
+                <select id="face-pane-orientation-select" class="form-control form-control-sm font-mono"
+                  style="width: auto; margin-top: 0; padding: 0.22rem 0.45rem; font-size: 0.72rem;"
+                  title="Filter by image orientation">
+                  <option value="all" selected>📐 All Orientations</option>
+                  <option value="portrait">📱 Portrait (Vertical)</option>
+                  <option value="landscape">🖼️ Landscape (Horizontal)</option>
+                  <option value="square">⬜ Square</option>
+                </select>
+                <select id="face-pane-limit-select" class="form-control form-control-sm font-mono"
+                  style="width: auto; margin-top: 0; padding: 0.22rem 0.45rem; font-size: 0.72rem;"
+                  title="Rows per page">
+                  <option value="50">50 / page</option>
+                  <option value="100" selected>100 / page</option>
+                  <option value="250">250 / page</option>
+                  <option value="500">500 / page</option>
+                </select>
+              </div>
+              <input type="text" id="face-pane-search-input" class="form-control form-control-sm font-mono"
+                placeholder="Search filename, person, moment…"
+                style="width: 240px; margin-top: 0; padding: 0.24rem 0.55rem; font-size: 0.72rem;" />
+            </div>
+            <div id="face-pane-pagination" class="font-mono"
+              style="display: none; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; padding: 0.3rem 0.55rem; border-radius: 6px; background: rgba(255, 255, 255, 0.025); border: 1px solid var(--border-subtle); font-size: 0.71rem;"></div>
+            <div id="face-recognition-pane-list" style="display: flex; flex-direction: column; gap: 0.4rem;">
+              <div class="text-center text-muted font-mono" style="padding: 1.25rem; font-size: 0.76rem;">
+                Click Expand to load InsightFace-ranked assets...
+              </div>
+            </div>
+          </div>
+        </div>
+
         <!-- Historical Featured Photos Scoring & Event Status Pane (Mode [G] 3rd Pane) -->
         <div class="card mb-4" id="historical-featured-card" style="display: none;">
           <div class="card-header" style="padding: 0.75rem 1rem; gap: 0.75rem;">
@@ -1746,6 +1817,81 @@
             <div class="bg-service-log-strip">
               <span class="badge badge-xs badge-outline font-mono">BG LOG</span>
               <span class="font-mono" id="bg-service-latest-log">Reading logs/bg_copy_db_service.log...</span>
+            </div>
+          </div>
+
+          <!-- Local Face Recognition Engine (InsightFace) Status Panel -->
+          <div class="bg-service-panel mb-3" id="face-engine-status-panel">
+            <div class="bg-service-header">
+              <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
+                <strong>👥 Local Face Recognition Engine</strong>
+                <code style="font-size: 0.72rem; color: var(--text-muted);">scripts/extract_faces.py · InsightFace buffalo_l</code>
+                <span class="badge badge-xs badge-outline" id="face-engine-state-pill">Checking...</span>
+              </div>
+              <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
+                <select id="face-engine-scope" class="form-control form-control-sm font-mono"
+                  style="width: auto; margin-top: 0; padding: 0.16rem 0.4rem; font-size: 0.7rem;"
+                  title="Which photos to process">
+                  <option value="moments_qualified" selected>Moments + Qualified</option>
+                  <option value="all">Full Archive (All Photos)</option>
+                  <option value="rematch">Re-match Prototypes Only</option>
+                </select>
+                <button type="button" class="btn btn-xs btn-green" id="btn-face-engine-start"
+                  title="Start or resume local InsightFace extraction &amp; matching">
+                  ▶ Start / Resume
+                </button>
+                <button type="button" class="btn btn-xs btn-outline" id="btn-face-engine-restart" style="display: none;"
+                  title="Stop cleanly and restart with selected scope">
+                  ↻ Restart
+                </button>
+                <button type="button" class="btn btn-xs btn-outline" id="btn-face-engine-stop"
+                  style="display: none; border-color: rgba(239, 68, 68, 0.45); color: #f87171;"
+                  title="Stop cleanly (commits current batch &amp; preserves resume progress)">
+                  ■ Stop
+                </button>
+                <button type="button" class="btn btn-xs btn-outline" onclick="window.triggerTask('media_extract_faces')"
+                  title="Stream extract_faces.py in Live Console">
+                  &gt;_ Console
+                </button>
+              </div>
+            </div>
+            <div style="margin: 0.55rem 0 0.6rem 0;">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.25rem;">
+                <span class="monitor-tile-label" id="face-engine-progress-label">Scan Coverage</span>
+                <span class="font-mono text-cyan" style="font-size: 0.74rem; font-weight: 700;" id="face-engine-progress-pct">0%</span>
+              </div>
+              <div class="gauge-bar-bg" style="margin-bottom: 0.28rem;">
+                <div class="gauge-bar-fill fill-cyan" id="face-engine-progress-bar" style="width: 0%;"></div>
+              </div>
+              <span class="monitor-tile-subtext font-mono" id="face-engine-progress-subtext">Idle — click Start / Resume to extract face embeddings locally</span>
+            </div>
+            <div class="bg-service-metrics-grid">
+              <div class="bg-metric-card">
+                <span class="bg-metric-label">Scanned Photos</span>
+                <span class="bg-metric-val font-mono" id="face-metric-scanned">—</span>
+                <span class="bg-metric-sub" id="face-metric-scanned-sub">Moments + Qualified</span>
+              </div>
+              <div class="bg-metric-card">
+                <span class="bg-metric-label">Faces Detected</span>
+                <span class="bg-metric-val font-mono" id="face-metric-faces">—</span>
+                <span class="bg-metric-sub" id="face-metric-faces-sub">512-dim ArcFace</span>
+              </div>
+              <div class="bg-metric-card">
+                <span class="bg-metric-label">Named Matches</span>
+                <span class="bg-metric-val font-mono" id="face-metric-named">—</span>
+                <span class="bg-metric-sub" id="face-metric-named-sub">Auto + manual verified</span>
+              </div>
+              <div class="bg-metric-card">
+                <span class="bg-metric-label">People Prototypes</span>
+                <span class="bg-metric-val font-mono" id="face-metric-protos">—</span>
+                <span class="bg-metric-sub" id="face-metric-protos-sub">Multi-decade centroids</span>
+              </div>
+            </div>
+            <div id="face-engine-feedback" class="text-muted font-mono"
+              style="display: none; font-size: 0.72rem; margin-top: 0.5rem; padding: 0.32rem 0.55rem; border-radius: 6px; background: rgba(255,255,255,0.04);"></div>
+            <div class="bg-service-log-strip">
+              <span class="badge badge-xs badge-outline font-mono">FACE LOG</span>
+              <span class="font-mono" id="face-engine-latest-log">No runs yet — reading logs/extract_faces.log...</span>
             </div>
           </div>
 
@@ -2676,6 +2822,7 @@
             <div class="cleanup-preview-meta-item" style="grid-column: 1 / -1;">
               <span class="meta-label">👥 Face Recognition &amp; People Rank Breakdown</span>
               <strong class="font-mono" id="cleanup-preview-face-rank" style="font-size: 0.74rem; line-height: 1.45;">—</strong>
+              <div id="cleanup-preview-faces-assign" style="display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.35rem; align-items: center;"></div>
             </div>
             <div class="cleanup-preview-meta-item">
               <span class="meta-label">🌟 Assigned Moment</span>

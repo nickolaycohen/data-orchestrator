@@ -49,6 +49,7 @@ import {
   setupAllGroupingsListeners,
 } from './allGroupings.ts';
 import { refreshTopRatedNextUnfeatured } from './topRatedAssetsPane.ts';
+import { refreshFacePaneSummary } from './faceRecognitionPane.ts';
 import { refreshHistoricalFeaturedNextUnpublished } from './historicalFeaturedPane.ts';
 import {
   beginApplePhotosSyncLock,
@@ -117,6 +118,7 @@ function applyPlannerModeView(view: 'b' | 'm' | 'g' | 'c' | 'p'): void {
   const cardM = document.getElementById('planner-mode-m-card');
   const cardG = document.getElementById('all-groupings-card');
   const cardTopRated = document.getElementById('top-rated-assets-card');
+  const cardFacePane = document.getElementById('face-recognition-pane-card');
   const cardHistFeat = document.getElementById('historical-featured-card');
   const cardC = document.getElementById('media-cleanup-card');
   const cardP = document.getElementById('people-directory-card');
@@ -136,6 +138,7 @@ function applyPlannerModeView(view: 'b' | 'm' | 'g' | 'c' | 'p'): void {
     if (cardM) cardM.style.display = 'none';
     if (cardG) cardG.style.display = 'none';
     if (cardTopRated) cardTopRated.style.display = 'none';
+    if (cardFacePane) cardFacePane.style.display = 'none';
     if (cardHistFeat) cardHistFeat.style.display = 'none';
     if (cardC) cardC.style.display = 'none';
     if (cardP) cardP.style.display = 'none';
@@ -153,6 +156,7 @@ function applyPlannerModeView(view: 'b' | 'm' | 'g' | 'c' | 'p'): void {
     if (cardM) cardM.style.display = 'flex';
     if (cardG) cardG.style.display = 'none';
     if (cardTopRated) cardTopRated.style.display = 'none';
+    if (cardFacePane) cardFacePane.style.display = 'none';
     if (cardHistFeat) cardHistFeat.style.display = 'none';
     if (cardC) cardC.style.display = 'none';
     if (cardP) cardP.style.display = 'none';
@@ -174,9 +178,11 @@ function applyPlannerModeView(view: 'b' | 'm' | 'g' | 'c' | 'p'): void {
     if (cardPub) cardPub.style.display = 'none';
     if (cardFolders) cardFolders.style.display = 'none';
     if (cardTopRated) cardTopRated.style.display = 'block';
+    if (cardFacePane) cardFacePane.style.display = 'block';
     if (cardHistFeat) cardHistFeat.style.display = 'block';
     if (cardG) cardG.style.display = 'block';
     void refreshTopRatedNextUnfeatured(false);
+    void refreshFacePaneSummary(false);
     void refreshHistoricalFeaturedNextUnpublished(false);
     if (!isAllGroupingsLoaded()) {
       void fetchAllUnifiedGroupings(false);
@@ -189,6 +195,7 @@ function applyPlannerModeView(view: 'b' | 'm' | 'g' | 'c' | 'p'): void {
     if (grid) grid.style.display = 'none';
     if (cardG) cardG.style.display = 'none';
     if (cardTopRated) cardTopRated.style.display = 'none';
+    if (cardFacePane) cardFacePane.style.display = 'none';
     if (cardHistFeat) cardHistFeat.style.display = 'none';
     if (cardPub) cardPub.style.display = 'none';
     if (cardFolders) cardFolders.style.display = 'none';
@@ -206,6 +213,7 @@ function applyPlannerModeView(view: 'b' | 'm' | 'g' | 'c' | 'p'): void {
     if (cardM) cardM.style.display = 'none';
     if (cardG) cardG.style.display = 'none';
     if (cardTopRated) cardTopRated.style.display = 'none';
+    if (cardFacePane) cardFacePane.style.display = 'none';
     if (cardHistFeat) cardHistFeat.style.display = 'none';
     if (cardPub) cardPub.style.display = 'none';
     if (cardFolders) cardFolders.style.display = 'none';

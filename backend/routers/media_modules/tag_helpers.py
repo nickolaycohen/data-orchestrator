@@ -155,6 +155,45 @@ def _load_per_asset_face_metrics(cur: sqlite3.Cursor, asset_ids: list[str]) -> d
             buckets[aid] = b
         return b
 
+    # 0) Local InsightFace table (asset_faces in media_organizer.db — fast indexed lookup)
+    local_scanned_counts: dict[str, int] = {}
+    for chunk in _iter_id_chunks(clean_ids, 450):
+        ph = ",".join("?" for _ in chunk)
+        try:
+            for aid, fc in cur.execute(
+                f"SELECT asset_id, COALESCE(face_count, 0) FROM asset_face_scan_status WHERE asset_id IN ({ph}) AND status = 'ok'",
+                chunk,
+            ).fetchall():
+                if aid:
+                    aid_s = str(aid).strip()
+                    local_scanned_counts[aid_s] = int(fc or 0)
+                    b = _get_bucket(aid_s)
+                    if int(fc or 0) > b["raw_face_count"]:
+                        b["raw_face_count"] = int(fc or 0)
+        except sqlite3.OperationalError:
+            break
+        try:
+            for aid, pname, fqual in cur.execute(
+                f"SELECT asset_id, COALESCE(person_name, ''), COALESCE(face_quality, 0.0) FROM asset_faces WHERE asset_id IN ({ph})",
+                chunk,
+            ).fetchall():
+                if not aid:
+                    continue
+                b = _get_bucket(str(aid).strip())
+                if pname:
+                    nm = re.sub(r"\s+", " ", str(pname).strip())
+                    if nm:
+                        b["named_set"].add(nm)
+                try:
+                    qv = float(fqual or 0.0)
+                except (TypeError, ValueError):
+                    qv = 0.0
+                if qv > 0.0:
+                    b["qual_sum"] += qv
+                    b["qual_n"] += 1
+        except sqlite3.OperationalError:
+            break
+
     # 1) media_organizer.db: assets.recognized_people and asset_people
     for chunk in _iter_id_chunks(clean_ids, 450):
         ph = ",".join("?" for _ in chunk)
@@ -255,26 +294,35 @@ def _load_per_asset_face_metrics(cur: sqlite3.Cursor, asset_ids: list[str]) -> d
                             {p_join}
                             WHERE a.ZUUID IN ({ph}){df_where_extra}
                         """
+                        apple_face_counts: dict[str, int] = {}
                         for z_uuid, pname, zqual, has_smile, eyes_closed in rcur.execute(sql, chunk).fetchall():
                             if not z_uuid:
                                 continue
-                            b = _get_bucket(str(z_uuid).strip())
-                            b["raw_face_count"] += 1
+                            aid_k = str(z_uuid).strip()
+                            b = _get_bucket(aid_k)
+                            apple_face_counts[aid_k] = apple_face_counts.get(aid_k, 0) + 1
                             if pname:
                                 clean_nm = re.sub(r"\s+", " ", str(pname).strip())
                                 if clean_nm:
                                     b["named_set"].add(clean_nm)
-                            try:
-                                q_val = float(zqual or 0.0)
-                            except (TypeError, ValueError):
-                                q_val = 0.0
-                            if q_val > 0.0:
-                                b["qual_sum"] += q_val
-                                b["qual_n"] += 1
+                            if aid_k not in local_scanned_counts:
+                                try:
+                                    q_val = float(zqual or 0.0)
+                                except (TypeError, ValueError):
+                                    q_val = 0.0
+                                if q_val > 0.0:
+                                    b["qual_sum"] += q_val
+                                    b["qual_n"] += 1
                             if int(has_smile or 0) == 1:
                                 b["smiling_face_count"] += 1
                             if int(eyes_closed or 0) == 1:
                                 b["closed_eyes_count"] += 1
+                        for aid_k, a_fc in apple_face_counts.items():
+                            b = _get_bucket(aid_k)
+                            if aid_k in local_scanned_counts:
+                                b["raw_face_count"] = max(local_scanned_counts[aid_k], a_fc)
+                            else:
+                                b["raw_face_count"] += a_fc
             finally:
                 rconn.close()
         except Exception:

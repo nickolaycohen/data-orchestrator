@@ -35,6 +35,13 @@ TASK_DEFINITIONS = {
         "cwd_repo": "media-organizer-pipeline",
         "cmd": ["python3", "scripts/bg_copy_db_service.py"]
     },
+    "media_extract_faces": {
+        "name": "Local Face Recognition Engine (InsightFace)",
+        "pillar": "media-organizer-pipeline",
+        "description": "Extracts 512-dim InsightFace (buffalo_l) face embeddings & matches multi-decade people prototypes into media_organizer.db.",
+        "cwd_repo": "media-organizer-pipeline",
+        "cmd": ["/Users/nickolaycohen/dev/media-organizer-pipeline/.venv/bin/python3", "-u", "scripts/extract_faces.py", "--scope", "moments_qualified"]
+    },
     "media_triage": {
         "name": "Pre-Intake Triage Gateway",
         "pillar": "media-organizer-pipeline",
