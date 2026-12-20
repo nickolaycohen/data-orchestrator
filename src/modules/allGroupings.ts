@@ -9,6 +9,7 @@ import { openCleanupPreviewModal } from './cleanup.ts';
 import { setupPruneOrganizerModal } from './pruneOrganizerModal.ts';
 import { openShareMomentModal } from './publishModal.ts';
 import { openSplitSubeventsModal, removeSplitUmbrellaAlbum } from './splitSubeventsModal.ts';
+import { refreshMergedRankedAssetsIfActive, setupMergedRankedAssetsPane } from './mergedRankedAssetsPane.ts';
 import { refreshTopRatedAssetsIfActive, setupTopRatedAssetsPane } from './topRatedAssetsPane.ts';
 import { setupFaceRecognitionPane } from './faceRecognitionPane.ts';
 import { refreshHistoricalFeaturedIfActive, setupHistoricalFeaturedPane } from './historicalFeaturedPane.ts';
@@ -220,6 +221,11 @@ export function setupAllGroupingsListeners(initDeps: AllGroupingsDeps): void {
   });
 
   setupPruneOrganizerModal(() => void fetchAllUnifiedGroupings(true));
+  setupMergedRankedAssetsPane(
+    deps.openResolveDisjointModal,
+    focusUnifiedGroupingByName,
+    () => fetchAllUnifiedGroupings(true)
+  );
   setupTopRatedAssetsPane(
     deps.openResolveDisjointModal,
     focusUnifiedGroupingByName,
@@ -1538,6 +1544,7 @@ export function renderAllUnifiedGroupings(): void {
               `Routed "${d.moment_name}" → Personal/${d.album_name} (${d.scope}):\n• Routed: ${d.routed_count}\n• Exported to Outbox: ${d.exported_count}\n• Already Imported: ${d.skipped_existing}`
             );
             await fetchAllUnifiedGroupings(true);
+            refreshMergedRankedAssetsIfActive();
             refreshTopRatedAssetsIfActive();
             refreshHistoricalFeaturedIfActive();
           } catch (err: any) {
@@ -1567,6 +1574,7 @@ export function renderAllUnifiedGroupings(): void {
               return;
             }
             await fetchAllUnifiedGroupings(true);
+            refreshMergedRankedAssetsIfActive();
             refreshTopRatedAssetsIfActive();
             refreshHistoricalFeaturedIfActive();
           } catch (err: any) {

@@ -11,18 +11,29 @@ router = APIRouter()
 from backend.routers import media as m
 
 
-_top_rated_assets_cache: dict = {"ts": 0.0, "rows": None}
+_TOP_RATED_CACHE_TTL = 300.0
+_top_rated_assets_cache: dict = {
+    "ts": 0.0,
+    "rows": None,
+    "people_rows": None,
+    "face_stats": None,
+    "people_counts": None,
+}
 
 
-def _find_next_unfeatured_from_rows(rows: list[dict]) -> dict | None:
+def _find_next_unfeatured_from_rows(rows: list[dict], sort_by: str = "score") -> dict | None:
     """Return the first ranked asset not yet in v4 Featured or Personal branch."""
+    use_people = (sort_by or "").strip().lower() == "people"
     for item in rows:
         if item.get("pipeline_version") not in ("v4", "personal"):
             return {
-                "rank": item["rank"],
+                "rank": item.get("people_rank", item["rank"]) if use_people else item["rank"],
                 "asset_id": item["asset_id"],
                 "original_filename": item["original_filename"],
                 "score_normalized": item["score_normalized"],
+                "people_rank_score": item.get("people_rank_score"),
+                "has_faces": bool(item.get("has_faces")),
+                "recognized_people": item.get("recognized_people") or [],
                 "moment_name": item.get("subevent") or item.get("organizer_moment_name") or item.get("moment_name"),
                 "pipeline_version": item.get("pipeline_version"),
                 "pipeline_label": item.get("pipeline_label"),
@@ -51,15 +62,35 @@ def _find_next_unpublished_hfp_from_rows(hfp_rows: list[dict]) -> dict | None:
 
 
 @router.get("/planner/top-rated-next-unfeatured")
-def get_top_rated_next_unfeatured(refresh: bool = False):
+def get_top_rated_next_unfeatured(refresh: bool = False, sort_by: str = "score"):
     """Lightweight check for the first ranked asset not yet Featured (v4) or Personal."""
     if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}
 
+    sort_mode = "people" if (sort_by or "").strip().lower() == "people" else "score"
     now_ts = time.time()
-    cached_rows = _top_rated_assets_cache.get("rows")
-    if not refresh and cached_rows is not None and (now_ts - float(_top_rated_assets_cache.get("ts") or 0.0) <= 120.0):
-        return {"ok": True, "next_unfeatured_asset": _find_next_unfeatured_from_rows(cached_rows)}
+    cached_rows = (
+        _top_rated_assets_cache.get("people_rows")
+        if sort_mode == "people"
+        else _top_rated_assets_cache.get("rows")
+    )
+    if not refresh and cached_rows is not None and (now_ts - float(_top_rated_assets_cache.get("ts") or 0.0) <= _TOP_RATED_CACHE_TTL):
+        return {
+            "ok": True,
+            "sort_by": sort_mode,
+            "next_unfeatured_asset": _find_next_unfeatured_from_rows(cached_rows, sort_by=sort_mode),
+        }
+
+    # If People sort is requested on cold cache, warm the unified cache once so People ranking is exact
+    if sort_mode == "people":
+        warm = get_top_rated_assets_status(limit=1, sort_by="people", refresh=refresh)
+        if not warm.get("ok"):
+            return {"ok": False, "error": warm.get("error") or "Failed to load people ranking"}
+        return {
+            "ok": True,
+            "sort_by": "people",
+            "next_unfeatured_asset": (warm.get("summary") or {}).get("next_unfeatured_asset"),
+        }
 
     try:
         conn = sqlite3.connect(str(m.MEDIA_DB_PATH), timeout=30)
@@ -157,15 +188,25 @@ def get_top_rated_assets_status(
     pipeline_filter: str = "all",
     stage_filter: str = "all",
     search: str = "",
+    sort_by: str = "score",
+    face_filter: str = "all",
+    person: str = "",
+    orientation: str = "all",
     refresh: bool = False,
 ):
-    """Return top-rated assets ordered by score_normalized with Event / Umbrella / Subevent assignment status."""
+    """Return top-rated assets ordered by score_normalized or People Rank with Event, Face, and Shutterfly status."""
     if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}
 
     now_ts = time.time()
     cached_rows = _top_rated_assets_cache.get("rows")
-    if refresh or cached_rows is None or (now_ts - float(_top_rated_assets_cache.get("ts") or 0.0) > 120.0):
+    cached_people_rows = _top_rated_assets_cache.get("people_rows")
+    if (
+        refresh
+        or cached_rows is None
+        or cached_people_rows is None
+        or (now_ts - float(_top_rated_assets_cache.get("ts") or 0.0) > _TOP_RATED_CACHE_TTL)
+    ):
         try:
             conn = sqlite3.connect(str(m.MEDIA_DB_PATH), timeout=30)
             try:
@@ -180,6 +221,11 @@ def get_top_rated_assets_status(
                 )
                 zasset_join = "LEFT JOIN ZASSET z ON z.ZUUID = v.asset_id" if has_zasset else ""
                 zasset_where = "COALESCE(z.ZTRASHEDSTATE, 0) = 0 AND " if has_zasset else ""
+                zasset_dim_expr = (
+                    "COALESCE(z.ZWIDTH, 0) AS z_width, COALESCE(z.ZHEIGHT, 0) AS z_height"
+                    if has_zasset
+                    else "0 AS z_width, 0 AS z_height"
+                )
 
                 sql = f"""
                 WITH org_moments AS (
@@ -363,7 +409,8 @@ def get_top_rated_assets_status(
                     COALESCE(obm.photos_curated_exists, cm_a.photos_curated_exists, 0) AS cm_photos_cur_exists,
                     COALESCE(obm.manually_curated, cm_a.manually_curated, 0) AS cm_manually_curated,
                     COALESCE(NULLIF(TRIM(obm.cm_pipeline_version), ''), NULLIF(TRIM({cm_a_pv_expr}), ''), '') AS cm_pipeline_version,
-                    COALESCE(obm.in_featured, 0) AS in_featured
+                    COALESCE(obm.in_featured, 0) AS in_featured,
+                    {zasset_dim_expr}
                 FROM ranked_assets_view v
                 LEFT JOIN assets a ON a.asset_id = v.asset_id
                 {zasset_join}
@@ -415,10 +462,24 @@ def get_top_rated_assets_status(
                             personal_by_aid[str(pr_aid).strip()] = (str(pr_alb).strip(), str(pr_st or "queued").strip())
                 except sqlite3.OperationalError:
                     pass
+                from .db_helpers import load_asset_face_maps, load_shutterfly_url_maps
+                from .tag_helpers import _compute_people_rank_score
+
+                scanned_map, faces_by_aid = load_asset_face_maps(conn, db_path=m.MEDIA_DB_PATH)
+                moment_sf_url_by_lc, asset_sf_url_by_aid = load_shutterfly_url_maps(
+                    conn, db_path=m.MEDIA_DB_PATH
+                )
+
+                scanned_total = 0
+                with_faces_total = 0
+                named_total = 0
+                unnamed_total = 0
+                people_counts_map: dict[str, dict] = {}
                 parsed: list[dict] = []
                 for idx_r, r in enumerate(raw, 1):
-                    aid, umb, folders, org_stat, fn, sc, dt_s, mo, dev, mom, sub, cur_alb, org_mom, org_uuid, cm_pce, cm_mc, cm_pv, in_feat = r
+                    aid, umb, folders, org_stat, fn, sc, dt_s, mo, dev, mom, sub, cur_alb, org_mom, org_uuid, cm_pce, cm_mc, cm_pv, in_feat, zw, zh = r
                     aid_str = str(aid or "").strip()
+                    sc_f = float(sc or 0.0)
                     eff_org_stat = "M500" if (aid_str and aid_str in published_asset_ids) else (str(org_stat).strip() if org_stat else None)
                     has_any_moment = bool(mom or org_mom or umb or sub)
                     feat_parts = [
@@ -458,15 +519,90 @@ def get_top_rated_assets_status(
                         p_ver, p_lbl = "v2", "v2 · Media Organizer Lib"
                     else:
                         p_ver, p_lbl = "v3", "v3 · Media Organizer DB"
+
+                    w_int = int(zw or 0)
+                    h_int = int(zh or 0)
+                    if w_int > 0 and h_int > 0:
+                        if h_int > w_int:
+                            item_orient = "portrait"
+                        elif w_int > h_int:
+                            item_orient = "landscape"
+                        else:
+                            item_orient = "square"
+                    else:
+                        item_orient = "unknown"
+
+                    scan_info = scanned_map.get(aid_str)
+                    face_scanned = scan_info is not None
+                    ss_fc = scan_info[0] if scan_info else 0
+                    fb = faces_by_aid.get(aid_str)
+                    fc = max(ss_fc, int(fb["face_count"]) if fb else 0)
+                    named_objs = (
+                        sorted(fb["named_map"].values(), key=lambda x: x["name"].lower())
+                        if fb
+                        else []
+                    )
+                    rec_people = [x["name"] for x in named_objs]
+                    named_cnt = len(rec_people)
+                    has_faces = fc > 0 or named_cnt > 0
+                    avg_qual = (
+                        round(fb["qual_sum"] / fb["qual_n"], 4)
+                        if (fb and fb["qual_n"] > 0)
+                        else 0.0
+                    )
+                    pr_score = _compute_people_rank_score(
+                        sc_f,
+                        {
+                            "face_count": fc,
+                            "named_face_count": named_cnt,
+                            "avg_face_quality": avg_qual,
+                            "smiling_face_count": 0,
+                            "closed_eyes_count": 0,
+                        },
+                    )
+
+                    if face_scanned:
+                        scanned_total += 1
+                    if has_faces:
+                        with_faces_total += 1
+                        if named_cnt > 0:
+                            named_total += 1
+                            for p_nm in rec_people:
+                                p_lc = p_nm.lower()
+                                ent = people_counts_map.setdefault(p_lc, {"name": p_nm, "count": 0})
+                                ent["count"] += 1
+                        else:
+                            unnamed_total += 1
+
+                    sf_url = ""
+                    sf_scope = ""
+                    sf_label = ""
+                    a_sf_hit = asset_sf_url_by_aid.get(aid_str)
+                    if a_sf_hit:
+                        sf_url, sf_label = a_sf_hit
+                        sf_scope = "asset"
+                    else:
+                        for cand_mom in (sub, org_mom, mom):
+                            cand_s = str(cand_mom or "").strip()
+                            if cand_s:
+                                m_sf_hit = moment_sf_url_by_lc.get(cand_s.lower())
+                                if m_sf_hit:
+                                    sf_url, sf_label = m_sf_hit
+                                    sf_scope = "moment"
+                                    break
+
                     parsed.append(
                         {
                             "rank": idx_r,
-                            "asset_id": str(aid or ""),
+                            "score_rank": idx_r,
+                            "people_rank": idx_r,
+                            "asset_id": aid_str,
                             "umbrella_event": str(umb).strip() if umb else None,
                             "media_organizer_folders": str(folders).strip() if folders else None,
                             "organizer_moment_status": eff_org_stat,
                             "original_filename": str(fn or ""),
-                            "score_normalized": float(sc or 0.0),
+                            "score_normalized": sc_f,
+                            "people_rank_score": pr_score,
                             "date_created_utc": str(dt_s or "")[:19],
                             "month": str(mo or ""),
                             "device": str(dev or ""),
@@ -478,26 +614,77 @@ def get_top_rated_assets_status(
                             "pipeline_version": p_ver,
                             "pipeline_label": p_lbl,
                             "featured_kind": f_kind,
-                            "asset_featured_tags": asset_feat_tags_by_aid.get(str(aid or ""), []),
+                            "asset_featured_tags": asset_feat_tags_by_aid.get(aid_str, []),
                             "personal_album": p_alb,
                             "personal_status": p_st,
+                            "face_scanned": face_scanned,
+                            "face_count": fc,
+                            "named_face_count": named_cnt,
+                            "recognized_people": rec_people,
+                            "matched_people_details": named_objs,
+                            "avg_face_quality": avg_qual,
+                            "has_faces": has_faces,
+                            "width": w_int,
+                            "height": h_int,
+                            "orientation": item_orient,
+                            "shutterfly_url": sf_url,
+                            "shutterfly_scope": sf_scope,
+                            "shutterfly_label": sf_label,
                         }
                     )
+
+                people_rows = sorted(
+                    parsed,
+                    key=lambda x: (
+                        -(1 if x["has_faces"] else 0),
+                        -float(x["people_rank_score"]),
+                        -float(x["score_normalized"]),
+                        str(x["date_created_utc"] or "9999"),
+                    ),
+                )
+                for p_idx, p_item in enumerate(people_rows, 1):
+                    p_item["people_rank"] = p_idx
+
+                people_counts_sorted = sorted(
+                    people_counts_map.values(),
+                    key=lambda x: (-int(x["count"]), x["name"].lower()),
+                )
+
                 cached_rows = parsed
+                cached_people_rows = people_rows
                 _top_rated_assets_cache["ts"] = now_ts
                 _top_rated_assets_cache["rows"] = cached_rows
+                _top_rated_assets_cache["people_rows"] = cached_people_rows
+                _top_rated_assets_cache["face_stats"] = {
+                    "scanned_total": scanned_total,
+                    "with_faces_total": with_faces_total,
+                    "named_total": named_total,
+                    "unnamed_total": unnamed_total,
+                }
+                _top_rated_assets_cache["people_counts"] = people_counts_sorted
             finally:
                 conn.close()
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
-    total_ranked = len(cached_rows)
+    face_stats = _top_rated_assets_cache.get("face_stats") or {
+        "scanned_total": 0,
+        "with_faces_total": 0,
+        "named_total": 0,
+        "unnamed_total": 0,
+    }
+    people_counts_out = _top_rated_assets_cache.get("people_counts") or []
+
+    sort_mode = "people" if (sort_by or "").strip().lower() == "people" else "score"
+    source_rows = cached_people_rows if sort_mode == "people" else cached_rows
+
+    total_ranked = len(source_rows)
     assigned_cnt = 0
     subevent_cnt = 0
     umbrella_only_cnt = 0
     unassigned_cnt = 0
     personal_cnt = 0
-    for item in cached_rows:
+    for item in source_rows:
         has_sub = bool(item["subevent"])
         has_umb = bool(item["umbrella_event"])
         has_ev = bool(item["organizer_moment_name"] or item["moment_name"])
@@ -515,9 +702,14 @@ def get_top_rated_assets_status(
     f_mode = (filter_status or "all").strip().lower()
     p_mode = (pipeline_filter or "all").strip().lower()
     s_mode = (stage_filter or "all").strip().lower()
+    face_mode = (face_filter or "all").strip().lower()
+    person_lc = (person or "").strip().lower()
+    orient_clean = (orientation or "all").strip().lower()
+    if orient_clean not in ("all", "portrait", "landscape", "square"):
+        orient_clean = "all"
     q_lc = (search or "").strip().lower()
     filtered: list[dict] = []
-    for item in cached_rows:
+    for item in source_rows:
         has_sub = bool(item["subevent"])
         has_umb = bool(item["umbrella_event"])
         has_ev = bool(item["organizer_moment_name"] or item["moment_name"])
@@ -546,6 +738,20 @@ def get_top_rated_assets_status(
             continue
         elif s_mode == "non_m500" and org_st_up.startswith("M500"):
             continue
+        if face_mode == "with_faces" and not item.get("has_faces"):
+            continue
+        elif face_mode == "named" and int(item.get("named_face_count") or 0) <= 0:
+            continue
+        elif face_mode == "unnamed" and not (item.get("has_faces") and int(item.get("named_face_count") or 0) == 0):
+            continue
+        elif face_mode == "no_faces" and (not item.get("face_scanned") or item.get("has_faces")):
+            continue
+        elif face_mode == "scanned" and not item.get("face_scanned"):
+            continue
+        if person_lc and not any(p.lower() == person_lc for p in (item.get("recognized_people") or [])):
+            continue
+        if orient_clean != "all" and item.get("orientation") != orient_clean:
+            continue
         if q_lc:
             hay = " ".join(
                 [
@@ -560,6 +766,7 @@ def get_top_rated_assets_status(
                     item["media_organizer_folders"] or "",
                     item.get("pipeline_label") or "",
                     item.get("personal_album") or "",
+                    " ".join(item.get("recognized_people") or []),
                 ]
             ).lower()
             if q_lc not in hay:
@@ -568,8 +775,15 @@ def get_top_rated_assets_status(
 
     safe_limit = max(1, min(1000, int(limit or 100)))
     safe_offset = max(0, int(offset or 0))
+    page_slice = filtered[safe_offset : safe_offset + safe_limit]
+    if sort_mode == "people":
+        assets_out = [{**it, "rank": it["people_rank"]} for it in page_slice]
+    else:
+        assets_out = page_slice
     return {
         "ok": True,
+        "sort_by": sort_mode,
+        "people_counts": people_counts_out,
         "summary": {
             "total_ranked": total_ranked,
             "assigned_count": assigned_cnt,
@@ -577,12 +791,16 @@ def get_top_rated_assets_status(
             "subevent_count": subevent_cnt,
             "umbrella_only_count": umbrella_only_cnt,
             "personal_count": personal_cnt,
+            "scanned_total": face_stats["scanned_total"],
+            "with_faces_total": face_stats["with_faces_total"],
+            "named_total": face_stats["named_total"],
+            "unnamed_total": face_stats["unnamed_total"],
             "filtered_total": len(filtered),
-            "next_unfeatured_asset": _find_next_unfeatured_from_rows(cached_rows),
+            "next_unfeatured_asset": _find_next_unfeatured_from_rows(source_rows, sort_by=sort_mode),
         },
         "limit": safe_limit,
         "offset": safe_offset,
-        "assets": filtered[safe_offset : safe_offset + safe_limit],
+        "assets": assets_out,
     }
 
 
@@ -820,7 +1038,7 @@ def get_historical_featured_next_unpublished(refresh: bool = False):
         if not folders_by_aid:
             return {"ok": True, "next_unfeatured_asset": None}
 
-        if not refresh and cached_rows is not None and (now_ts - float(_top_rated_assets_cache.get("ts") or 0.0) <= 120.0):
+        if not refresh and cached_rows is not None and (now_ts - float(_top_rated_assets_cache.get("ts") or 0.0) <= _TOP_RATED_CACHE_TTL):
             hfp_rows: list[dict] = []
             for r in cached_rows:
                 aid = r.get("asset_id")

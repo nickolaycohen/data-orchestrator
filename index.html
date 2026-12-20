@@ -934,6 +934,124 @@
           </div>
         </div>
 
+        <!-- Merged Top Assets — Score & People Ranking Pane (Mode [G]) -->
+        <div class="card mb-4" id="merged-ranked-assets-card" style="display: none;">
+          <div class="card-header" style="padding: 0.75rem 1rem; gap: 0.75rem;">
+            <div style="display: flex; align-items: center; gap: 0.75rem; min-width: 0; flex: 1 1 auto;">
+              <div class="action-icon icon-purple"
+                style="width: 34px; height: 34px; font-size: 1.05rem; display: flex; align-items: center; justify-content: center; border-radius: 8px; flex-shrink: 0;">
+                🏆</div>
+              <div style="min-width: 0;">
+                <h3 style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; font-size: 0.96rem;">
+                  Top Assets — Score &amp; People Ranking
+                  <span class="badge badge-xs badge-purple font-mono" id="merged-ranked-badge-total">Click Expand to Load</span>
+                  <span class="badge badge-xs badge-green font-mono" id="merged-ranked-badge-assigned" style="display: none;">0 assigned</span>
+                  <span class="badge badge-xs badge-cyan font-mono" id="merged-ranked-badge-subevent" style="display: none;">0 subevent</span>
+                  <span class="badge badge-xs badge-red font-mono" id="merged-ranked-badge-unassigned" style="display: none;">0 unassigned</span>
+                  <span class="badge badge-xs badge-outline font-mono" id="merged-ranked-badge-faces" style="display: none;">👥 — w/ faces</span>
+                  <span class="badge badge-xs badge-green font-mono" id="merged-ranked-badge-named" style="display: none;">✓ — named</span>
+                  <button type="button" class="badge badge-xs badge-purple font-mono" id="btn-merged-ranked-next-unfeatured" style="display: none; cursor: pointer; border: none;" title="Jump to the first asset not yet Featured or completed in v4 pipeline"></button>
+                </h3>
+                <p class="card-subtitle" style="font-size: 0.72rem;">
+                  Unified Top Rated &amp; Face Recognition view — toggle sorting between <code>score_normalized</code> and <code>[People]</code> ranking, with Event, Pipeline, Orientation, and Shutterfly status.
+                </p>
+              </div>
+            </div>
+            <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: nowrap; flex-shrink: 0; white-space: nowrap;">
+              <div id="merged-ranked-personal-outbox-bar" style="display: none; align-items: center; gap: 0.35rem; flex-wrap: nowrap; flex-shrink: 0;">
+                <span class="badge badge-xs badge-cyan font-mono" id="merged-ranked-personal-outbox-pill" title="Personal Library Outbox for MacBook Pro">🔒 Personal: 0</span>
+                <button type="button" class="btn btn-xs btn-outline" id="btn-merged-ranked-open-personal-outbox" title="Open Personal Outbox folder in Finder (contains staged albums + import_to_personal_photos.py for MBP)">📂 Outbox</button>
+                <button type="button" class="btn btn-xs btn-purple" id="btn-merged-ranked-push-mbp" style="display: none;" title="Run import_to_personal_photos.py on MacBook Pro via SSH and auto-reconcile">🚀 Push to MBP</button>
+                <button type="button" class="btn btn-xs btn-outline" id="btn-merged-ranked-reconcile-personal" title="Reconcile imported_receipt.json (or mark exported Personal assets as imported) after running import_to_personal_photos.py on MBP">✅ Reconcile MBP</button>
+              </div>
+              <button type="button" class="btn btn-xs btn-outline" id="btn-refresh-merged-ranked" style="display: none;">🔄 Refresh</button>
+              <button type="button" class="btn btn-xs btn-purple" id="btn-toggle-merged-ranked-pane">▾ Expand Top Assets</button>
+            </div>
+          </div>
+
+          <div class="card-body" id="merged-ranked-assets-body" style="display: none; flex-direction: column; gap: 0.65rem;">
+            <div class="unassigned-clusters-toolbar" style="border-radius: 8px; border: 1px solid var(--border-subtle); flex-direction: column; align-items: stretch; gap: 0.45rem;">
+              <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
+                <span class="font-mono text-muted" style="font-size: 0.68rem; text-transform: uppercase;">Sort:</span>
+                <div class="cleanup-filter-group" style="padding: 0.14rem 0.28rem;" title="Choose ranking order">
+                  <button type="button" class="cleanup-preview-sort-btn merged-ranked-sort-btn active" data-mr-sort="score">⭐ Score</button>
+                  <button type="button" class="cleanup-preview-sort-btn merged-ranked-sort-btn" data-mr-sort="people">👥 Rank</button>
+                </div>
+                <span class="font-mono text-muted" style="font-size: 0.68rem; text-transform: uppercase; margin-left: 0.2rem;">Status:</span>
+                <div class="cleanup-filter-group" style="padding: 0.14rem 0.28rem;">
+                  <button type="button" class="cleanup-preview-sort-btn merged-ranked-filter-btn active" data-mr-filter="all">All</button>
+                  <button type="button" class="cleanup-preview-sort-btn merged-ranked-filter-btn" data-mr-filter="assigned">✅ Assigned</button>
+                  <button type="button" class="cleanup-preview-sort-btn merged-ranked-filter-btn" data-mr-filter="subevent">🌿 Subevent</button>
+                  <button type="button" class="cleanup-preview-sort-btn merged-ranked-filter-btn" data-mr-filter="umbrella_only">☂️ Umbrella Only</button>
+                  <button type="button" class="cleanup-preview-sort-btn merged-ranked-filter-btn" data-mr-filter="unassigned">⚠️ Unassigned</button>
+                </div>
+                <div class="cleanup-filter-group" style="padding: 0.14rem 0.28rem;" title="Filter by publishing pipeline version">
+                  <button type="button" class="cleanup-preview-sort-btn merged-ranked-pipeline-btn active" data-mr-pipeline="all">All Pipelines</button>
+                  <button type="button" class="cleanup-preview-sort-btn merged-ranked-pipeline-btn" data-mr-pipeline="v4">🚀 v4</button>
+                  <button type="button" class="cleanup-preview-sort-btn merged-ranked-pipeline-btn" data-mr-pipeline="personal">🔒 Personal</button>
+                  <button type="button" class="cleanup-preview-sort-btn merged-ranked-pipeline-btn" data-mr-pipeline="non_v4">⏳ Older (v1–v3)</button>
+                  <button type="button" class="cleanup-preview-sort-btn merged-ranked-pipeline-btn" data-mr-pipeline="v3">🗄️ v3</button>
+                  <button type="button" class="cleanup-preview-sort-btn merged-ranked-pipeline-btn" data-mr-pipeline="non_v3">⏳ Non-v3</button>
+                </div>
+                <div class="cleanup-filter-group" style="padding: 0.14rem 0.28rem;" title="Filter by Moment stage (M500 Published vs Non-M500)">
+                  <button type="button" class="cleanup-preview-sort-btn merged-ranked-stage-btn active" data-mr-stage="all">All Stages</button>
+                  <button type="button" class="cleanup-preview-sort-btn merged-ranked-stage-btn" data-mr-stage="M500">🏁 M500</button>
+                  <button type="button" class="cleanup-preview-sort-btn merged-ranked-stage-btn" data-mr-stage="non_M500">⏳ Non-M500</button>
+                </div>
+              </div>
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.45rem; flex-wrap: wrap;">
+                <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
+                  <span class="font-mono text-muted" style="font-size: 0.68rem; text-transform: uppercase;">Faces:</span>
+                  <div class="cleanup-filter-group" style="padding: 0.14rem 0.28rem;" title="Filter by InsightFace recognition status">
+                    <button type="button" class="cleanup-preview-sort-btn merged-ranked-face-btn active" data-mr-face="all">All Assets</button>
+                    <button type="button" class="cleanup-preview-sort-btn merged-ranked-face-btn" data-mr-face="with_faces">👥 With Faces</button>
+                    <button type="button" class="cleanup-preview-sort-btn merged-ranked-face-btn" data-mr-face="named">✓ Named</button>
+                    <button type="button" class="cleanup-preview-sort-btn merged-ranked-face-btn" data-mr-face="unnamed">❓ Unnamed</button>
+                    <button type="button" class="cleanup-preview-sort-btn merged-ranked-face-btn" data-mr-face="no_faces" title="Scanned photos with 0 detected faces">🏞️ No Faces</button>
+                    <button type="button" class="cleanup-preview-sort-btn merged-ranked-face-btn" data-mr-face="scanned">📋 Scanned</button>
+                  </div>
+                  <select id="merged-ranked-person-select" class="form-control form-control-sm font-mono"
+                    style="width: auto; margin-top: 0; padding: 0.22rem 0.45rem; font-size: 0.72rem;"
+                    title="Filter by recognized person">
+                    <option value="">All People</option>
+                  </select>
+                  <select id="merged-ranked-orientation-select" class="form-control form-control-sm font-mono"
+                    style="width: auto; margin-top: 0; padding: 0.22rem 0.45rem; font-size: 0.72rem;"
+                    title="Filter by image orientation">
+                    <option value="all" selected>📐 All Orientations</option>
+                    <option value="portrait">📱 Portrait (Vertical)</option>
+                    <option value="landscape">🖼️ Landscape (Horizontal)</option>
+                    <option value="square">⬜ Square</option>
+                  </select>
+                  <select id="merged-ranked-limit-select" class="form-control form-control-sm font-mono"
+                    style="width: auto; min-width: 105px; margin-top: 0; padding: 0.22rem 0.45rem; font-size: 0.72rem;"
+                    title="Rows per page">
+                    <option value="50">50 / page</option>
+                    <option value="100" selected>100 / page</option>
+                    <option value="250">250 / page</option>
+                    <option value="500">500 / page</option>
+                  </select>
+                </div>
+                <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
+                  <input type="search" id="merged-ranked-search-input" class="form-control"
+                    placeholder="🔍 Filter filename, person, event, subevent, device..."
+                    style="width: 280px; max-width: 100%; margin-top: 0; padding: 0.26rem 0.6rem; font-size: 0.73rem;" />
+                  <span class="badge badge-xs badge-outline font-mono" id="merged-ranked-visible-pill">0 shown</span>
+                </div>
+              </div>
+            </div>
+
+            <div id="merged-ranked-pagination" class="font-mono"
+              style="display: none; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; padding: 0.3rem 0.55rem; border-radius: 6px; background: rgba(255, 255, 255, 0.025); border: 1px solid var(--border-subtle); font-size: 0.71rem;"></div>
+
+            <div id="merged-ranked-assets-list" class="publish-asset-list" style="max-height: 520px;">
+              <div class="text-center text-muted font-mono" style="padding: 1.25rem; font-size: 0.76rem;">
+                Click Expand to load unified Score &amp; People ranked assets...
+              </div>
+            </div>
+          </div>
+        </div>
+
         <!-- Top Rated Assets Event / Subevent Assignment Pane (Mode [G]) -->
         <div class="card mb-4" id="top-rated-assets-card" style="display: none;">
           <div class="card-header" style="padding: 0.75rem 1rem; gap: 0.75rem;">

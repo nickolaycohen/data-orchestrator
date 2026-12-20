@@ -48,6 +48,7 @@ import {
   setAllGroupingsLoaded,
   setupAllGroupingsListeners,
 } from './allGroupings.ts';
+import { refreshMergedRankedNextUnfeatured } from './mergedRankedAssetsPane.ts';
 import { refreshTopRatedNextUnfeatured } from './topRatedAssetsPane.ts';
 import { refreshFacePaneSummary } from './faceRecognitionPane.ts';
 import { refreshHistoricalFeaturedNextUnpublished } from './historicalFeaturedPane.ts';
@@ -117,6 +118,7 @@ function applyPlannerModeView(view: 'b' | 'm' | 'g' | 'c' | 'p'): void {
   const cardB = document.getElementById('planner-mode-b-card');
   const cardM = document.getElementById('planner-mode-m-card');
   const cardG = document.getElementById('all-groupings-card');
+  const cardMergedRanked = document.getElementById('merged-ranked-assets-card');
   const cardTopRated = document.getElementById('top-rated-assets-card');
   const cardFacePane = document.getElementById('face-recognition-pane-card');
   const cardHistFeat = document.getElementById('historical-featured-card');
@@ -137,6 +139,7 @@ function applyPlannerModeView(view: 'b' | 'm' | 'g' | 'c' | 'p'): void {
     if (cardB) cardB.style.display = 'flex';
     if (cardM) cardM.style.display = 'none';
     if (cardG) cardG.style.display = 'none';
+    if (cardMergedRanked) cardMergedRanked.style.display = 'none';
     if (cardTopRated) cardTopRated.style.display = 'none';
     if (cardFacePane) cardFacePane.style.display = 'none';
     if (cardHistFeat) cardHistFeat.style.display = 'none';
@@ -155,6 +158,7 @@ function applyPlannerModeView(view: 'b' | 'm' | 'g' | 'c' | 'p'): void {
     if (cardB) cardB.style.display = 'none';
     if (cardM) cardM.style.display = 'flex';
     if (cardG) cardG.style.display = 'none';
+    if (cardMergedRanked) cardMergedRanked.style.display = 'none';
     if (cardTopRated) cardTopRated.style.display = 'none';
     if (cardFacePane) cardFacePane.style.display = 'none';
     if (cardHistFeat) cardHistFeat.style.display = 'none';
@@ -177,10 +181,12 @@ function applyPlannerModeView(view: 'b' | 'm' | 'g' | 'c' | 'p'): void {
     if (cardP) cardP.style.display = 'none';
     if (cardPub) cardPub.style.display = 'none';
     if (cardFolders) cardFolders.style.display = 'none';
+    if (cardMergedRanked) cardMergedRanked.style.display = 'block';
     if (cardTopRated) cardTopRated.style.display = 'block';
     if (cardFacePane) cardFacePane.style.display = 'block';
     if (cardHistFeat) cardHistFeat.style.display = 'block';
     if (cardG) cardG.style.display = 'block';
+    void refreshMergedRankedNextUnfeatured(false);
     void refreshTopRatedNextUnfeatured(false);
     void refreshFacePaneSummary(false);
     void refreshHistoricalFeaturedNextUnpublished(false);
@@ -194,6 +200,7 @@ function applyPlannerModeView(view: 'b' | 'm' | 'g' | 'c' | 'p'): void {
     closeResolveDisjointModal();
     if (grid) grid.style.display = 'none';
     if (cardG) cardG.style.display = 'none';
+    if (cardMergedRanked) cardMergedRanked.style.display = 'none';
     if (cardTopRated) cardTopRated.style.display = 'none';
     if (cardFacePane) cardFacePane.style.display = 'none';
     if (cardHistFeat) cardHistFeat.style.display = 'none';
@@ -212,6 +219,7 @@ function applyPlannerModeView(view: 'b' | 'm' | 'g' | 'c' | 'p'): void {
     if (cardB) cardB.style.display = 'none';
     if (cardM) cardM.style.display = 'none';
     if (cardG) cardG.style.display = 'none';
+    if (cardMergedRanked) cardMergedRanked.style.display = 'none';
     if (cardTopRated) cardTopRated.style.display = 'none';
     if (cardFacePane) cardFacePane.style.display = 'none';
     if (cardHistFeat) cardHistFeat.style.display = 'none';

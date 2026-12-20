@@ -1,5 +1,10 @@
 import type { TopRatedAssetStatusItem } from '../types/api.ts';
-import { escapeHtml, upsertCandidateAssetMeta } from '../utils/formatters.ts';
+import {
+  computePeopleRankBreakdown,
+  escapeHtml,
+  formatPeopleRankTooltip,
+  upsertCandidateAssetMeta,
+} from '../utils/formatters.ts';
 import { openCleanupPreviewModal } from './cleanup.ts';
 import { openCuratedFolderForPublish } from './publishModal.ts';
 
@@ -41,6 +46,9 @@ export interface RenderAssetStatusListOptions {
   groupLabel: string;
   showFeaturedFolders?: boolean;
   singleAssetPreview?: boolean;
+  showFaceInfo?: boolean;
+  activeSort?: 'score' | 'people';
+  onFilterPerson?: ((personName: string) => void) | null;
   openResolveDisjointModal?: OpenResolveDisjointModalFn | null;
   focusGroupingByName?: ((momentName: string) => void) | null;
   onRefresh?: (() => void) | null;
@@ -54,6 +62,9 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
     groupLabel,
     showFeaturedFolders = false,
     singleAssetPreview = false,
+    showFaceInfo = false,
+    activeSort = 'score',
+    onFilterPerson = null,
     openResolveDisjointModal = null,
     focusGroupingByName = null,
     onRefresh = null,
@@ -77,6 +88,13 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
       score_quartile: '',
       assigned_moment: a.subevent || a.organizer_moment_name || a.moment_name || '',
       media_type: /\.(mov|mp4|m4v|avi|mpg)$/i.test(a.original_filename) ? 'video' : 'photo',
+      width: a.width || undefined,
+      height: a.height || undefined,
+      face_count: a.face_count,
+      named_face_count: a.named_face_count,
+      recognized_people: a.recognized_people,
+      avg_face_quality: a.avg_face_quality,
+      people_rank_score: a.people_rank_score,
     });
   });
 
@@ -173,6 +191,70 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
             `<button type="button" class="badge badge-xs badge-purple font-mono btn-asset-status-focus-pill" data-moment-name="${escapeHtml(t)}" title="Featured Asset Tag '${escapeHtml(t)}' — click to open in Moment Picker to publish" style="cursor: pointer; border: none;">🌟 ${escapeHtml(t)}</button>`
         )
         .join(' ');
+
+      let scoreMetricsHtml = `<span class="font-mono text-amber" style="font-size: 0.7rem; font-weight: 700;">⭐ ${a.score_normalized.toFixed(4)}</span>`;
+      let faceMetaLineHtml = '';
+      if (showFaceInfo) {
+        const bd = computePeopleRankBreakdown(a);
+        const rankTip = formatPeopleRankTooltip(a);
+        const prVal = typeof a.people_rank_score === 'number' ? a.people_rank_score : bd.peopleRankScore;
+        const deltaTxt = `${bd.delta >= 0 ? '+' : ''}${bd.delta.toFixed(3)}`;
+        const qualPct = Math.round((a.avg_face_quality || 0) * 100);
+        const hasFaces = Boolean(a.has_faces || bd.hasFaces);
+        const peopleRankPill = hasFaces
+          ? `<span class="badge badge-xs badge-cyan font-mono" title="${escapeHtml(rankTip)}" style="font-weight: 700;">👥 Rank ${prVal.toFixed(4)} (${deltaTxt})</span>`
+          : activeSort === 'people'
+            ? `<span class="badge badge-xs badge-outline font-mono" title="${escapeHtml(rankTip)}">Rank ${prVal.toFixed(4)}</span>`
+            : '';
+        const scoreRankNote =
+          activeSort === 'people' && a.score_rank && a.score_rank !== a.rank
+            ? `<span class="font-mono text-muted" style="font-size: 0.66rem;" title="Position in normal AI score ranking">(#${a.score_rank} score)</span>`
+            : '';
+        const qualNote =
+          (a.avg_face_quality || 0) > 0
+            ? `<span class="font-mono text-muted" style="font-size: 0.67rem;" title="Average detected face quality">Q${qualPct}%</span>`
+            : '';
+        const baseScoreHtml = `<span class="font-mono text-amber" style="font-size: 0.7rem; font-weight: 700;">⭐ ${a.score_normalized.toFixed(4)}</span>`;
+        scoreMetricsHtml =
+          activeSort === 'people'
+            ? `${peopleRankPill}${baseScoreHtml}${scoreRankNote}${qualNote}`
+            : `${baseScoreHtml}${peopleRankPill}${qualNote}`;
+
+        const peopleChipsHtml =
+          a.matched_people_details && a.matched_people_details.length > 0
+            ? a.matched_people_details
+                .map(p => {
+                  const tagTxt = p.manual_verified ? '✓' : `${Math.round((p.confidence || 0) * 100)}%`;
+                  return `<button type="button" class="badge badge-xs badge-green font-mono btn-asset-status-filter-person" data-person="${escapeHtml(p.name)}" title="Filter to ${escapeHtml(p.name)}" style="cursor: pointer; border: none;">👥 ${escapeHtml(p.name)} <span style="opacity:0.8;">${escapeHtml(tagTxt)}</span></button>`;
+                })
+                .join('')
+            : (a.face_count || 0) > 0
+              ? `<span class="badge badge-xs badge-amber font-mono">👤 ${a.face_count} unnamed face${a.face_count === 1 ? '' : 's'}</span>`
+              : a.face_scanned
+                ? '<span class="badge badge-xs badge-outline font-mono" style="opacity: 0.7;">🏞️ No faces</span>'
+                : '';
+
+        const orientPill =
+          a.width && a.height
+            ? a.orientation === 'portrait'
+              ? `<span class="badge badge-xs badge-purple font-mono" title="Portrait (${a.width}×${a.height})">📱 Portrait · ${a.width}×${a.height}</span>`
+              : a.orientation === 'landscape'
+                ? `<span class="badge badge-xs badge-outline font-mono" title="Landscape (${a.width}×${a.height})">🖼️ Landscape · ${a.width}×${a.height}</span>`
+                : `<span class="badge badge-xs badge-outline font-mono" title="Square (${a.width}×${a.height})">⬜ Square · ${a.width}×${a.height}</span>`
+            : '';
+
+        const shutterflyPill = a.shutterfly_url
+          ? `<a href="${escapeHtml(a.shutterfly_url)}" target="_blank" rel="noopener noreferrer" class="badge badge-xs badge-amber font-mono pub-badge-link" title="${escapeHtml(
+              `Open Shutterfly Album (${a.shutterfly_scope === 'asset' ? 'Asset Published' : 'Moment Published'}${a.shutterfly_label ? ` · ${a.shutterfly_label}` : ''}): ${a.shutterfly_url}`
+            )}">📷 Shutterfly${a.shutterfly_scope === 'asset' ? ' ★' : ''} ↗</a>`
+          : '';
+
+        faceMetaLineHtml =
+          peopleChipsHtml || orientPill || shutterflyPill
+            ? `<div style="margin-top: 0.14rem; display: flex; align-items: center; gap: 0.32rem; flex-wrap: wrap;">${peopleChipsHtml}${orientPill}${shutterflyPill}</div>`
+            : '';
+      }
+
       const thirdLineHtml =
         featuredFolderPills || pipelinePill || personalAlbumPill || featuredKindPill || assetFeaturedTagPills || orgFolders
           ? `<div style="margin-top: 0.12rem; display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">${featuredFolderPills}${pipelinePill}${personalAlbumPill}${featuredKindPill}${assetFeaturedTagPills}${orgFolders}</div>`
@@ -207,7 +289,7 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
                 #${a.rank} · ${escapeHtml(a.original_filename)}
               </div>
               <div style="display: flex; align-items: center; gap: 0.35rem; margin-top: 0.15rem; flex-wrap: wrap;">
-                <span class="font-mono text-amber" style="font-size: 0.7rem; font-weight: 700;">⭐ ${a.score_normalized.toFixed(4)}</span>
+                ${scoreMetricsHtml}
                 <span class="font-mono text-muted" style="font-size: 0.68rem;">${escapeHtml(a.date_created_utc)}</span>
                 ${a.device ? `<span class="badge badge-xs badge-outline font-mono">${escapeHtml(a.device)}</span>` : ''}
                 ${statusPill}
@@ -217,6 +299,7 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
                 ${unassignedPill}
                 ${tagMomentBtn}
               </div>
+              ${faceMetaLineHtml}
               ${thirdLineHtml}
             </div>
           </div>
@@ -252,6 +335,15 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
       }
     });
   });
+
+  if (onFilterPerson) {
+    listEl.querySelectorAll<HTMLButtonElement>('.btn-asset-status-filter-person').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const pName = btn.dataset.person || '';
+        if (pName) onFilterPerson(pName);
+      });
+    });
+  }
 
   listEl.querySelectorAll<HTMLButtonElement>('.btn-asset-status-tag-moment').forEach(btn => {
     btn.addEventListener('click', async () => {

@@ -16,6 +16,7 @@ from pathlib import Path
 import backend.routers.media  # noqa: F401 — initialize router graph before submodule imports
 from backend.routers.media_modules.db_helpers import (
     get_schema_capabilities,
+    load_asset_face_maps,
     load_shutterfly_url_maps,
 )
 from backend.routers.media_modules.photos_sync import _compute_expected_curated_stats
@@ -25,6 +26,7 @@ from backend.routers.media_modules.timeline_detail import (
     _build_chronological_clusters,
     _parse_timeline_period_spec,
 )
+from backend.routers.media_modules.top_rated_assets import _find_next_unfeatured_from_rows
 
 
 class TestTimelinePeriodParser(unittest.TestCase):
@@ -352,6 +354,115 @@ class TestDbHelpers(unittest.TestCase):
                 self.assertEqual(c3["columns"]["items"], {"id", "label"})
             finally:
                 conn.close()
+
+
+class TestAssetFaceMaps(unittest.TestCase):
+    """Verify `load_asset_face_maps` and `_find_next_unfeatured_from_rows` sort modes."""
+
+    def test_missing_face_tables_returns_empty_maps(self) -> None:
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        conn.execute("CREATE TABLE assets (asset_id TEXT)")
+        scanned, faces = load_asset_face_maps(conn)
+        self.assertEqual(scanned, {})
+        self.assertEqual(faces, {})
+
+    def test_quality_average_dedup_and_asset_people_merge(self) -> None:
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        conn.execute(
+            "CREATE TABLE asset_face_scan_status (asset_id TEXT, face_count INTEGER, named_count INTEGER, scanned_at_utc TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE asset_faces (asset_id TEXT, face_idx INTEGER, person_name TEXT, face_quality REAL, match_confidence REAL, manual_verified INTEGER)"
+        )
+        conn.execute("CREATE TABLE asset_people (asset_id TEXT, person_name TEXT)")
+        conn.executemany(
+            "INSERT INTO asset_face_scan_status VALUES (?, ?, ?, ?)",
+            [
+                ("a1", 2, 1, "2026-12-01 10:00:00"),
+                ("a2", 0, 0, "2026-12-01 10:05:00"),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO asset_faces VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                # Lower confidence unverified Alice
+                ("a1", 0, "  Alice  ", 0.6, 0.72, 0),
+                # Higher confidence verified Alice replaces earlier entry; qual avg = (0.6 + 0.8) / 2 = 0.7
+                ("a1", 1, "alice", 0.8, 0.91, 1),
+                # Quality 0 should not dilute qual_n
+                ("a1", 2, "", 0.0, 0.0, 0),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO asset_people VALUES (?, ?)",
+            [
+                # Existing name should not overwrite verified InsightFace match
+                ("a1", "Alice"),
+                # New confirmed Apple Photos name merges into a1
+                ("a1", "Bob"),
+                # Scanned asset without asset_faces row still gets a bucket
+                ("a2", "Carol"),
+                # Unscanned asset is ignored
+                ("unscanned", "Dave"),
+            ],
+        )
+
+        scanned, faces = load_asset_face_maps(conn)
+        self.assertEqual(set(scanned.keys()), {"a1", "a2"})
+        self.assertEqual(scanned["a1"][0], 2)
+
+        a1 = faces["a1"]
+        self.assertEqual(a1["face_count"], 3)
+        self.assertAlmostEqual(a1["qual_sum"] / a1["qual_n"], 0.7, places=4)
+        self.assertEqual(set(a1["named_map"].keys()), {"alice", "bob"})
+        self.assertTrue(a1["named_map"]["alice"]["manual_verified"])
+        self.assertAlmostEqual(a1["named_map"]["alice"]["confidence"], 0.91, places=4)
+        self.assertEqual(a1["named_map"]["bob"]["confidence"], 1.0)
+        self.assertTrue(a1["named_map"]["bob"]["manual_verified"])
+
+        self.assertIn("a2", faces)
+        self.assertEqual(set(faces["a2"]["named_map"].keys()), {"carol"})
+        self.assertNotIn("unscanned", faces)
+
+    def test_find_next_unfeatured_respects_sort_by(self) -> None:
+        rows = [
+            {
+                "rank": 1,
+                "people_rank": 12,
+                "asset_id": "v4_done",
+                "original_filename": "DONE.HEIC",
+                "score_normalized": 0.95,
+                "people_rank_score": 1.1,
+                "has_faces": True,
+                "recognized_people": ["Alice"],
+                "pipeline_version": "v4",
+                "pipeline_label": "v4 · Featured DB",
+            },
+            {
+                "rank": 2,
+                "people_rank": 7,
+                "asset_id": "next_one",
+                "original_filename": "NEXT.HEIC",
+                "score_normalized": 0.88,
+                "people_rank_score": 1.02,
+                "has_faces": True,
+                "recognized_people": ["Bob"],
+                "pipeline_version": "v3",
+                "pipeline_label": "v3 · Media Organizer DB",
+            },
+        ]
+        by_score = _find_next_unfeatured_from_rows(rows, sort_by="score")
+        by_people = _find_next_unfeatured_from_rows(rows, sort_by="people")
+        self.assertIsNotNone(by_score)
+        self.assertIsNotNone(by_people)
+        assert by_score is not None and by_people is not None
+        self.assertEqual(by_score["asset_id"], "next_one")
+        self.assertEqual(by_score["rank"], 2)
+        self.assertEqual(by_people["rank"], 7)
+        self.assertEqual(by_people["people_rank_score"], 1.02)
+        self.assertEqual(by_people["recognized_people"], ["Bob"])
 
 
 if __name__ == "__main__":

@@ -1342,12 +1342,15 @@ export interface TimeframeDevicesResponse {
 
 export interface TopRatedAssetStatusItem {
   rank: number;
+  score_rank?: number;
+  people_rank?: number;
   asset_id: string;
   umbrella_event?: string | null;
   media_organizer_folders?: string | null;
   organizer_moment_status?: string | null;
   original_filename: string;
   score_normalized: number;
+  people_rank_score?: number;
   date_created_utc: string;
   month: string;
   device: string;
@@ -1366,6 +1369,19 @@ export interface TopRatedAssetStatusItem {
   asset_featured_tags?: string[];
   personal_album?: string | null;
   personal_status?: 'queued' | 'exported' | 'imported' | null;
+  face_scanned?: boolean;
+  face_count?: number;
+  named_face_count?: number;
+  recognized_people?: string[];
+  matched_people_details?: FaceRankedPersonDetail[];
+  avg_face_quality?: number;
+  has_faces?: boolean;
+  width?: number;
+  height?: number;
+  orientation?: 'portrait' | 'landscape' | 'square' | 'unknown';
+  shutterfly_url?: string;
+  shutterfly_scope?: 'asset' | 'moment' | '';
+  shutterfly_label?: string;
 }
 
 export interface NextUnfeaturedAssetSummary {
@@ -1373,6 +1389,9 @@ export interface NextUnfeaturedAssetSummary {
   asset_id: string;
   original_filename: string;
   score_normalized: number;
+  people_rank_score?: number;
+  has_faces?: boolean;
+  recognized_people?: string[];
   moment_name?: string | null;
   pipeline_version?: 'v1' | 'v2' | 'v3' | 'v4' | 'personal' | null;
   pipeline_label?: string | null;
@@ -1382,6 +1401,8 @@ export interface NextUnfeaturedAssetSummary {
 export interface TopRatedAssetsResponse {
   ok: boolean;
   error?: string;
+  sort_by?: 'score' | 'people';
+  people_counts?: Array<{ name: string; count: number }>;
   summary?: {
     total_ranked: number;
     assigned_count: number;
@@ -1389,6 +1410,10 @@ export interface TopRatedAssetsResponse {
     subevent_count: number;
     umbrella_only_count: number;
     personal_count?: number;
+    scanned_total?: number;
+    with_faces_total?: number;
+    named_total?: number;
+    unnamed_total?: number;
     filtered_total: number;
     next_unfeatured_asset?: NextUnfeaturedAssetSummary | null;
   };

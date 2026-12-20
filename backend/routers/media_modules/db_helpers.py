@@ -9,6 +9,7 @@ Centralizes:
 
 from __future__ import annotations
 
+import re
 import sqlite3
 import threading
 from pathlib import Path
@@ -266,3 +267,107 @@ def load_shutterfly_url_maps(
             pass
 
     return moment_sf_url_by_lc, asset_sf_url_by_aid
+
+
+def load_asset_face_maps(
+    conn: sqlite3.Connection, db_path: Optional[Path] = None
+) -> tuple[dict[str, tuple[int, int, str]], dict[str, dict]]:
+    """Load `(scanned_map, faces_by_aid)` across `asset_face_scan_status`, `asset_faces`, & `asset_people`.
+
+    - `scanned_map[asset_id] = (face_count, named_count, scanned_at_utc)`
+    - `faces_by_aid[asset_id] = {"face_count", "qual_sum", "qual_n", "named_map"}`
+      where `named_map[name_lc] = {"name", "confidence", "manual_verified"}`.
+    """
+    tables = get_schema_capabilities(conn, db_path=db_path)["tables"]
+    if "asset_face_scan_status" not in tables or "asset_faces" not in tables:
+        return {}, {}
+
+    scanned_map: dict[str, tuple[int, int, str]] = {}
+    for aid, fc, nc, scanned_at in conn.execute(
+        """
+        SELECT asset_id, COALESCE(face_count, 0), COALESCE(named_count, 0), COALESCE(scanned_at_utc, '')
+        FROM asset_face_scan_status
+        WHERE asset_id IS NOT NULL AND TRIM(asset_id) != ''
+        """
+    ).fetchall():
+        aid_s = str(aid).strip()
+        if aid_s:
+            scanned_map[aid_s] = (int(fc or 0), int(nc or 0), str(scanned_at or ""))
+
+    faces_by_aid: dict[str, dict] = {}
+    for aid, pname, fqual, mconf, mver in conn.execute(
+        """
+        SELECT asset_id, COALESCE(person_name, ''), COALESCE(face_quality, 0.0),
+               COALESCE(match_confidence, 0.0), COALESCE(manual_verified, 0)
+        FROM asset_faces
+        ORDER BY asset_id ASC, face_idx ASC
+        """
+    ).fetchall():
+        if not aid:
+            continue
+        aid_s = str(aid).strip()
+        if not aid_s:
+            continue
+        bucket = faces_by_aid.setdefault(
+            aid_s,
+            {
+                "face_count": 0,
+                "qual_sum": 0.0,
+                "qual_n": 0,
+                "named_map": {},
+            },
+        )
+        bucket["face_count"] += 1
+        qv = float(fqual or 0.0)
+        if qv > 0.0:
+            bucket["qual_sum"] += qv
+            bucket["qual_n"] += 1
+        p_clean = re.sub(r"\s+", " ", str(pname or "").strip())
+        if p_clean:
+            p_lc = p_clean.lower()
+            conf_v = round(float(mconf or 0.0), 4)
+            ver_v = bool(mver)
+            prev = bucket["named_map"].get(p_lc)
+            if prev is None or (ver_v and not prev["manual_verified"]) or conf_v > prev["confidence"]:
+                bucket["named_map"][p_lc] = {
+                    "name": p_clean,
+                    "confidence": conf_v,
+                    "manual_verified": ver_v,
+                }
+
+    if "asset_people" in tables:
+        for aid, pname in conn.execute(
+            """
+            SELECT ap.asset_id, COALESCE(ap.person_name, '')
+            FROM asset_people ap
+            JOIN asset_face_scan_status ss ON ss.asset_id = ap.asset_id
+            WHERE TRIM(COALESCE(ap.person_name, '')) != ''
+            """
+        ).fetchall():
+            if not aid or not pname:
+                continue
+            aid_s = str(aid).strip()
+            p_clean = re.sub(r"\s+", " ", str(pname).strip())
+            if not p_clean:
+                continue
+            bucket = faces_by_aid.get(aid_s)
+            if bucket is None and aid_s in scanned_map:
+                bucket = faces_by_aid.setdefault(
+                    aid_s,
+                    {
+                        "face_count": 0,
+                        "qual_sum": 0.0,
+                        "qual_n": 0,
+                        "named_map": {},
+                    },
+                )
+            if bucket is not None:
+                p_lc = p_clean.lower()
+                if p_lc not in bucket["named_map"]:
+                    bucket["named_map"][p_lc] = {
+                        "name": p_clean,
+                        "confidence": 1.0,
+                        "manual_verified": True,
+                    }
+
+    return scanned_map, faces_by_aid
