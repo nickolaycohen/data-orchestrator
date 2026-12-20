@@ -738,6 +738,7 @@ export interface DisjointDetailResponse {
   historical_min?: number;
   suggested_target?: string;
   has_subevents?: boolean;
+  bypass_log_rule?: boolean;
   parent_moment_name?: string;
   assets?: DisjointDetailAsset[];
   albums_present?: Array<{ parent: string; asset_count: number; full_path: string }>;
@@ -1072,6 +1073,7 @@ export interface UnifiedGroupingItem {
   shared_with?: string[];
   pipeline_label?: string | null;
   curation_matches_log?: boolean;
+  bypass_log_rule?: boolean;
   curation_mismatch_count?: number;
   can_publish_str: string;
   can_publish_ok: boolean;

@@ -1428,7 +1428,13 @@ def curate_moment_action(req: _media_mod.CurateMomentRequest):
                     cur.execute("ALTER TABLE curated_moments ADD COLUMN event_total_assets INTEGER DEFAULT 0")
                 except sqlite3.OperationalError:
                     pass
+            if "bypass_log_rule" not in cm_cols:
+                try:
+                    cur.execute("ALTER TABLE curated_moments ADD COLUMN bypass_log_rule INTEGER DEFAULT 0")
+                except sqlite3.OperationalError:
+                    pass
 
+            bypass_log_int = 1 if req.bypass_log_rule else 0
             recorded_event_total = max(
                 int(req.event_total_assets or 0),
                 len(selected_ids) + len(unselected_ids),
@@ -1446,8 +1452,8 @@ def curate_moment_action(req: _media_mod.CurateMomentRequest):
                 INSERT INTO curated_moments (
                     moment_name, to_be_curated_count, curated_count, memory_stage,
                     last_pipeline_sync, photos_to_be_curated_exists, photos_curated_exists,
-                    manually_curated, event_total_assets
-                ) VALUES (?, 0, ?, ?, datetime('now'), 0, 1, 1, ?)
+                    manually_curated, event_total_assets, bypass_log_rule
+                ) VALUES (?, 0, ?, ?, datetime('now'), 0, 1, 1, ?, ?)
                 ON CONFLICT(moment_name) DO UPDATE SET
                     to_be_curated_count = 0,
                     photos_to_be_curated_exists = 0,
@@ -1456,6 +1462,7 @@ def curate_moment_action(req: _media_mod.CurateMomentRequest):
                     memory_stage = ?,
                     manually_curated = 1,
                     event_total_assets = MAX(COALESCE(curated_moments.event_total_assets, 0), excluded.event_total_assets),
+                    bypass_log_rule = excluded.bypass_log_rule,
                     last_pipeline_sync = datetime('now')
                 """,
                 (
@@ -1463,6 +1470,7 @@ def curate_moment_action(req: _media_mod.CurateMomentRequest):
                     len(selected_ids),
                     next_stage,
                     recorded_event_total,
+                    bypass_log_int,
                     next_stage,
                 ),
             )
@@ -1598,6 +1606,7 @@ def curate_moment_action(req: _media_mod.CurateMomentRequest):
         "tags_applied": tags_applied_count,
         "moment_tags_union": moment_union_tags,
         "moment_paradigm_confirmed": bool(moment_union_tags),
+        "bypass_log_rule": bool(req.bypass_log_rule),
     }
 
 

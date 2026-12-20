@@ -144,6 +144,8 @@ export function setupDisjointModal(initDeps: DisjointModalDeps): void {
     getCombinedExtraMoments: () => combinedExtraMoments,
     getSourceTagState: () => sourceTagState,
     getIsCurateM200: () => resolveDisjointIsCurateM200,
+    getEnforceLogRule: () => resolveDisjointEnforceLogRule,
+    setEnforceLogRule: setResolveDisjointEnforceLogRule,
     getIsCompleted: () => resolveDisjointCompleted,
     getFilterCuratedOnly: () => disjointFilterCuratedOnly,
     getFilterHideDuplicates: () => disjointFilterHideDuplicates,
@@ -279,6 +281,10 @@ export function setupDisjointModal(initDeps: DisjointModalDeps): void {
   document.getElementById('btn-disjoint-select-expected')?.addEventListener('click', () => {
     selectTopExpectedKeepersInDialog();
   });
+  document.getElementById('resolve-disjoint-enforce-log-cb')?.addEventListener('change', (e) => {
+    const chk = e.target as HTMLInputElement | null;
+    setResolveDisjointEnforceLogRule(Boolean(chk?.checked));
+  });
   document.getElementById('btn-disjoint-select-qualified')?.addEventListener('click', () => {
     selectAllQualifiedKeepersInDialog();
   });
@@ -292,6 +298,7 @@ export function setupDisjointModal(initDeps: DisjointModalDeps): void {
     getSourceMomentName: () => resolveDisjointMomentName,
     getIsUnassignedCluster: () => resolveDisjointIsUnassignedCluster,
     getIsCurateM200: () => resolveDisjointIsCurateM200,
+    getEnforceLogRule: () => resolveDisjointEnforceLogRule,
     getOpenedFromCuration: () => resolveDisjointOpenedFromCuration,
     getRetagExpanded: () => resolveDisjointRetagExpanded,
     getStep3HasSubevents: () => resolveDisjointStep3HasSubevents,
@@ -369,7 +376,16 @@ let resolveDisjointMomentName = '';
 let resolveDisjointIsUnassignedCluster = false;
 let resolveDisjointIsHistoricalMoment = false;
 let resolveDisjointIsCurateM200 = false;
+let resolveDisjointEnforceLogRule = true;
 let resolveDisjointExplicitAssetIds: string[] = [];
+
+function setResolveDisjointEnforceLogRule(enabled: boolean): void {
+  resolveDisjointEnforceLogRule = Boolean(enabled);
+  const cb = document.getElementById('resolve-disjoint-enforce-log-cb') as HTMLInputElement | null;
+  if (cb) cb.checked = resolveDisjointEnforceLogRule;
+  updateResolveDisjointSelectionSummary();
+  updateResolveDisjointTargetPreview();
+}
 let resolveDisjointAssets: DisjointDetailAsset[] = [];
 const resolveDisjointSelectedIds = new Set<string>();
 let resolveDisjointCompleted = false;
@@ -828,12 +844,24 @@ function updateResolveDisjointTargetPreview(): void {
     const poolTotalVal = getCombinedPoolTotalCount();
     const { expected } = deps.computeExpectedCuratedStats(poolTotalVal);
     if (manualCurateActive) {
-      const matchesLogTarget = poolTotalVal > 0 && totalSelCount === expected;
+      const matchesLogTarget = !resolveDisjointEnforceLogRule
+        ? totalSelCount >= 1
+        : poolTotalVal > 0 && totalSelCount === expected;
       btnSubmit.disabled = !matchesLogTarget && !isSubmittingDisjointAction();
       const exportChecked = (document.getElementById('curate-m200-export-lacie') as HTMLInputElement | null)?.checked ?? true;
-      if (!matchesLogTarget && poolTotalVal > 0) {
+      if (!resolveDisjointEnforceLogRule) {
+        if (totalSelCount < 1) {
+          btnSubmit.textContent = '⚠️ Select at least 1 Keeper to Curate';
+          btnSubmit.title = 'Logarithmic Rule is disabled — pick at least 1 keeper asset to curate.';
+        } else {
+          btnSubmit.textContent = exportChecked
+            ? `🎨 Curate & Export ➜ Ready to Publish (${totalSelCount} custom ✓)`
+            : `🎨 Approve Keepers into Curated (${totalSelCount} custom ✓)`;
+          btnSubmit.title = `Logarithmic Rule is disabled (ln(${poolTotalVal}) ref: ${expected}). Import/place ${totalSelCount} selected keeper(s) into Media Organizer.photoslibrary / Curated / [Target].`;
+        }
+      } else if (!matchesLogTarget && poolTotalVal > 0) {
         btnSubmit.textContent = `⚠️ Select ${expected} Keeper${expected === 1 ? '' : 's'} (ln ${poolTotalVal}) to Curate — Currently ${totalSelCount}`;
-        btnSubmit.title = `Curated count must match logarithmic target round(ln(${poolTotalVal})) = ${expected} to mark Moment as Curated & unlock Publish (click "🎯 Select Top ${expected}" above or uncheck Manual Curation to save uncurated into Moments)`;
+        btnSubmit.title = `Curated count must match logarithmic target round(ln(${poolTotalVal})) = ${expected} to mark Moment as Curated & unlock Publish (click "🎯 Select Top ${expected}" above, uncheck "📐 Log Rule", or uncheck Manual Curation to save uncurated into Moments)`;
       } else {
         btnSubmit.textContent = exportChecked
           ? `🎨 Curate & Export ➜ Ready to Publish (${totalSelCount} / exp ${expected} ✓)`
@@ -948,6 +976,9 @@ export async function openResolveDisjointModal(
   existingAlbumsList = [];
   lastAutoSyncedTargetName = '';
   targetNameManuallyEdited = false;
+  resolveDisjointEnforceLogRule = !Boolean(srcGroupingInitial?.bypass_log_rule);
+  const enforceLogCbInit = document.getElementById('resolve-disjoint-enforce-log-cb') as HTMLInputElement | null;
+  if (enforceLogCbInit) enforceLogCbInit.checked = resolveDisjointEnforceLogRule;
   setResolveDisjointCompletedState(false);
 
   const modal = document.getElementById('modal-resolve-disjoint');
@@ -1086,6 +1117,11 @@ export async function openResolveDisjointModal(
       }
     } else if (Boolean(srcGrouping?.in_organizer_library) && distinctDaysInDetail.size > 1) {
       resolveDisjointExistingAlreadyConsolidated = true;
+    }
+    if (data.bypass_log_rule !== undefined) {
+      resolveDisjointEnforceLogRule = !Boolean(data.bypass_log_rule);
+      const enforceLogCb = document.getElementById('resolve-disjoint-enforce-log-cb') as HTMLInputElement | null;
+      if (enforceLogCb) enforceLogCb.checked = resolveDisjointEnforceLogRule;
     }
     refreshResolveDisjointStep3SubeventsUI();
 

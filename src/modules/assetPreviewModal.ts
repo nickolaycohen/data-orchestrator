@@ -28,6 +28,8 @@ export interface PreviewGroupContext {
   selectableAssetIds?: Set<string>;
   targetSelectionCount?: number;
   logPoolTotal?: number;
+  enforceLogRule?: boolean;
+  onEnforceLogRuleChange?: (enabled: boolean) => void;
   faceStats?: PreviewFaceRankingStats;
   defaultSort?: 'timestamp' | 'score' | 'people';
   defaultFilter?: 'all' | 'selected' | 'unselected' | 'unique';
@@ -45,6 +47,8 @@ let previewSelectedIds: Set<string> | null = null;
 let previewSelectableIds: Set<string> | null = null;
 let previewTargetCount: number | null = null;
 let previewLogPoolTotal: number | null = null;
+let previewEnforceLogRule = true;
+let previewOnEnforceLogRuleChange: ((enabled: boolean) => void) | null = null;
 let previewPassedFaceStats: PreviewFaceRankingStats | null = null;
 let previewSelectionChangeCb: ((assetId: string, selected: boolean, selectedIds: Set<string>) => void) | null = null;
 let previewOnCloseCb: ((mutated: boolean) => void) | null = null;
@@ -323,6 +327,14 @@ export function setupAssetPreviewModal(deps: AssetPreviewModalDeps): void {
 
   document.getElementById('btn-preview-select-log-top')?.addEventListener('click', () => {
     selectRecommendedLogTopInPreview();
+  });
+
+  document.getElementById('preview-enforce-log-cb')?.addEventListener('change', (e) => {
+    const chk = e.target as HTMLInputElement | null;
+    previewEnforceLogRule = Boolean(chk?.checked);
+    previewOnEnforceLogRuleChange?.(previewEnforceLogRule);
+    syncPreviewSelectionControls();
+    renderPreviewFilmstrip();
   });
 
   document.getElementById('cleanup-preview-filmstrip')?.addEventListener(
@@ -622,6 +634,8 @@ function syncPreviewSelectionControls(): void {
   const logBarEl = document.getElementById('cleanup-preview-log-curation-bar');
   const logTextEl = document.getElementById('cleanup-preview-log-curation-text');
   const logTopBtn = document.getElementById('btn-preview-select-log-top') as HTMLButtonElement | null;
+  const logRuleWrap = document.getElementById('preview-enforce-log-wrap');
+  const logRuleCb = document.getElementById('preview-enforce-log-cb') as HTMLInputElement | null;
 
   const selectableIds = previewSelectableIds
     ? previewGroupAssetIds.filter(id => previewSelectableIds!.has(id))
@@ -668,10 +682,21 @@ function syncPreviewSelectionControls(): void {
       : '';
     if (logStats.hasLogRule && previewSelectedIds) {
       logBarEl.style.display = 'flex';
+      if (logRuleWrap) logRuleWrap.style.display = 'inline-flex';
+      if (logRuleCb) logRuleCb.checked = previewEnforceLogRule;
       const diff = selectedCount - logStats.recommendedCount;
-      const statusCls = diff === 0 ? 'badge-green' : 'badge-red';
-      const statusTxt =
-        diff === 0
+      const statusCls = !previewEnforceLogRule
+        ? selectedCount === 0
+          ? 'badge-red'
+          : 'badge-green'
+        : diff === 0
+          ? 'badge-green'
+          : 'badge-red';
+      const statusTxt = !previewEnforceLogRule
+        ? selectedCount > 0
+          ? `✅ ${selectedCount} Keeper${selectedCount === 1 ? '' : 's'} Selected (Custom)`
+          : '⚠️ 0 Selected — pick at least 1 keeper'
+        : diff === 0
           ? `✅ ${selectedCount} / 🎯 ${logStats.recommendedCount} Keeper${logStats.recommendedCount === 1 ? '' : 's'} Selected (Matches ln(${logStats.poolTotal}) ✓)`
           : diff > 0
             ? `⚠️ ${selectedCount} / 🎯 ${logStats.recommendedCount} Selected (+${diff} over target — press Space to unselect ${diff})`
@@ -684,13 +709,22 @@ function syncPreviewSelectionControls(): void {
         logStats.duplicateCount > 0
           ? `<span class="badge badge-xs badge-amber font-mono" title="${logStats.duplicateCount} duplicate copy asset(s) auto-excluded from recommendation scale">♻️ ${logStats.duplicateCount} dups excluded</span>`
           : '';
-      logTextEl.innerHTML = `
+      logTextEl.innerHTML = previewEnforceLogRule
+        ? `
         <span>📐 <strong>Logarithmic Rule:</strong> <code>round(ln(${logStats.poolTotal})) = round(${logStats.lnRaw.toFixed(2)}) = ${logStats.recommendedCount}</code></span>
         <span class="badge badge-xs ${statusCls} font-mono">${statusTxt}</span>
         ${hrPill}
         ${dupPill}
         ${facePill}
         <span class="text-muted" title="Natural logarithm curation scale: round(ln(N))">📊 Scale: 1–4➜1 · 5–12➜2 · 13–33➜3 · 34–90➜4 · 91–244➜5</span>
+        ${faceSubline}
+      `
+        : `
+        <span>📐 <strong>Logarithmic Rule:</strong> <span style="color: #94a3b8;">Off (Custom count · ref <code>ln(${logStats.poolTotal}) = ${logStats.recommendedCount}</code>)</span></span>
+        <span class="badge badge-xs ${statusCls} font-mono">${statusTxt}</span>
+        ${hrPill}
+        ${dupPill}
+        ${facePill}
         ${faceSubline}
       `;
       if (logTopBtn) {
@@ -704,12 +738,14 @@ function syncPreviewSelectionControls(): void {
       }
     } else if (previewPassedFaceStats || logStats.hasAnyFaces) {
       logBarEl.style.display = 'flex';
+      if (logRuleWrap) logRuleWrap.style.display = 'none';
       logTextEl.innerHTML = `${facePill}${faceSubline}`;
       if (logTopBtn) {
         logTopBtn.style.display = 'none';
       }
     } else {
       logBarEl.style.display = 'none';
+      if (logRuleWrap) logRuleWrap.style.display = 'none';
       logTextEl.innerHTML = '';
       if (logTopBtn) {
         logTopBtn.style.display = '';
@@ -721,12 +757,14 @@ function syncPreviewSelectionControls(): void {
     if (activeSelectable) {
       curatedBadgeEl.style.display = 'inline-flex';
       if (activeSelected) {
-        const matchesGoal = !logStats.hasLogRule || selectedCount === goalDenom;
+        const matchesGoal = !logStats.hasLogRule || !previewEnforceLogRule || selectedCount === goalDenom;
         curatedBadgeEl.className = `badge badge-xs ${matchesGoal ? 'badge-green' : 'badge-amber'} font-mono`;
         curatedBadgeEl.textContent = logStats.hasLogRule
-          ? matchesGoal
-            ? `★ Keeper ${activeKeeperRank} / 🎯 ${goalDenom} (ln ${logStats.poolTotal} ✓)`
-            : `⚠️ Keeper ${activeKeeperRank} · ${selectedCount} / 🎯 ${goalDenom} Selected (ln ${logStats.poolTotal} = ${logStats.lnRaw.toFixed(2)})`
+          ? !previewEnforceLogRule
+            ? `★ Keeper ${activeKeeperRank} / ${selectedCount} (Custom ✓)`
+            : matchesGoal
+              ? `★ Keeper ${activeKeeperRank} / 🎯 ${goalDenom} (ln ${logStats.poolTotal} ✓)`
+              : `⚠️ Keeper ${activeKeeperRank} · ${selectedCount} / 🎯 ${goalDenom} Selected (ln ${logStats.poolTotal} = ${logStats.lnRaw.toFixed(2)})`
           : `★ Keeper ${activeKeeperRank} / ${goalDenom}`;
       } else if (activeIsHighrated) {
         curatedBadgeEl.className = 'badge badge-xs badge-purple font-mono';
@@ -734,7 +772,9 @@ function syncPreviewSelectionControls(): void {
       } else {
         curatedBadgeEl.className = 'badge badge-xs badge-amber font-mono';
         curatedBadgeEl.textContent = logStats.hasLogRule
-          ? `⏭️ Unselected · ${selectedCount} / 🎯 ${goalDenom} (ln ${logStats.poolTotal})`
+          ? !previewEnforceLogRule
+            ? `⏭️ Unselected · ${selectedCount} selected (Custom)`
+            : `⏭️ Unselected · ${selectedCount} / 🎯 ${goalDenom} (ln ${logStats.poolTotal})`
           : `⏭️ Excluded · ${selectedCount} / ${goalDenom} selected`;
       }
     } else {
@@ -1469,6 +1509,8 @@ export function openCleanupPreviewModal(assetId: string, context?: PreviewGroupC
   previewSelectableIds = context?.selectableAssetIds || null;
   previewTargetCount = context?.targetSelectionCount ?? null;
   previewLogPoolTotal = context?.logPoolTotal ?? null;
+  previewEnforceLogRule = context?.enforceLogRule ?? true;
+  previewOnEnforceLogRuleChange = context?.onEnforceLogRuleChange ?? null;
   previewPassedFaceStats = context?.faceStats || null;
   previewSelectionChangeCb = context?.onSelectionChange || null;
   previewOnCloseCb = context?.onClose || null;
@@ -1526,6 +1568,8 @@ export function closeCleanupPreviewModal(): void {
   previewSelectableIds = null;
   previewTargetCount = null;
   previewLogPoolTotal = null;
+  previewEnforceLogRule = true;
+  previewOnEnforceLogRuleChange = null;
   previewPassedFaceStats = null;
   previewSelectionChangeCb = null;
   const onCloseCb = previewOnCloseCb;

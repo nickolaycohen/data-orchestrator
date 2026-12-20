@@ -905,9 +905,12 @@ def _get_disjoint_moment_detail_impl(
                     if suggested_target and suggested_target.strip().lower() != m_name.strip().lower():
                         cand_names.append(suggested_target.strip())
                     ph_c = ",".join("?" for _ in cand_names)
+                    cm_cols_sub = {r[1] for r in cur.execute("PRAGMA table_info(curated_moments)").fetchall()}
+                    byp_expr = "COALESCE(bypass_log_rule, 0)" if "bypass_log_rule" in cm_cols_sub else "0"
+                    bypass_log_rule_flag = False
                     r_sub = cur.execute(
                         f"""
-                        SELECT COALESCE(has_subevents, 0), COALESCE(parent_moment_name, '')
+                        SELECT COALESCE(has_subevents, 0), COALESCE(parent_moment_name, ''), {byp_expr}
                         FROM curated_moments
                         WHERE TRIM(LOWER(moment_name)) IN ({ph_c})
                         ORDER BY has_subevents DESC
@@ -918,6 +921,7 @@ def _get_disjoint_moment_detail_impl(
                     if r_sub:
                         has_subevents_flag = bool(r_sub[0])
                         parent_moment_val = (r_sub[1] or "").strip()
+                        bypass_log_rule_flag = bool(r_sub[2])
                     if not has_subevents_flag:
                         child_chk = cur.execute(
                             f"""
@@ -930,7 +934,7 @@ def _get_disjoint_moment_detail_impl(
                         if child_chk:
                             has_subevents_flag = True
             except sqlite3.OperationalError:
-                pass
+                bypass_log_rule_flag = False
 
             return {
                 "ok": True,
@@ -938,6 +942,7 @@ def _get_disjoint_moment_detail_impl(
                 "historical_min": round(hist_min_raw, 4),
                 "suggested_target": suggested_target,
                 "has_subevents": has_subevents_flag,
+                "bypass_log_rule": bypass_log_rule_flag,
                 "parent_moment_name": parent_moment_val,
                 "assets": assets_out,
                 "albums_present": albums_present,

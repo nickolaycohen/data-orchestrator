@@ -3,6 +3,7 @@
 import re
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
 
 from fastapi import APIRouter
 from backend.config import get_db_connection
@@ -401,20 +402,162 @@ def get_media_metrics():
         conn.close()
 
 
-_TIMELINE_PERIOD_RE = re.compile(r"^\d{4}(?:-\d{2})?$")
+_TIMELINE_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_TIMELINE_MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
+_TIMELINE_YEAR_RE = re.compile(r"^\d{4}$")
 _TIMELINE_VIDEO_EXTS = (".mov", ".mp4", ".m4v", ".avi", ".mkv", ".3gp")
 
 
+def _timeline_token_kind(tok: str) -> Optional[str]:
+    if _TIMELINE_DAY_RE.match(tok):
+        return "day"
+    if _TIMELINE_MONTH_RE.match(tok):
+        return "month"
+    if _TIMELINE_YEAR_RE.match(tok):
+        return "year"
+    return None
+
+
+def _parse_timeline_period_spec(period: str, start: str = "", end: str = "") -> Optional[dict]:
+    """Parse a timeline period or range (`YYYY`, `YYYY-MM`, `YYYY-MM-DD`, or `start..end`)."""
+    s_raw = (start or "").strip()
+    e_raw = (end or "").strip()
+    p_raw = (period or "").strip()
+
+    if s_raw or e_raw:
+        s = s_raw or e_raw
+        e = e_raw or s_raw
+    elif ".." in p_raw:
+        parts = p_raw.split("..", 1)
+        s = parts[0].strip()
+        e = parts[1].strip()
+        if not s or not e:
+            return None
+    else:
+        s = p_raw
+        e = p_raw
+
+    ks = _timeline_token_kind(s)
+    ke = _timeline_token_kind(e)
+    if not ks or not ke or ks != ke:
+        return None
+
+    if ks == "day":
+        try:
+            d_s = datetime.strptime(s, "%Y-%m-%d").date()
+            d_e = datetime.strptime(e, "%Y-%m-%d").date()
+        except ValueError:
+            return None
+        if d_s > d_e:
+            s, e = e, s
+            d_s, d_e = d_e, d_s
+        gran = "day" if s == e else "day_range"
+        period_where = (
+            "a.month BETWEEN ? AND ? AND SUBSTR(COALESCE(a.date_created_utc, ''), 1, 10) BETWEEN ? AND ?"
+        )
+        period_params: tuple[str, ...] = (s[:7], e[:7], s, e)
+        include_daily = (d_e - d_s).days <= 100
+    elif ks == "month":
+        if s > e:
+            s, e = e, s
+        try:
+            y1, m1 = int(s[:4]), int(s[5:7])
+            y2, m2 = int(e[:4]), int(e[5:7])
+            if not (1 <= m1 <= 12 and 1 <= m2 <= 12):
+                return None
+        except ValueError:
+            return None
+        month_span = (y2 - y1) * 12 + (m2 - m1) + 1
+        if s == e:
+            gran = "month"
+            period_where = "a.month = ?"
+            period_params = (s,)
+        else:
+            gran = "month_range"
+            period_where = "a.month BETWEEN ? AND ?"
+            period_params = (s, e)
+        include_daily = month_span <= 3
+    else:
+        if s > e:
+            s, e = e, s
+        if s == e:
+            gran = "year"
+            period_where = "a.month LIKE ?"
+            period_params = (f"{s}-%",)
+        else:
+            gran = "year_range"
+            period_where = "a.month BETWEEN ? AND ?"
+            period_params = (f"{s}-01", f"{e}-12")
+        include_daily = False
+
+    canonical = s if s == e else f"{s}..{e}"
+    return {
+        "period": canonical,
+        "granularity": gran,
+        "start": s,
+        "end": e,
+        "where": period_where,
+        "params": period_params,
+        "include_daily": include_daily,
+    }
+
+
+def _parse_utc_ts_seconds(dt_str: str) -> Optional[float]:
+    s = (dt_str or "").strip()
+    if len(s) >= 19:
+        try:
+            return datetime.strptime(s[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
+        except ValueError:
+            pass
+    if len(s) >= 10:
+        try:
+            return datetime.strptime(s[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
+        except ValueError:
+            return None
+    return None
+
+
 @router.get("/timeline/detail")
-def get_media_timeline_detail(period: str = "", limit: int = 48):
-    clean_period = (period or "").strip()
-    if not _TIMELINE_PERIOD_RE.match(clean_period):
-        return {"ok": False, "error": f"Invalid timeline period: {clean_period!r}"}
+def get_media_timeline_detail(
+    period: str = "",
+    start: str = "",
+    end: str = "",
+    limit: int = 48,
+    cluster_gap_hours: float = 0.0,
+):
+    spec = _parse_timeline_period_spec(period, start=start, end=end)
+    if not spec:
+        return {"ok": False, "error": f"Invalid timeline period/range: {period or f'{start}..{end}'!r}"}
 
     eff_limit = max(1, min(int(limit or 48), 120))
-    granularity = "month" if len(clean_period) == 7 else "year"
-    period_where = "a.month = ?" if granularity == "month" else "a.month LIKE ?"
-    period_param = clean_period if granularity == "month" else f"{clean_period}-%"
+    clean_period = spec["period"]
+    granularity = spec["granularity"]
+    range_start = spec["start"]
+    range_end = spec["end"]
+    period_where = spec["where"]
+    period_params = spec["params"]
+    include_daily = spec["include_daily"]
+
+    if cluster_gap_hours and float(cluster_gap_hours) > 0:
+        eff_gap_hours = max(0.5, min(168.0, float(cluster_gap_hours)))
+    else:
+        if granularity == "day":
+            eff_gap_hours = 2.0
+        elif granularity == "day_range":
+            try:
+                span_days = (
+                    datetime.strptime(range_end, "%Y-%m-%d").date()
+                    - datetime.strptime(range_start, "%Y-%m-%d").date()
+                ).days + 1
+            except ValueError:
+                span_days = 7
+            eff_gap_hours = 2.0 if span_days <= 3 else (6.0 if span_days <= 14 else (12.0 if span_days <= 90 else 24.0))
+        elif granularity == "month":
+            eff_gap_hours = 6.0
+        elif granularity == "month_range" and include_daily:
+            eff_gap_hours = 12.0
+        else:
+            eff_gap_hours = 24.0
 
     conn = get_db_connection(_media_mod.MEDIA_DB_PATH)
     if not conn:
@@ -498,28 +641,30 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
             WHERE {period_where}
               AND COALESCE(a.removed_from_source, 0) = 0
             """,
-            (period_param,),
+            period_params,
         )
         s_row = cur.fetchone()
         summary = {
             "period": clean_period,
             "granularity": granularity,
+            "start": range_start,
+            "end": range_end,
             "total": int((s_row[0] if s_row else 0) or 0),
             "enriched": int((s_row[1] if s_row else 0) or 0),
             "featured": int((s_row[2] if s_row else 0) or 0),
             "moments_count": int((s_row[3] if s_row else 0) or 0),
             "avg_score": round(float((s_row[4] if s_row else 0.0) or 0.0), 4),
-            "date_min": (s_row[5] or "") if s_row else "",
-            "date_max": (s_row[6] or "") if s_row else "",
+            "date_min": ((s_row[5] or "") if s_row else "") or range_start,
+            "date_max": ((s_row[6] or "") if s_row else "") or range_end,
             "face_scanned": int((s_row[7] if s_row else 0) or 0),
             "face_with_faces": int((s_row[8] if s_row else 0) or 0),
             "face_named": int((s_row[9] if s_row else 0) or 0),
             "total_faces": int((s_row[10] if s_row else 0) or 0),
         }
 
-        # 2) Daily breakdown for month granularity
+        # 2) Daily breakdown for day, day_range (<=100d), month, or short month_range (<=3m)
         daily = []
-        if granularity == "month":
+        if include_daily:
             cur.execute(
                 f"""
                 {pub_cte}
@@ -539,7 +684,7 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
                 GROUP BY day_str
                 ORDER BY day_str ASC
                 """,
-                (period_param,),
+                period_params,
             )
             daily = [
                 {
@@ -572,7 +717,7 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
                     ORDER BY asset_cnt DESC, person_name ASC
                     LIMIT 15
                     """,
-                    (period_param,),
+                    period_params,
                 )
                 top_people = [
                     {"name": str(r[0]), "assets": int(r[1] or 0)}
@@ -598,7 +743,7 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
               AND COALESCE(moa.library_scope, 'all_media') = 'organizer'
               AND moa.is_folder = 0
             """,
-            (period_param,),
+            period_params,
         )
         asset_org_folders: dict[str, list[str]] = {}
         asset_featured_only_albums: dict[str, list[str]] = {}
@@ -671,7 +816,7 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
               AND COALESCE(a.removed_from_source, 0) = 0
             ORDER BY is_featured DESC, score_val DESC, a.date_created_utc ASC
             """,
-            (period_param,),
+            period_params,
         )
         period_rows = cur.fetchall()
 
@@ -714,9 +859,17 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
                         "featured_folders": [],
                         "cover_asset_id": "",
                         "cover_score": -1.0,
+                        "date_min": "",
+                        "date_max": "",
                     }
                     moment_acc[mk] = rec
                 rec["total_assets"] += 1
+                day_val = (dt_utc or "")[:10]
+                if len(day_val) == 10:
+                    if not rec["date_min"] or day_val < rec["date_min"]:
+                        rec["date_min"] = day_val
+                    if not rec["date_max"] or day_val > rec["date_max"]:
+                        rec["date_max"] = day_val
                 if is_enriched:
                     rec["enriched_assets"] += 1
                 if is_featured:
@@ -831,14 +984,134 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
                     "featured_folders": rec["featured_folders"],
                     "shutterfly_url": pub_urls_by_moment_lc.get(mk, ""),
                     "cover_asset_id": rec["cover_asset_id"],
+                    "date_min": rec["date_min"],
+                    "date_max": rec["date_max"],
                 }
             )
 
         moments_out.sort(
             key=lambda m: (-m["featured_assets"], -m["enriched_assets"], -m["avg_score"], -m["total_assets"], m["moment_name"].lower())
         )
-        moments_out = moments_out[:30]
+        moments_out = moments_out[:60]
         summary["moments_count"] = max(summary["moments_count"], len(moment_acc))
+
+        # 4) Chronological asset clusters from period_rows (zero extra DB queries)
+        ts_items: list[tuple[float, str, str, str, float, str, bool, bool, str, int, int]] = []
+        for aid, orig_fn, dt_utc, score_val, mom_name, is_enr_i, is_feat_i, cam_model, _is_fs_i, face_cnt, named_cnt in period_rows:
+            ts_sec = _parse_utc_ts_seconds(dt_utc)
+            if ts_sec is None:
+                continue
+            eff_mom = mom_name or (asset_featured_only_albums.get(aid, [""])[0] if asset_featured_only_albums.get(aid) else "")
+            ts_items.append((
+                ts_sec,
+                aid,
+                orig_fn or "",
+                (dt_utc or "")[:19],
+                round(float(score_val or 0.0), 4),
+                eff_mom,
+                bool(is_enr_i),
+                bool(is_feat_i),
+                cam_model or "Library",
+                int(face_cnt or 0),
+                int(named_cnt or 0),
+            ))
+        ts_items.sort(key=lambda x: (x[0], x[1]))
+
+        gap_sec = eff_gap_hours * 3600.0
+        raw_clusters: list[list[tuple]] = []
+        prev_ts: Optional[float] = None
+        for it in ts_items:
+            if prev_ts is None or (it[0] - prev_ts) > gap_sec:
+                raw_clusters.append([it])
+            else:
+                raw_clusters[-1].append(it)
+            prev_ts = it[0]
+
+        all_clusters: list[dict] = []
+        for c_idx, grp in enumerate(raw_clusters):
+            tot_c = len(grp)
+            enr_c = 0
+            feat_c = 0
+            face_c = 0
+            named_c = 0
+            unass_c = 0
+            score_sum_c = 0.0
+            max_score_c = -1.0
+            cover_aid = ""
+            mom_seen: set[str] = set()
+            mom_list: list[str] = []
+            for _ts, aid, _fn, _dt, sc, em, is_e, is_f, _cm, fc, nc in grp:
+                if is_e:
+                    enr_c += 1
+                if is_f:
+                    feat_c += 1
+                if fc > 0:
+                    face_c += 1
+                if nc > 0:
+                    named_c += 1
+                if em:
+                    ek = em.lower()
+                    if ek not in mom_seen:
+                        mom_seen.add(ek)
+                        if len(mom_list) < 4:
+                            mom_list.append(em)
+                else:
+                    unass_c += 1
+                score_sum_c += sc
+                if not cover_aid or sc > max_score_c:
+                    max_score_c = sc
+                    cover_aid = aid
+
+            top_samples = sorted(grp, key=lambda x: (-x[4], x[0]))[:8]
+            sample_assets = [
+                {
+                    "asset_id": s_it[1],
+                    "original_filename": s_it[2],
+                    "date_created_utc": s_it[3],
+                    "score_normalized": s_it[4],
+                    "moment_name": s_it[5],
+                    "camera_model": s_it[8],
+                    "media_type": "video" if Path(s_it[2] or "").suffix.lower() in _TIMELINE_VIDEO_EXTS else "photo",
+                    "face_count": s_it[9],
+                    "named_face_count": s_it[10],
+                }
+                for s_it in top_samples
+            ]
+
+            start_utc = grp[0][3]
+            end_utc = grp[-1][3]
+            all_clusters.append(
+                {
+                    "cluster_id": f"cl-{c_idx + 1}",
+                    "start_utc": start_utc,
+                    "end_utc": end_utc,
+                    "date_min": start_utc[:10],
+                    "date_max": end_utc[:10],
+                    "total_assets": tot_c,
+                    "enriched_assets": enr_c,
+                    "featured_assets": feat_c,
+                    "face_with_faces_assets": face_c,
+                    "face_named_assets": named_c,
+                    "unassigned_assets": unass_c,
+                    "assigned_moments": mom_list,
+                    "is_unassigned": unass_c == tot_c,
+                    "has_unassigned": unass_c > 0,
+                    "avg_score": round(score_sum_c / max(1, tot_c), 4),
+                    "max_score": round(max(0.0, max_score_c), 4),
+                    "cover_asset_id": cover_aid,
+                    "sample_assets": sample_assets,
+                }
+            )
+
+        total_clusters_count = len(all_clusters)
+        if len(all_clusters) > 60:
+            top_c = sorted(
+                all_clusters,
+                key=lambda c: (0 if c["total_assets"] >= 2 else 1, -c["total_assets"], -c["max_score"], c["start_utc"]),
+            )[:60]
+            clusters_out = sorted(top_c, key=lambda c: c["start_utc"])
+        else:
+            clusters_out = all_clusters
 
         return {
             "ok": True,
@@ -846,6 +1119,9 @@ def get_media_timeline_detail(period: str = "", limit: int = 48):
             "daily": daily,
             "top_people": top_people,
             "moments": moments_out,
+            "clusters": clusters_out,
+            "total_clusters_count": total_clusters_count,
+            "cluster_gap_hours": eff_gap_hours,
             "featured_assets": featured_assets,
         }
     except Exception as e:

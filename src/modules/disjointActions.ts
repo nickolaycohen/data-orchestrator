@@ -18,6 +18,7 @@ export interface DisjointActionsDeps {
   getSourceMomentName: () => string;
   getIsUnassignedCluster: () => boolean;
   getIsCurateM200: () => boolean;
+  getEnforceLogRule: () => boolean;
   getOpenedFromCuration: () => boolean;
   getRetagExpanded: () => boolean;
   getStep3HasSubevents: () => boolean;
@@ -210,16 +211,23 @@ export function openResolveActionConfirmDialog(action: ResolveDisjointAction, sk
     const exportLacie = (document.getElementById('curate-m200-export-lacie') as HTMLInputElement | null)?.checked ?? true;
 
     const poolTotalConf = deps.getCombinedPoolTotalCount();
+    const enforceLogConf = deps.getEnforceLogRule();
     const { expected: expCurConf, lnRaw: expLnConf } = deps.computeExpectedCuratedStats(poolTotalConf);
     titleEl.textContent = '🎨 Confirm Manual Curation & Tagging Plan';
-    subEl.innerHTML = `Curate <code>${escapeHtml(sourceMomentName)}</code> ➜ <code>Media Organizer.photoslibrary / Curated / ${escapeHtml(targetMoment)}</code> <span class="badge badge-xs badge-purple font-mono">Selected ${totalKeeperCount} · 🎯 Expected ${expCurConf} (ln ${poolTotalConf} = ${expLnConf.toFixed(2)})</span>`;
+    const targetBadgeHtml = enforceLogConf
+      ? `Selected ${totalKeeperCount} · 🎯 Expected ${expCurConf} (ln ${poolTotalConf} = ${expLnConf.toFixed(2)})`
+      : `Selected ${totalKeeperCount} (Custom · Log Rule Off · ln ref ${expCurConf})`;
+    subEl.innerHTML = `Curate <code>${escapeHtml(sourceMomentName)}</code> ➜ <code>Media Organizer.photoslibrary / Curated / ${escapeHtml(targetMoment)}</code> <span class="badge badge-xs badge-purple font-mono">${targetBadgeHtml}</span>`;
 
     const srcParts = [
       `<code>${escapeHtml(sourceMomentName)}</code> (${assetIds.length})`,
       ...extraEntries.map(e => `<code>${escapeHtml(e.momentName)}</code> (${e.assetIds.size})`)
     ];
+    const stepTargetLabel = enforceLogConf
+      ? `🎯 expected ln(${poolTotalConf}) = ${expCurConf}`
+      : `Custom · Log Rule Off · ln ref ${expCurConf}`;
     stepsHtml.push(
-      `<strong>Import &amp; approve ${totalKeeperCount} keeper asset(s) into Curated (🎯 expected ln(${poolTotalConf}) = ${expCurConf}):</strong> Copy selected keepers from ${srcParts.join(' + ')} into <code>Media Organizer.photoslibrary / Curated / ${escapeHtml(
+      `<strong>Import &amp; approve ${totalKeeperCount} keeper asset(s) into Curated (${stepTargetLabel}):</strong> Copy selected keepers from ${srcParts.join(' + ')} into <code>Media Organizer.photoslibrary / Curated / ${escapeHtml(
         targetMoment
       )}</code> (<code>All-Media</code> remains 100% read-only).`
     );
@@ -618,6 +626,7 @@ export async function submitResolveDisjoint(action: ResolveDisjointAction): Prom
           export_to_lacie: exportLacie,
           is_unassigned_cluster: resolveDisjointIsUnassignedCluster,
           event_total_assets: deps.getCombinedPoolTotalCount(),
+          bypass_log_rule: !deps.getEnforceLogRule(),
           apply_tags: applyTags,
           moment_tag_groups: momentTagGroups
         })

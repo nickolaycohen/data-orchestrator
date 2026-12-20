@@ -20,6 +20,8 @@ export interface DisjointAssetsGridDeps {
   getCombinedExtraMoments: () => Map<string, CombinedExtraMomentEntry>;
   getSourceTagState: () => TaggingEngineState;
   getIsCurateM200: () => boolean;
+  getEnforceLogRule: () => boolean;
+  setEnforceLogRule: (enabled: boolean) => void;
   getIsCompleted: () => boolean;
   getFilterCuratedOnly: () => boolean;
   getFilterHideDuplicates: () => boolean;
@@ -184,17 +186,28 @@ export function refreshExpectedCuratedUI(): void {
   const hrTargetLabel = `Highrated assets/${targetNamePreview}`;
   const hrPreview = computeHighratedUnselectedPreview();
 
+  const enforceLog = deps.getEnforceLogRule();
+  const enforceLogWrap = document.getElementById('resolve-disjoint-enforce-log-wrap');
+  const enforceLogCb = document.getElementById('resolve-disjoint-enforce-log-cb') as HTMLInputElement | null;
+  if (enforceLogWrap) enforceLogWrap.style.display = resolveDisjointIsCurateM200 ? 'inline-flex' : 'none';
+  if (enforceLogCb) enforceLogCb.checked = enforceLog;
+
   if (pill) {
     pill.textContent = resolveDisjointIsCurateM200
-      ? `${selectedCount} / 🎯 ${expected} recommended (${poolTotal} unique${totalDups > 0 ? ` · ${totalDups} dups` : ''})`
+      ? enforceLog
+        ? `${selectedCount} / 🎯 ${expected} recommended (${poolTotal} unique${totalDups > 0 ? ` · ${totalDups} dups` : ''})`
+        : `${selectedCount} selected (Custom · ln ${poolTotal} ref: ${expected})`
       : `${selectedCount} / ${resolveDisjointAssets.length} event asset(s) included`;
   }
 
   const expTextEl = document.getElementById('resolve-disjoint-expected-curated-text');
   if (expTextEl) {
     const diff = totalSel - expected;
-    const matchCls =
-      totalSel === 0
+    const matchCls = !enforceLog
+      ? totalSel === 0
+        ? 'badge-red'
+        : 'badge-green'
+      : totalSel === 0
         ? 'badge-red'
         : diff === 0
           ? 'badge-green'
@@ -202,9 +215,9 @@ export function refreshExpectedCuratedUI(): void {
             ? 'badge-red'
             : 'badge-amber';
     const mismatchNote =
-      resolveDisjointIsCurateM200 && diff !== 0 && poolTotal > 0
+      enforceLog && resolveDisjointIsCurateM200 && diff !== 0 && poolTotal > 0
         ? `<div class="text-amber" style="width: 100%; font-size: 0.71rem;">⚠️ Must select exactly <strong>${expected}</strong> keeper${expected === 1 ? '' : 's'} (<code>round(ln(${poolTotal})) = ${expected}</code>) to mark Curated &amp; unlock Publish — ${diff > 0 ? `uncheck ${diff} item(s) or click "Select Top ${expected}"` : `check ${Math.abs(diff)} more item(s)`
-        }.</div>`
+        } (or uncheck <strong>📐 Log Rule</strong>).</div>`
         : '';
     const hrNote =
       resolveDisjointIsCurateM200 && hrPreview.highratedAssets.length > 0
@@ -234,7 +247,8 @@ export function refreshExpectedCuratedUI(): void {
            </div>`;
     expTextEl.innerHTML =
       poolTotal > 0
-        ? `<div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; width: 100%;">
+        ? enforceLog
+          ? `<div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; width: 100%;">
              <span>📐 <strong>Logarithmic Curation Rule:</strong> <code>round(ln(${poolTotal})) = round(${lnRaw.toFixed(2)}) = ${expected}</code> Recommended Keeper${expected === 1 ? '' : 's'}</span>
              <span class="badge badge-xs ${matchCls} font-mono">${diff === 0
           ? `✅ ${totalSel} / 🎯 ${expected} Selected (Matches ln(${poolTotal}) ✓)`
@@ -250,6 +264,16 @@ export function refreshExpectedCuratedUI(): void {
            </div>
            ${faceBannerHtml}
            ${mismatchNote}`
+          : `<div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; width: 100%;">
+             <span>📐 <strong>Logarithmic Curation Rule:</strong> <span style="color: #94a3b8;">Disabled (Custom count · ref <code>ln(${poolTotal}) = ${expected}</code>)</span></span>
+             <span class="badge badge-xs ${matchCls} font-mono">${totalSel > 0
+          ? `✅ ${totalSel} Keeper${totalSel === 1 ? '' : 's'} Selected (Custom)`
+          : '⚠️ 0 Selected — pick at least 1 keeper'
+        }</span>
+             ${hrNote}
+             ${dupPill}
+           </div>
+           ${faceBannerHtml}`
         : '<span>🎯 <strong>Expected Curated Target (ln N):</strong> —</span>';
   }
 
@@ -273,15 +297,18 @@ export function refreshExpectedCuratedUI(): void {
   if (manCurTargetPill) {
     manCurTargetPill.textContent =
       poolTotal > 0
-        ? `🎯 Exp: ${expected} (ln ${poolTotal}) · Selected: ${totalSel}`
+        ? enforceLog
+          ? `🎯 Exp: ${expected} (ln ${poolTotal}) · Selected: ${totalSel}`
+          : `Custom · Selected: ${totalSel} (ln ref: ${expected})`
         : `Selected: ${totalSel}`;
   }
 
   const curateCountsEl = document.getElementById('curate-m200-counts-summary');
   if (curateCountsEl) {
     const destLabel = resolveDisjointIsCurateM200 ? 'Curated' : 'Moments (M100)';
+    const targetNote = enforceLog ? `🎯 exp ${expected}` : 'Custom';
     if (resolveDisjointIsCurateM200 && hrPreview.highratedAssets.length > 0) {
-      curateCountsEl.textContent = `${totalSel} keeper(s) (🎯 exp ${expected}) ➜ ${destLabel} · ⚡ ${hrPreview.highratedAssets.length} (> ${hrPreview.maxKeeperScore.toFixed(3)}) ➜ ${hrTargetLabel} · ${hrPreview.otherUnselectedCount} other unselected`;
+      curateCountsEl.textContent = `${totalSel} keeper(s) (${targetNote}) ➜ ${destLabel} · ⚡ ${hrPreview.highratedAssets.length} (> ${hrPreview.maxKeeperScore.toFixed(3)}) ➜ ${hrTargetLabel} · ${hrPreview.otherUnselectedCount} other unselected`;
     } else {
       curateCountsEl.textContent = `${totalSel} keeper(s) (🎯 exp ${expected}) ➜ ${destLabel} · ${unselectedCount} unselected`;
     }
@@ -535,6 +562,8 @@ export function renderResolveDisjointAssets(): void {
           selectedIds: resolveDisjointSelectedIds,
           targetSelectionCount: resolveDisjointIsCurateM200 ? expNow : undefined,
           logPoolTotal: resolveDisjointIsCurateM200 ? poolNow : undefined,
+          enforceLogRule: deps.getEnforceLogRule(),
+          onEnforceLogRuleChange: (enabled: boolean) => deps.setEnforceLogRule(enabled),
           faceStats: {
             facesCount,
             namedAssetsCount,

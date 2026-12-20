@@ -1020,9 +1020,13 @@ export function renderAllUnifiedGroupings(): void {
         : g.featured_kind === 'asset'
           ? `<span class="badge badge-xs badge-purple font-mono" title="Asset Featured Category — Logarithmic Curation Rule does not apply (${g.total_assets} featured asset(s))">🌟 Featured Assets: ${g.total_assets}</span>`
           : isCuratedRow
-            ? `<span class="badge badge-xs badge-blue font-mono" title="${escapeHtml(
-                `${g.total_assets} total asset(s) in this Moment · ${g.curated_count} curated keeper(s) matching logarithmic target round(ln(${evTot})) = ${expCurCnt} (ln(${evTot}) = ${expCurLn.toFixed(2)})`
-              )}">✅ Curated: ${g.curated_count} / ${g.total_assets} (🎯 ln ${evTot}=${expCurCnt})</span>`
+            ? g.bypass_log_rule
+              ? `<span class="badge badge-xs badge-blue font-mono" title="${escapeHtml(
+                  `${g.total_assets} total asset(s) in this Moment · ${g.curated_count} curated keeper(s) (Logarithmic Rule disabled · ref ln(${evTot}) = ${expCurCnt})`
+                )}">✅ Curated: ${g.curated_count} / ${g.total_assets} (Custom · ln ${evTot}=${expCurCnt})</span>`
+              : `<span class="badge badge-xs badge-blue font-mono" title="${escapeHtml(
+                  `${g.total_assets} total asset(s) in this Moment · ${g.curated_count} curated keeper(s) matching logarithmic target round(ln(${evTot})) = ${expCurCnt} (ln(${evTot}) = ${expCurLn.toFixed(2)})`
+                )}">✅ Curated: ${g.curated_count} / ${g.total_assets} (🎯 ln ${evTot}=${expCurCnt})</span>`
             : `<span class="badge badge-xs badge-purple font-mono" title="${escapeHtml(
                 `Expected curated count = round(ln(${evTot})) = ${expCurCnt} (ln(${evTot}) = ${expCurLn.toFixed(2)})`
               )}">🎯 Exp Cur: ${expCurCnt} (ln ${evTot})</span>`;

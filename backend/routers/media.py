@@ -1058,6 +1058,7 @@ class CurateMomentRequest(BaseModel):
     export_to_lacie: bool = True
     is_unassigned_cluster: bool = False
     event_total_assets: Optional[int] = None
+    bypass_log_rule: bool = False
     apply_tags: list[SaveMomentTagItem] = []
     moment_tag_groups: list[MomentAssetTagGroup] = []
 

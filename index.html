@@ -330,7 +330,7 @@
                   <span class="badge badge-xs badge-green font-mono" id="media-timeline-enriched-pill" title="Enriched Assets (Processed by Google AI)" style="white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem;">Enr: —</span>
                   <span class="badge badge-xs badge-amber font-mono" id="media-timeline-featured-pill" title="Featured Assets (v3/v4 Published &amp; Featured)" style="white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem;">Feat: —</span>
                   <span class="badge badge-xs badge-cyan font-mono" id="media-timeline-faces-pill" title="Face Recognition Scanned Assets (Local InsightFace)" style="white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem;">FR: —</span>
-                  <span class="font-mono text-muted" style="font-size: 0.68rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 auto;" id="media-timeline-hover-readout">Hover to inspect · Click bar to zoom</span>
+                  <span class="font-mono text-muted" style="font-size: 0.68rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 auto;" id="media-timeline-hover-readout">Hover · Click or drag across bars to select range</span>
                 </div>
                 <div style="display: flex; align-items: center; gap: 0.4rem; flex-shrink: 0; white-space: nowrap;">
                   <div id="media-timeline-zoom-controls" style="display: none; align-items: center; gap: 0.3rem;"></div>
@@ -2739,6 +2739,11 @@
               style="display: none; align-items: center; justify-content: space-between; gap: 0.55rem; flex-wrap: wrap; padding: 0.42rem 0.65rem; margin-bottom: 0.35rem; border-radius: 7px; background: rgba(139, 92, 246, 0.14); border: 1px solid rgba(167, 139, 250, 0.42); font-size: 0.71rem; color: #ede9fe;">
               <div id="cleanup-preview-log-curation-text" style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;"></div>
               <div style="display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">
+                <label id="preview-enforce-log-wrap" style="display: inline-flex; align-items: center; gap: 0.3rem; cursor: pointer; font-size: 0.69rem; color: #ede9fe; user-select: none; padding: 0.14rem 0.42rem; border-radius: 5px; background: rgba(15, 23, 42, 0.45); border: 1px solid rgba(167, 139, 250, 0.35);"
+                  title="When checked, curated keeper count must match round(ln(N)). Uncheck to disable Logarithmic Thresholding and allow any custom keeper count.">
+                  <input type="checkbox" id="preview-enforce-log-cb" checked />
+                  <span>📐 Log Rule</span>
+                </label>
                 <button type="button" class="btn btn-xs btn-purple" id="btn-preview-select-log-top"
                   title="Select the top round(ln(N)) highest-scoring non-duplicate assets as curated keepers">
                   🎯 Select Top ln(N)
@@ -3175,6 +3180,11 @@
                 <span>🎯 <strong>Expected Curated Target (ln N):</strong> —</span>
               </div>
               <div style="display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">
+                <label id="resolve-disjoint-enforce-log-wrap" style="display: inline-flex; align-items: center; gap: 0.3rem; cursor: pointer; font-size: 0.69rem; color: #ede9fe; user-select: none; padding: 0.14rem 0.42rem; border-radius: 5px; background: rgba(15, 23, 42, 0.45); border: 1px solid rgba(167, 139, 250, 0.35);"
+                  title="When checked, curated keeper count must match round(ln(N)) to mark Curated &amp; unlock Publish. Uncheck to disable Logarithmic Thresholding and allow any custom keeper count.">
+                  <input type="checkbox" id="resolve-disjoint-enforce-log-cb" checked />
+                  <span>📐 Log Rule</span>
+                </label>
                 <button type="button" class="btn btn-xs btn-purple" id="btn-disjoint-select-expected"
                   title="Auto-select the top ln(N) highest-scoring non-duplicate assets as curated keepers">🎯 Select Top ln(N)</button>
                 <button type="button" class="btn btn-xs btn-outline" id="btn-disjoint-select-qualified"

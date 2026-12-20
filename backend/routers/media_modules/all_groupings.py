@@ -321,11 +321,12 @@ def get_all_unified_groupings(request: Request, force: bool = False):
                 pm_col_expr = "COALESCE(parent_moment_name, '')" if "parent_moment_name" in cm_cols else "''"
                 pv_col_expr = "COALESCE(pipeline_version, '')" if "pipeline_version" in cm_cols else "''"
                 sw_col_expr = "COALESCE(shared_with_json, '')" if "shared_with_json" in cm_cols else "''"
-                for m_nm, stg, cur_cnt, tbc_ex, cur_ex, sf_u, yt_u, man_cur, ev_tot, has_sub, par_mom, pipe_ver, sw_json in cur.execute(
+                bl_col_expr = "COALESCE(bypass_log_rule, 0)" if "bypass_log_rule" in cm_cols else "0"
+                for m_nm, stg, cur_cnt, tbc_ex, cur_ex, sf_u, yt_u, man_cur, ev_tot, has_sub, par_mom, pipe_ver, sw_json, byp_log in cur.execute(
                     f"""
                     SELECT moment_name, COALESCE(memory_stage, ''), COALESCE(curated_count, 0),
                            COALESCE(photos_to_be_curated_exists, 0), COALESCE(photos_curated_exists, 0),
-                           {sf_col_expr}, {yt_col_expr}, {mc_col_expr}, {ev_col_expr}, {hs_col_expr}, {pm_col_expr}, {pv_col_expr}, {sw_col_expr}
+                           {sf_col_expr}, {yt_col_expr}, {mc_col_expr}, {ev_col_expr}, {hs_col_expr}, {pm_col_expr}, {pv_col_expr}, {sw_col_expr}, {bl_col_expr}
                     FROM curated_moments
                     """
                 ).fetchall():
@@ -355,6 +356,7 @@ def get_all_unified_groupings(request: Request, force: bool = False):
                         "parent_moment_name": par_mom_clean,
                         "pipeline_version": str(pipe_ver or "").strip(),
                         "shared_with": [str(x).strip() for x in (json.loads(sw_json) if sw_json else []) if str(x).strip()],
+                        "bypass_log_rule": bool(byp_log),
                     }
             except sqlite3.OperationalError:
                 pass
@@ -754,13 +756,14 @@ def get_all_unified_groupings(request: Request, force: bool = False):
                     len(legacy_cur_set),
                     int(cm.get("curated_count") or 0),
                 )
+                bypass_log_rule = bool(cm.get("bypass_log_rule"))
                 curation_matches_log = (
                     True
                     if is_asset_featured_cat
                     else (
                         not has_subevents_grp
                         and candidate_cur_cnt > 0
-                        and candidate_cur_cnt == exp_cur_cnt
+                        and (bypass_log_rule or candidate_cur_cnt == exp_cur_cnt)
                         and not has_uncurated_active
                     )
                 )
@@ -1136,6 +1139,7 @@ def get_all_unified_groupings(request: Request, force: bool = False):
                         "creator_counts": mom_creator_counts,
                         "shared_with": cm.get("shared_with") or [],
                         "curation_matches_log": curation_matches_log,
+                        "bypass_log_rule": bypass_log_rule,
                         "curation_mismatch_count": curation_mismatch_cnt,
                         "can_publish_str": can_pub_str,
                         "can_publish_ok": can_pub_ok,
@@ -1330,6 +1334,7 @@ def get_all_unified_groupings(request: Request, force: bool = False):
                         "creator_counts": unass_creator_counts,
                         "manually_curated": False,
                         "curation_matches_log": False,
+                        "bypass_log_rule": False,
                         "curation_mismatch_count": 0,
                         "can_publish_str": "—",
                         "can_publish_ok": False,
@@ -1505,6 +1510,7 @@ def get_all_unified_groupings(request: Request, force: bool = False):
                         "creator_counts": p_creator_counts,
                         "shared_with": [],
                         "curation_matches_log": False,
+                        "bypass_log_rule": False,
                         "curation_mismatch_count": 0,
                         "can_publish_str": "—",
                         "can_publish_ok": False,

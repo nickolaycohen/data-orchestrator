@@ -19,6 +19,24 @@ router = APIRouter()
 from backend.routers import media as m
 
 
+def _moment_bypasses_log_rule(cur: sqlite3.Cursor, moment_name: str) -> bool:
+    """Return True if curated_moments.bypass_log_rule is enabled for this Moment."""
+    m_clean = (moment_name or "").strip()
+    if not m_clean:
+        return False
+    try:
+        cm_cols = {r[1] for r in cur.execute("PRAGMA table_info(curated_moments)").fetchall()}
+        if "bypass_log_rule" not in cm_cols:
+            return False
+        row = cur.execute(
+            "SELECT COALESCE(bypass_log_rule, 0) FROM curated_moments WHERE TRIM(LOWER(moment_name)) = TRIM(LOWER(?)) LIMIT 1",
+            (m_clean,),
+        ).fetchone()
+        return bool(row and row[0])
+    except sqlite3.OperationalError:
+        return False
+
+
 @router.get("/memories/publish-info")
 def get_moment_publish_info(moment_name: str):
     """Return full ranked curated unpublished queue (default target 9), existing URLs, and LaCie folder status."""
@@ -58,10 +76,16 @@ def get_moment_publish_info(moment_name: str):
             rows, moment_pub_aids = m._get_curated_asset_rows_for_moment(cur, m_name)
             curated_total = len(rows)
             is_asset_featured_cat = m._is_asset_featured_category(cur, m_name)
+            bypass_log_rule = _moment_bypasses_log_rule(cur, m_name)
             event_pool_tot = m._compute_moment_event_pool_count(cur, m_name, fallback_min=curated_total)
             exp_cur_cnt, exp_cur_ln = m._compute_expected_curated_stats(event_pool_tot)
             is_completed_m500 = curated_total > 0 and len(moment_pub_aids) >= curated_total
-            if not is_asset_featured_cat and curated_total != exp_cur_cnt and not is_completed_m500:
+            if bypass_log_rule and curated_total == 0:
+                return {
+                    "ok": False,
+                    "error": f"Moment '{m_name}' has 0 curated item(s). Select at least 1 keeper before publishing.",
+                }
+            if not is_asset_featured_cat and not bypass_log_rule and curated_total != exp_cur_cnt and not is_completed_m500:
                 return {
                     "ok": False,
                     "error": (
@@ -200,10 +224,16 @@ def curate_publish_batch_action(req: m.CuratePublishBatchRequest):
             rows, moment_pub_aids = m._get_curated_asset_rows_for_moment(cur, m_name)
             curated_total = len(rows)
             is_asset_featured_cat = m._is_asset_featured_category(cur, m_name)
+            bypass_log_rule = _moment_bypasses_log_rule(cur, m_name)
             event_pool_tot = m._compute_moment_event_pool_count(cur, m_name, fallback_min=curated_total)
             exp_cur_cnt, exp_cur_ln = m._compute_expected_curated_stats(event_pool_tot)
             is_completed_m500 = curated_total > 0 and len(moment_pub_aids) >= curated_total
-            if not is_asset_featured_cat and curated_total != exp_cur_cnt and not is_completed_m500:
+            if bypass_log_rule and curated_total == 0:
+                return {
+                    "ok": False,
+                    "error": f"Moment '{m_name}' has 0 curated item(s). Select at least 1 keeper before publishing.",
+                }
+            if not is_asset_featured_cat and not bypass_log_rule and curated_total != exp_cur_cnt and not is_completed_m500:
                 return {
                     "ok": False,
                     "error": (
@@ -934,9 +964,15 @@ def publish_moment_assets(req: m.PublishMomentRequest):
             cur_rows_chk, pub_aids_chk = m._get_curated_asset_rows_for_moment(cur, m_name)
             cur_tot_chk = len(cur_rows_chk)
             is_asset_featured_cat_chk = m._is_asset_featured_category(cur, m_name)
+            bypass_log_rule_chk = _moment_bypasses_log_rule(cur, m_name)
             ev_pool_chk = m._compute_moment_event_pool_count(cur, m_name, fallback_min=cur_tot_chk)
             exp_chk, exp_ln_chk = m._compute_expected_curated_stats(ev_pool_chk)
-            if not is_asset_featured_cat_chk and cur_tot_chk != exp_chk and not (cur_tot_chk > 0 and len(pub_aids_chk) >= cur_tot_chk):
+            if bypass_log_rule_chk and cur_tot_chk == 0:
+                return {
+                    "ok": False,
+                    "error": f"Cannot publish '{m_name}': 0 curated items. Select at least 1 keeper first.",
+                }
+            if not is_asset_featured_cat_chk and not bypass_log_rule_chk and cur_tot_chk != exp_chk and not (cur_tot_chk > 0 and len(pub_aids_chk) >= cur_tot_chk):
                 return {
                     "ok": False,
                     "error": (
