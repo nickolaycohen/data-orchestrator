@@ -1,0 +1,1007 @@
+import {
+  compareAssetsByPeopleRank,
+  computePeopleRankBreakdown,
+  escapeHtml,
+  formatPeopleRankTooltip,
+  upsertCandidateAssetMeta,
+} from '../utils/formatters.ts';
+import { openCleanupPreviewModal } from './cleanup.ts';
+import {
+  type SwimlaneItem,
+  type TimelineAssetCluster,
+  type TimelineChartDeps,
+  type TimelineDailyBucket,
+  type TimelineDetailAsset,
+  type TimelineDetailMoment,
+  type TimelineDetailResponse,
+  addDaysIso,
+  getEffectiveDateBounds,
+  parseIsoMs,
+  renderSwimlaneTimelinePlot,
+} from './timelineSwimlane.ts';
+
+export interface TimelineDrawerCallbacks {
+  getDeps: () => TimelineChartDeps;
+  getSelectedPeriodKey: () => string | null;
+  getZoomYear: () => string | null;
+  onApplyExactDateRange: (d1: string, d2: string, keepParentDaily: boolean) => void;
+  onSelectRangeAndUpdate: (startLabel: string, endLabel: string, keepZoom: boolean) => void;
+}
+
+const MOMENT_PIPE_COLORS: Record<string, { bg: string; border: string; text: string }> = {
+  v4: { bg: 'rgba(168, 85, 247, 0.24)', border: '#a855f7', text: '#e9d5ff' },
+  v3: { bg: 'rgba(56, 189, 248, 0.22)', border: '#38bdf8', text: '#bae6fd' },
+  v2: { bg: 'rgba(52, 211, 153, 0.22)', border: '#34d399', text: '#a7f3d0' },
+  v1: { bg: 'rgba(148, 163, 184, 0.20)', border: '#94a3b8', text: '#e2e8f0' },
+};
+
+let callbacks!: TimelineDrawerCallbacks;
+let isDetailOpen = false;
+let detailLoadingPeriod: string | null = null;
+let lastRenderedDetail: TimelineDetailResponse | null = null;
+let selectedDayStart: string | null = null;
+let selectedDayEnd: string | null = null;
+let parentDailyContext: { periodKey: string; daily: TimelineDailyBucket[] } | null = null;
+let selectedPerson: string | null = null;
+let momentsCardsExpanded = false;
+let activePopupMomentName: string | null = null;
+let activePopupAnchorPct = 50;
+let clusterGapHours = 0; // 0 = Auto
+let clusterFilter: 'all' | 'unassigned' | 'assigned' = 'all';
+let clustersCardsExpanded = false;
+let activePopupClusterId: string | null = null;
+let activePopupClusterAnchorPct = 50;
+let detailFilter: 'all' | 'featured' | 'enriched' | 'faces' | 'named' = 'all';
+let detailSort: 'score' | 'people' = 'score';
+const detailCache = new Map<string, TimelineDetailResponse>();
+
+let dayDragState: {
+  startIdx: number;
+  curIdx: number;
+  daily: TimelineDailyBucket[];
+  step: number;
+  svgH: number;
+} | null = null;
+
+export function configureTimelineDetailDrawer(cbs: TimelineDrawerCallbacks): void {
+  callbacks = cbs;
+}
+
+export function isTimelineDetailOpen(): boolean {
+  return isDetailOpen;
+}
+
+export function setTimelineDetailOpen(open: boolean): void {
+  isDetailOpen = open;
+}
+
+export function clearTimelineDetailCache(): void {
+  detailCache.clear();
+}
+
+export function getSelectedDayKey(): string | null {
+  if (!selectedDayStart) return null;
+  const end = selectedDayEnd || selectedDayStart;
+  return selectedDayStart === end ? selectedDayStart : `${selectedDayStart}..${end}`;
+}
+
+export function setSelectedDayRange(start: string | null, end: string | null, keepParentDaily = false): void {
+  selectedDayStart = start;
+  selectedDayEnd = end;
+  selectedPerson = null;
+  activePopupMomentName = null;
+  activePopupClusterId = null;
+  if (!keepParentDaily) {
+    parentDailyContext = null;
+  }
+}
+
+export function resetTimelineDrawerSelection(): void {
+  selectedDayStart = null;
+  selectedDayEnd = null;
+  parentDailyContext = null;
+  selectedPerson = null;
+  activePopupMomentName = null;
+  activePopupClusterId = null;
+}
+
+function updateDayDragVisual(): void {
+  if (!dayDragState) return;
+  const lo = Math.min(dayDragState.startIdx, dayDragState.curIdx);
+  const hi = Math.max(dayDragState.startIdx, dayDragState.curIdx);
+  const overlay = document.getElementById('tl-day-drag-overlay');
+  if (overlay) {
+    const x = 8 + lo * dayDragState.step - 1;
+    const w = Math.max(8, (hi - lo + 1) * dayDragState.step);
+    overlay.setAttribute('x', String(x));
+    overlay.setAttribute('width', String(w));
+    overlay.setAttribute('opacity', '1');
+  }
+}
+
+/** Finish any active drag/click on the Daily Breakdown mini-SVG. Returns true if handled. */
+export function handleDayDragMouseUp(shiftKey: boolean): boolean {
+  if (!dayDragState) return false;
+  const drag = dayDragState;
+  dayDragState = null;
+  const overlay = document.getElementById('tl-day-drag-overlay');
+  if (overlay) overlay.setAttribute('opacity', '0');
+  const lo = Math.min(drag.startIdx, drag.curIdx);
+  const hi = Math.max(drag.startIdx, drag.curIdx);
+  const d1 = drag.daily[lo]?.day || '';
+  const d2 = drag.daily[hi]?.day || '';
+  if (!d1 || !d2) return true;
+
+  if (!parentDailyContext && lastRenderedDetail?.daily?.length && lastRenderedDetail.summary?.period) {
+    parentDailyContext = {
+      periodKey: lastRenderedDetail.summary.period,
+      daily: lastRenderedDetail.daily,
+    };
+  }
+
+  if (hi > lo) {
+    callbacks.onApplyExactDateRange(d1, d2, true);
+  } else if (shiftKey && selectedDayStart) {
+    const existingEnd = selectedDayEnd || selectedDayStart;
+    const rStart = d1 < selectedDayStart ? d1 : selectedDayStart;
+    const rEnd = d1 > existingEnd ? d1 : existingEnd;
+    callbacks.onApplyExactDateRange(rStart, rEnd, true);
+  } else if (selectedDayStart === d1 && selectedDayEnd === d1 && parentDailyContext) {
+    const backKey = parentDailyContext.periodKey;
+    resetTimelineDrawerSelection();
+    const [bs, be] = backKey.includes('..') ? backKey.split('..', 2) : [backKey, backKey];
+    callbacks.onSelectRangeAndUpdate(bs, be, bs.slice(0, 4) === be.slice(0, 4) && Boolean(callbacks.getZoomYear()));
+  } else {
+    callbacks.onApplyExactDateRange(d1, d1, true);
+  }
+  return true;
+}
+
+export async function loadAndRenderTimelineDetail(period: string): Promise<void> {
+  const detailEl = document.getElementById('media-stats-timeline-detail');
+  if (!detailEl) return;
+
+  const cacheKey = `${period}|g=${clusterGapHours}`;
+  const cached = detailCache.get(cacheKey);
+  if (cached && cached.ok) {
+    renderTimelineDetailDrawer(cached);
+    return;
+  }
+
+  detailLoadingPeriod = cacheKey;
+  detailEl.style.display = 'block';
+  detailEl.innerHTML = `
+    <div style="background: rgba(15, 23, 42, 0.82); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: var(--radius-sm); padding: 0.75rem 0.85rem;">
+      <div class="font-mono text-muted" style="font-size: 0.74rem;">⏳ Loading details for <strong>${escapeHtml(period)}</strong>...</div>
+    </div>
+  `;
+
+  try {
+    const gapParam = clusterGapHours > 0 ? `&cluster_gap_hours=${encodeURIComponent(String(clusterGapHours))}` : '';
+    const res = await fetch(`/api/media/timeline/detail?period=${encodeURIComponent(period)}&limit=60${gapParam}`);
+    const data: TimelineDetailResponse = await res.json();
+    if (detailLoadingPeriod !== cacheKey || !isDetailOpen) return;
+    if (!res.ok || !data.ok) {
+      detailEl.innerHTML = `
+        <div style="background: rgba(15, 23, 42, 0.82); border: 1px solid rgba(248, 113, 113, 0.4); border-radius: var(--radius-sm); padding: 0.75rem 0.85rem;">
+          <div style="display: flex; justify-content: space-between; align-items: center;">
+            <span class="font-mono text-red" style="font-size: 0.74rem;">❌ ${escapeHtml(data.error || `HTTP ${res.status}`)}</span>
+            <button type="button" class="btn btn-xs btn-icon" id="tl-detail-close">✕</button>
+          </div>
+        </div>
+      `;
+      document.getElementById('tl-detail-close')?.addEventListener('click', closeTimelineDrawer);
+      return;
+    }
+    detailCache.set(cacheKey, data);
+    renderTimelineDetailDrawer(data);
+  } catch (err: any) {
+    if (detailLoadingPeriod !== cacheKey || !isDetailOpen) return;
+    detailEl.innerHTML = `
+      <div style="background: rgba(15, 23, 42, 0.82); border: 1px solid rgba(248, 113, 113, 0.4); border-radius: var(--radius-sm); padding: 0.75rem 0.85rem;">
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+          <span class="font-mono text-red" style="font-size: 0.74rem;">❌ Failed loading timeline details: ${escapeHtml(err?.message || 'Unknown error')}</span>
+          <button type="button" class="btn btn-xs btn-icon" id="tl-detail-close">✕</button>
+        </div>
+      </div>
+    `;
+    document.getElementById('tl-detail-close')?.addEventListener('click', closeTimelineDrawer);
+  }
+}
+
+export function closeTimelineDrawer(): void {
+  isDetailOpen = false;
+  resetTimelineDrawerSelection();
+  const detailEl = document.getElementById('media-stats-timeline-detail');
+  if (detailEl) {
+    detailEl.style.display = 'none';
+    detailEl.innerHTML = '';
+  }
+}
+
+function renderDailyMiniSvg(daily: TimelineDailyBucket[]): { html: string; step: number; svgH: number } {
+  if (!daily.length) return { html: '', step: 18, svgH: 62 };
+  const maxTot = Math.max(1, ...daily.map(d => d.total));
+  const step = Math.max(18, Math.floor(820 / Math.max(1, daily.length)));
+  const bw = Math.max(10, Math.floor(step * 0.65));
+  const svgW = Math.max(480, daily.length * step + 16);
+  const svgH = 62;
+  const base = 44;
+
+  const uniqueMonths = new Set(daily.map(d => d.day.slice(0, 7)));
+  const multiMonth = uniqueMonths.size > 1;
+  const dayKey = getSelectedDayKey();
+  const selStart = selectedDayStart;
+  const selEnd = selectedDayEnd || selectedDayStart;
+
+  const selDayIndices: number[] = [];
+  daily.forEach((d, idx) => {
+    if (selStart && selEnd && d.day >= selStart && d.day <= selEnd) {
+      selDayIndices.push(idx);
+    }
+  });
+  const selSpanSvg = selDayIndices.length
+    ? (() => {
+        const lo = selDayIndices[0];
+        const hi = selDayIndices[selDayIndices.length - 1];
+        const rx = 8 + lo * step - 1;
+        const rw = Math.max(8, (hi - lo + 1) * step);
+        return `<rect x="${rx}" y="4" width="${rw}" height="${svgH - 4}" rx="2" fill="rgba(56, 189, 248, 0.22)" stroke="rgba(56, 189, 248, 0.65)" stroke-width="1" pointer-events="none" />`;
+      })()
+    : '';
+
+  const cols = daily.map((d, idx) => {
+    const x = 8 + idx * step;
+    const hTot = d.total > 0 ? Math.max(3, Math.round((d.total / maxTot) * 34)) : 0;
+    const hEnr = d.enriched > 0 ? Math.max(3, Math.round((d.enriched / maxTot) * 34)) : 0;
+    const hFace = (d.face_with_faces || 0) > 0 ? Math.max(3, Math.round(((d.face_with_faces || 0) / maxTot) * 34)) : 0;
+    const hFeat = d.featured > 0 ? Math.max(3, Math.round((d.featured / maxTot) * 34)) : 0;
+    const dayNum = d.day.slice(8, 10) || d.day;
+    const showMonthPrefix = multiMonth && (idx === 0 || dayNum === '01');
+    const lblText = showMonthPrefix ? `${d.day.slice(5, 7)}/${dayNum}` : dayNum;
+    const isSel = Boolean(selStart && selEnd && d.day >= selStart && d.day <= selEnd);
+    const dayTitle = `${d.day} · Total: ${d.total} · Enriched: ${d.enriched} · Featured: ${d.featured} · FR: ${d.face_scanned ?? 0} (👥 ${d.face_with_faces ?? 0}, ✓ ${d.face_named ?? 0})`;
+    return `
+      <g class="tl-day-col" data-day-idx="${idx}" data-day="${escapeHtml(d.day)}" style="cursor: crosshair;" title="${escapeHtml(dayTitle)}">
+        <rect x="${x - 1}" y="4" width="${step}" height="${svgH - 4}" rx="2" fill="transparent" />
+        ${hTot > 0 ? `<rect x="${x}" y="${base - hTot}" width="${bw}" height="${hTot}" rx="1.5" fill="#818cf8" opacity="0.72" />` : ''}
+        ${hEnr > 0 ? `<rect x="${x}" y="${base - hEnr}" width="${bw}" height="${hEnr}" rx="1.5" fill="#34d399" opacity="0.92" />` : ''}
+        ${hFace > 0 ? `<rect x="${x}" y="${base - hFace}" width="${bw}" height="${hFace}" rx="1.5" fill="#38bdf8" opacity="0.88" />` : ''}
+        ${hFeat > 0 ? `<rect x="${x}" y="${base - hFeat}" width="${bw}" height="${hFeat}" rx="1.5" fill="#fbbf24" opacity="0.96" />` : ''}
+        <text x="${x + bw / 2}" y="${base + 12}" text-anchor="middle" fill="${isSel ? '#38bdf8' : '#94a3b8'}" font-weight="${isSel ? '700' : '400'}" font-size="${showMonthPrefix ? '7.5' : '8.5'}" font-family="ui-monospace, monospace">${escapeHtml(lblText)}</text>
+      </g>
+    `;
+  }).join('');
+
+  return {
+    step,
+    svgH,
+    html: `
+    <div style="margin-bottom: 0.65rem; padding: 0.45rem 0.55rem; border-radius: var(--radius-sm); background: rgba(2, 6, 23, 0.42); border: 1px solid var(--border-subtle); overflow-x: auto;">
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.3rem; flex-wrap: wrap;">
+        <span class="font-mono text-muted" style="font-size: 0.68rem;">📆 Daily Breakdown — click, Shift+click, or drag across days to select a sub-month range</span>
+        ${dayKey ? `<button type="button" class="btn btn-xs btn-outline" id="tl-clear-day-filter">Days: ${escapeHtml(dayKey)} ✕</button>` : ''}
+      </div>
+      <svg width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" style="display: block; user-select: none;">
+        ${selSpanSvg}
+        <rect id="tl-day-drag-overlay" x="0" y="4" width="0" height="${svgH - 4}" rx="2" fill="rgba(56, 189, 248, 0.28)" stroke="#38bdf8" stroke-width="1.2" opacity="0" pointer-events="none" />
+        ${cols}
+      </svg>
+    </div>
+  `,
+  };
+}
+
+function renderMomentCardHtml(m: TimelineDetailMoment, isPopup = false): string {
+  const pipeBadgeClass =
+    m.pipeline_version === 'v4'
+      ? 'badge-purple'
+      : m.pipeline_version === 'v3'
+        ? 'badge-cyan'
+        : m.pipeline_version === 'v2'
+          ? 'badge-green'
+          : 'badge-outline';
+  const folderChips = m.featured_folders.slice(0, 2).map(fp => `<span class="badge badge-xs badge-outline font-mono" style="color: #6ee7b7; border-color: rgba(52, 211, 153, 0.35);">${escapeHtml(fp)}</span>`).join('');
+  const thumbHtml = m.cover_asset_id
+    ? `<img src="/api/media/cleanup/thumbnail/${encodeURIComponent(m.cover_asset_id)}" alt="" loading="lazy" style="width: 44px; height: 44px; object-fit: cover; border-radius: 4px; flex-shrink: 0; border: 1px solid rgba(148,163,184,0.22);" />`
+    : '';
+  const sfBtn = m.shutterfly_url
+    ? `<a href="${escapeHtml(m.shutterfly_url)}" target="_blank" rel="noopener" class="btn btn-xs btn-outline" style="text-decoration: none;">📸 Shutterfly ↗</a>`
+    : '';
+  const dateRangeLabel = m.date_min
+    ? m.date_max && m.date_max !== m.date_min
+      ? `${m.date_min}..${m.date_max}`
+      : m.date_min
+    : '';
+  const dateChip = dateRangeLabel
+    ? `<span class="badge badge-xs badge-outline font-mono" style="font-size: 0.6rem;">📆 ${escapeHtml(dateRangeLabel)}</span>`
+    : '';
+  const faceStatHtml = (m.face_with_faces_assets || 0) > 0
+    ? ` · <span style="color: #38bdf8;" title="FR: ${m.face_scanned_assets || 0} scanned · ${m.face_with_faces_assets || 0} with faces · ${m.face_named_assets || 0} named">👥 ${m.face_with_faces_assets}</span>`
+    : '';
+  const zoomDatesBtn = isPopup && m.date_min
+    ? `<button type="button" class="btn btn-xs btn-outline tl-moment-zoom-dates" data-dmin="${escapeHtml(m.date_min)}" data-dmax="${escapeHtml(m.date_max || m.date_min)}" title="Filter timeline to this Moment's exact date range">🔍 Zoom Dates</button>`
+    : '';
+  const closeBtn = isPopup
+    ? `<button type="button" class="btn btn-xs btn-icon" id="tl-moment-popup-close" title="Close Moment popup" style="flex-shrink: 0;">✕</button>`
+    : '';
+  const cardStyle = isPopup
+    ? 'display: flex; flex-direction: column; gap: 0.4rem; padding: 0.65rem 0.72rem; border-radius: 8px; background: rgba(15, 23, 42, 0.98); border: 1px solid rgba(56, 189, 248, 0.6); box-shadow: 0 12px 32px rgba(2, 6, 23, 0.85);'
+    : 'display: flex; flex-direction: column; gap: 0.35rem; padding: 0.5rem 0.6rem; border-radius: var(--radius-sm); background: rgba(30, 41, 59, 0.55); border: 1px solid rgba(148, 163, 184, 0.18);';
+  return `
+    <div style="${cardStyle}">
+      <div style="display: flex; align-items: center; gap: 0.5rem; min-width: 0;">
+        ${thumbHtml}
+        <div style="min-width: 0; flex: 1;">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.35rem;">
+            <div style="font-size: 0.76rem; font-weight: 600; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(m.moment_name)}">${escapeHtml(m.moment_name)}</div>
+            ${closeBtn}
+          </div>
+          <div style="display: flex; align-items: center; gap: 0.3rem; flex-wrap: wrap; margin-top: 0.18rem;">
+            <span class="badge badge-xs badge-outline font-mono">${escapeHtml(m.memory_stage)}</span>
+            <span class="badge badge-xs ${pipeBadgeClass} font-mono">${escapeHtml(m.pipeline_version)}</span>
+            ${dateChip}
+            <span class="font-mono text-muted" style="font-size: 0.64rem;">🌟 ${m.featured_assets} · ✨ ${m.enriched_assets}${faceStatHtml} · ${m.total_assets} tot · ${m.avg_score.toFixed(3)}</span>
+          </div>
+        </div>
+      </div>
+      ${folderChips ? `<div style="display: flex; gap: 0.25rem; flex-wrap: wrap;">${folderChips}</div>` : ''}
+      <div style="display: flex; align-items: center; gap: 0.3rem; flex-wrap: wrap;">
+        <button type="button" class="btn btn-xs btn-outline tl-moment-open-g" data-moment="${escapeHtml(m.moment_name)}">📂 Open in [G]</button>
+        <button type="button" class="btn btn-xs btn-purple tl-moment-inspect" data-moment="${escapeHtml(m.moment_name)}">🏷️ Inspect / Tag</button>
+        ${zoomDatesBtn}
+        ${sfBtn}
+      </div>
+    </div>
+  `;
+}
+
+function formatClusterTimeRange(c: TimelineAssetCluster): string {
+  const t1 = c.start_utc.length >= 16 ? c.start_utc.slice(11, 16) : '';
+  const t2 = c.end_utc.length >= 16 ? c.end_utc.slice(11, 16) : '';
+  if (c.date_min === c.date_max) {
+    return t1 && t2 && t1 !== t2 ? `${c.date_min} ${t1}–${t2}` : (t1 ? `${c.date_min} ${t1}` : c.date_min);
+  }
+  return `${c.date_min}..${c.date_max}`;
+}
+
+function getClusterStyle(c: TimelineAssetCluster): { bg: string; border: string; text: string; badgeCls: string; label: string } {
+  if (c.is_unassigned) {
+    return { bg: 'rgba(245, 158, 11, 0.22)', border: '#f59e0b', text: '#fde68a', badgeCls: 'badge-amber', label: '🟠 Unassigned' };
+  }
+  if (c.has_unassigned) {
+    return { bg: 'rgba(99, 102, 241, 0.24)', border: '#818cf8', text: '#c7d2fe', badgeCls: 'badge-purple', label: '🟣 Partial' };
+  }
+  return { bg: 'rgba(16, 185, 129, 0.20)', border: '#10b981', text: '#a7f3d0', badgeCls: 'badge-green', label: '🟢 In Moment' };
+}
+
+function renderClusterCardHtml(c: TimelineAssetCluster, isPopup = false): string {
+  const st = getClusterStyle(c);
+  const timeLabel = formatClusterTimeRange(c);
+  const thumbHtml = c.cover_asset_id
+    ? `<img src="/api/media/cleanup/thumbnail/${encodeURIComponent(c.cover_asset_id)}" alt="" loading="lazy" style="width: 44px; height: 44px; object-fit: cover; border-radius: 4px; flex-shrink: 0; border: 1px solid rgba(148,163,184,0.22);" />`
+    : '';
+  const momentChips = c.assigned_moments
+    .slice(0, 3)
+    .map(mn => `<button type="button" class="badge badge-xs badge-outline font-mono tl-moment-open-g" data-moment="${escapeHtml(mn)}" style="cursor: pointer; color: #a7f3d0; border-color: rgba(16,185,129,0.4);" title="Open '${escapeHtml(mn)}' in [G]">📂 ${escapeHtml(mn)}</button>`)
+    .join('');
+  const faceNote = c.face_with_faces_assets > 0
+    ? ` · <span style="color: #38bdf8;">👥 ${c.face_with_faces_assets}${c.face_named_assets > 0 ? ` (${c.face_named_assets} named)` : ''}</span>`
+    : '';
+  const closeBtn = isPopup
+    ? `<button type="button" class="btn btn-xs btn-icon" id="tl-cluster-popup-close" title="Close Cluster popup" style="flex-shrink: 0;">✕</button>`
+    : '';
+  const cardStyle = isPopup
+    ? 'display: flex; flex-direction: column; gap: 0.4rem; padding: 0.65rem 0.72rem; border-radius: 8px; background: rgba(15, 23, 42, 0.98); border: 1px solid rgba(245, 158, 11, 0.65); box-shadow: 0 12px 32px rgba(2, 6, 23, 0.85);'
+    : 'display: flex; flex-direction: column; gap: 0.35rem; padding: 0.5rem 0.6rem; border-radius: var(--radius-sm); background: rgba(30, 41, 59, 0.55); border: 1px solid rgba(148, 163, 184, 0.18);';
+  const unassNote = c.has_unassigned && !c.is_unassigned ? ` · ${c.unassigned_assets} unass.` : '';
+  return `
+    <div style="${cardStyle}">
+      <div style="display: flex; align-items: center; gap: 0.5rem; min-width: 0;">
+        ${thumbHtml}
+        <div style="min-width: 0; flex: 1;">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.35rem;">
+            <div class="font-mono" style="font-size: 0.74rem; font-weight: 600; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(timeLabel)}">${escapeHtml(timeLabel)}</div>
+            ${closeBtn}
+          </div>
+          <div style="display: flex; align-items: center; gap: 0.3rem; flex-wrap: wrap; margin-top: 0.18rem;">
+            <span class="badge badge-xs ${st.badgeCls} font-mono">${st.label}</span>
+            <span class="badge badge-xs badge-outline font-mono">${c.total_assets} asset${c.total_assets === 1 ? '' : 's'}${unassNote}</span>
+            <span class="font-mono text-muted" style="font-size: 0.63rem;">🌟 ${c.featured_assets} · ✨ ${c.enriched_assets}${faceNote} · ★ ${c.max_score.toFixed(3)} / ${c.avg_score.toFixed(3)}</span>
+          </div>
+        </div>
+      </div>
+      ${momentChips ? `<div style="display: flex; gap: 0.25rem; flex-wrap: wrap;">${momentChips}</div>` : ''}
+      <div style="display: flex; align-items: center; gap: 0.3rem; flex-wrap: wrap;">
+        <button type="button" class="btn btn-xs btn-cyan tl-cluster-select-period" data-dmin="${escapeHtml(c.date_min)}" data-dmax="${escapeHtml(c.date_max || c.date_min)}" title="Select this cluster's date range in the Timeline">🔍 Select Period</button>
+        ${c.sample_assets.length
+          ? `<button type="button" class="btn btn-xs btn-outline tl-cluster-preview" data-cluster-id="${escapeHtml(c.cluster_id)}" title="Preview top assets from this cluster">🖼️ Preview (${c.sample_assets.length})</button>`
+          : ''}
+      </div>
+    </div>
+  `;
+}
+
+function buildMomentsSwimlaneHtml(moments: TimelineDetailMoment[], dStart: string, dEnd: string): string {
+  const sorted = [...moments].sort((a, b) => {
+    const aStart = a.date_min || dStart;
+    const bStart = b.date_min || dStart;
+    if (aStart !== bStart) return aStart.localeCompare(bStart);
+    const aDur = (parseIsoMs(a.date_max || aStart) || 0) - (parseIsoMs(aStart) || 0);
+    const bDur = (parseIsoMs(b.date_max || bStart) || 0) - (parseIsoMs(bStart) || 0);
+    return bDur - aDur;
+  });
+
+  const items: SwimlaneItem[] = sorted.map(m => {
+    const colors = MOMENT_PIPE_COLORS[m.pipeline_version] || MOMENT_PIPE_COLORS.v1;
+    const dateRangeTip = m.date_min
+      ? (m.date_max && m.date_max !== m.date_min ? `${m.date_min}..${m.date_max}` : m.date_min)
+      : '';
+    const label = m.moment_name.length > 28 ? `${m.moment_name.slice(0, 27)}…` : m.moment_name;
+    return {
+      id: m.moment_name,
+      dateMin: m.date_min || dStart,
+      dateMax: m.date_max || m.date_min || dStart,
+      label,
+      tooltip: `${m.moment_name}${dateRangeTip ? ` · ${dateRangeTip}` : ''} · ${m.memory_stage} (${m.pipeline_version}) · ${m.total_assets} assets · 🌟 ${m.featured_assets} · avg ${m.avg_score.toFixed(3)} · Click for details`,
+      bgColor: colors.bg,
+      borderColor: colors.border,
+      textColor: colors.text,
+      hasFeaturedAccent: m.featured_assets > 0,
+      isActive: activePopupMomentName === m.moment_name,
+      dataAttrName: 'data-moment',
+      pillClass: 'tl-moment-pill',
+      minPillWidth: 66,
+      maxEstLabelWidth: 190,
+      fontSize: 9.5,
+    };
+  });
+
+  const popupMoment = activePopupMomentName
+    ? moments.find(m => m.moment_name === activePopupMomentName) || null
+    : null;
+  return renderSwimlaneTimelinePlot({
+    items,
+    dStart,
+    dEnd,
+    popupHtml: popupMoment ? renderMomentCardHtml(popupMoment, true) : '',
+    popupAnchorPct: activePopupAnchorPct,
+    popupId: 'tl-moment-popup',
+    popupMaxWidth: 380,
+    gapPx: 6,
+  });
+}
+
+function buildClustersSwimlaneHtml(clusters: TimelineAssetCluster[], dStart: string, dEnd: string): string {
+  const items: SwimlaneItem[] = clusters.map(c => {
+    const st = getClusterStyle(c);
+    const shortTag = c.assigned_moments.length > 0
+      ? c.assigned_moments[0].slice(0, 14)
+      : `${c.date_min.slice(5)}${c.start_utc.length >= 16 ? ` ${c.start_utc.slice(11, 16)}` : ''}`;
+    const rawLbl = `${c.total_assets} · ${shortTag}`;
+    const label = rawLbl.length > 22 ? `${rawLbl.slice(0, 21)}…` : rawLbl;
+    return {
+      id: c.cluster_id,
+      dateMin: c.date_min,
+      dateMax: c.date_max || c.date_min,
+      label,
+      tooltip: `${formatClusterTimeRange(c)} · ${c.total_assets} asset(s) (${c.unassigned_assets} unassigned) · 🌟 ${c.featured_assets} · 👥 ${c.face_with_faces_assets} · ★ max ${c.max_score.toFixed(3)}${c.assigned_moments.length ? ` · ${c.assigned_moments.join(', ')}` : ''} · Click for card`,
+      bgColor: st.bg,
+      borderColor: st.border,
+      textColor: st.text,
+      hasFeaturedAccent: c.featured_assets > 0,
+      isActive: activePopupClusterId === c.cluster_id,
+      dataAttrName: 'data-cluster-id',
+      pillClass: 'tl-cluster-pill',
+      minPillWidth: 58,
+      maxEstLabelWidth: 165,
+      fontSize: 9.2,
+    };
+  });
+
+  const popupCluster = activePopupClusterId
+    ? clusters.find(c => c.cluster_id === activePopupClusterId) || null
+    : null;
+  return renderSwimlaneTimelinePlot({
+    items,
+    dStart,
+    dEnd,
+    popupHtml: popupCluster ? renderClusterCardHtml(popupCluster, true) : '',
+    popupAnchorPct: activePopupClusterAnchorPct,
+    popupId: 'tl-cluster-popup',
+    popupMaxWidth: 390,
+    gapPx: 5,
+  });
+}
+
+function renderAssetCardsHtml(assets: TimelineDetailAsset[], periodLabel: string): string {
+  if (!assets.length) {
+    return '<div class="text-muted font-mono" style="font-size: 0.7rem; padding: 0.35rem 0;">No Featured or Enriched assets match the current filter in this period.</div>';
+  }
+  return `<div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 0.45rem;">${assets
+    .map(a => {
+      const fc = a.face_count || 0;
+      const people = a.recognized_people || [];
+      const bd = computePeopleRankBreakdown(a);
+      const rankTip = formatPeopleRankTooltip(a);
+      const statusBadges = [
+        a.is_featured ? '<span class="badge badge-xs badge-amber font-mono">🌟 Feat</span>' : '',
+        a.is_enriched ? '<span class="badge badge-xs badge-green font-mono">✨ Enr</span>' : '',
+      ].filter(Boolean).join('');
+      const faceThumbBadge = fc > 0
+        ? `<span class="font-mono" style="position: absolute; top: 4px; right: 4px; padding: 0.06rem 0.26rem; border-radius: 3px; background: rgba(2, 6, 23, 0.8); color: #38bdf8; font-size: 0.6rem; font-weight: 700;" title="${escapeHtml(rankTip)}">👥 ${fc}</span>`
+        : '';
+      const faceRankThumbBadge = bd.hasFaces
+        ? `<span class="font-mono" style="position: absolute; bottom: 4px; left: 4px; padding: 0.08rem 0.28rem; border-radius: 3px; background: rgba(2, 6, 23, 0.82); color: #38bdf8; font-size: 0.64rem; font-weight: 700;" title="${escapeHtml(rankTip)}">👥 ${bd.peopleRankScore.toFixed(3)}</span>`
+        : '';
+      const faceRankLine = bd.hasFaces
+        ? `<div class="font-mono" style="font-size: 0.64rem; color: #38bdf8; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(rankTip)}">👥 Rank ${bd.peopleRankScore.toFixed(4)} (${bd.delta >= 0 ? '+' : ''}${bd.delta.toFixed(3)})</div>`
+        : '';
+      const peopleLine = people.length
+        ? `<div class="font-mono" style="font-size: 0.61rem; color: #38bdf8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(people.join(', '))}">👥 ${escapeHtml(people.join(', '))}</div>`
+        : fc > 0
+          ? `<div class="font-mono" style="font-size: 0.61rem; color: #7dd3fc; opacity: 0.85;">👤 ${fc} unnamed</div>`
+          : '';
+      const folderNote = a.featured_folders.length
+        ? `<div class="font-mono" style="font-size: 0.61rem; color: #6ee7b7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(a.featured_folders.join(' | '))}">📁 ${escapeHtml(a.featured_folders[0])}</div>`
+        : '';
+      const momentBtn = a.moment_name
+        ? `<button type="button" class="btn btn-xs btn-outline tl-asset-open-moment" data-moment="${escapeHtml(a.moment_name)}" style="max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left;" title="Open '${escapeHtml(a.moment_name)}' in [G]">📂 ${escapeHtml(a.moment_name)}</button>`
+        : '';
+      return `
+        <div style="display: flex; flex-direction: column; gap: 0.32rem; padding: 0.42rem; border-radius: var(--radius-sm); background: rgba(30, 41, 59, 0.55); border: 1px solid rgba(148, 163, 184, 0.16);">
+          <div class="tl-asset-preview-trigger" data-asset-id="${escapeHtml(a.asset_id)}" style="position: relative; cursor: pointer; border-radius: 4px; overflow: hidden; aspect-ratio: 4/3; background: rgba(15, 23, 42, 0.8);" title="Click to preview ${escapeHtml(a.original_filename)}">
+            <img src="/api/media/cleanup/thumbnail/${encodeURIComponent(a.asset_id)}" alt="${escapeHtml(a.original_filename)}" loading="lazy" style="width: 100%; height: 100%; object-fit: cover; display: block;" />
+            ${faceRankThumbBadge}
+            <span class="font-mono" style="position: absolute; bottom: 4px; right: 4px; padding: 0.08rem 0.28rem; border-radius: 3px; background: rgba(2, 6, 23, 0.78); color: #fbbf24; font-size: 0.64rem; font-weight: 700;">★ ${a.score_normalized.toFixed(3)}</span>
+            ${faceThumbBadge}
+            ${a.media_type === 'video' ? '<span class="font-mono" style="position: absolute; top: 4px; left: 4px; padding: 0.06rem 0.25rem; border-radius: 3px; background: rgba(2, 6, 23, 0.78); color: #cbd5e1; font-size: 0.6rem;">🎬</span>' : ''}
+          </div>
+          <div class="font-mono" style="font-size: 0.67rem; font-weight: 600; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(a.original_filename)}">${escapeHtml(a.original_filename)}</div>
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.25rem; flex-wrap: wrap;">
+            <span class="font-mono text-muted" style="font-size: 0.62rem;">${escapeHtml(a.day || periodLabel)}</span>
+            <div style="display: flex; gap: 0.2rem;">${statusBadges}</div>
+          </div>
+          ${faceRankLine}
+          ${peopleLine}
+          ${folderNote}
+          ${momentBtn}
+        </div>
+      `;
+    })
+    .join('')}</div>`;
+}
+
+export function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
+  const detailEl = document.getElementById('media-stats-timeline-detail');
+  if (!detailEl || !data.summary) return;
+  lastRenderedDetail = data;
+
+  const s = data.summary;
+  const dailyForBars = parentDailyContext?.daily?.length ? parentDailyContext.daily : (data.daily || []);
+  const topPeople = data.top_people || [];
+  const moments = data.moments || [];
+  const allAssets = data.featured_assets || [];
+  const { dStart, dEnd } = getEffectiveDateBounds(s);
+
+  const frScanned = s.face_scanned || 0;
+  const frWithFaces = s.face_with_faces || 0;
+  const frNamed = s.face_named || 0;
+  const totalFaces = s.total_faces || 0;
+  const frPct = s.total > 0 ? ((frScanned / s.total) * 100).toFixed(1) : '0.0';
+
+  const baseAssets = allAssets.filter(a => {
+    if (!selectedPerson) return true;
+    const target = selectedPerson.toLowerCase();
+    return (a.recognized_people || []).some(p => (p || '').toLowerCase() === target);
+  });
+  const filteredAssets = baseAssets.filter(a => {
+    if (detailFilter === 'featured') return a.is_featured;
+    if (detailFilter === 'enriched') return a.is_enriched;
+    if (detailFilter === 'faces') return (a.face_count || 0) > 0;
+    if (detailFilter === 'named') return (a.named_face_count || 0) > 0;
+    return true;
+  });
+  if (detailSort === 'people') {
+    filteredAssets.sort((a, b) => compareAssetsByPeopleRank(a, b));
+  }
+
+  const featCnt = baseAssets.filter(a => a.is_featured).length;
+  const enrCnt = baseAssets.filter(a => a.is_enriched).length;
+  const facesCnt = baseAssets.filter(a => (a.face_count || 0) > 0).length;
+  const namedCnt = baseAssets.filter(a => (a.named_face_count || 0) > 0).length;
+  const allCnt = baseAssets.length;
+
+  const topPeopleHtml = topPeople.length
+    ? `
+      <div style="margin-bottom: 0.65rem; padding: 0.45rem 0.55rem; border-radius: var(--radius-sm); background: rgba(2, 6, 23, 0.35); border: 1px solid rgba(56, 189, 248, 0.22);">
+        <div style="display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">
+          <span class="font-mono text-muted" style="font-size: 0.68rem; font-weight: 600;">👥 Recognized People in ${escapeHtml(s.period)} (${topPeople.length}):</span>
+          ${topPeople.map(p => {
+            const isSel = selectedPerson && selectedPerson.toLowerCase() === p.name.toLowerCase();
+            return `<button type="button" class="btn btn-xs ${isSel ? 'btn-cyan' : 'btn-outline'} tl-person-chip" data-person="${escapeHtml(p.name)}" style="font-size: 0.63rem; padding: 0.1rem 0.38rem;${isSel ? ' border-color: #38bdf8; color: #0f172a; background: #38bdf8; font-weight: 700;' : ' border-color: rgba(56, 189, 248, 0.35); color: #bae6fd;'}" title="Filter assets below to ${escapeHtml(p.name)}">${escapeHtml(p.name)} (${p.assets.toLocaleString()})</button>`;
+          }).join('')}
+          ${selectedPerson ? `<button type="button" class="btn btn-xs btn-outline" id="tl-clear-person-filter" style="font-size: 0.63rem; padding: 0.1rem 0.38rem;">Person: ${escapeHtml(selectedPerson)} ✕</button>` : ''}
+        </div>
+      </div>
+    `
+    : '';
+
+  const allClusters = data.clusters || [];
+  const totalClustersCount = data.total_clusters_count ?? allClusters.length;
+  const effGapH = data.cluster_gap_hours ?? 6;
+  const unassClustersCnt = allClusters.filter(c => c.has_unassigned).length;
+  const assClustersCnt = allClusters.filter(c => !c.is_unassigned).length;
+  const visibleClusters = allClusters.filter(c => {
+    if (clusterFilter === 'unassigned') return c.has_unassigned;
+    if (clusterFilter === 'assigned') return !c.is_unassigned;
+    return true;
+  });
+
+  const momentsPlotHtml = moments.length
+    ? buildMomentsSwimlaneHtml(moments, dStart, dEnd)
+    : '<div class="text-muted font-mono" style="font-size: 0.7rem; padding: 0.25rem 0;">No Moments tagged in this period.</div>';
+  const momentsCardsHtml = moments.length && momentsCardsExpanded
+    ? `<div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 0.45rem; margin-top: 0.5rem;">${moments.map(m => renderMomentCardHtml(m, false)).join('')}</div>`
+    : '';
+
+  const clustersPlotHtml = visibleClusters.length
+    ? buildClustersSwimlaneHtml(visibleClusters, dStart, dEnd)
+    : '<div class="text-muted font-mono" style="font-size: 0.7rem; padding: 0.25rem 0;">No asset clusters match the current filter in this period.</div>';
+  const clustersCardsHtml = visibleClusters.length && clustersCardsExpanded
+    ? `<div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 0.45rem; margin-top: 0.5rem;">${visibleClusters.map(c => renderClusterCardHtml(c, false)).join('')}</div>`
+    : '';
+
+  const dailyRendered = renderDailyMiniSvg(dailyForBars);
+  detailEl.style.display = 'block';
+  detailEl.innerHTML = `
+    <div style="background: rgba(15, 23, 42, 0.82); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: var(--radius-sm); padding: 0.75rem 0.85rem;">
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.5rem;">
+        <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
+          <strong style="font-size: 0.82rem; color: #f8fafc;">📅 ${escapeHtml(s.period)} Breakdown</strong>
+          <span class="badge badge-xs badge-purple font-mono">Total: ${s.total.toLocaleString()}</span>
+          <span class="badge badge-xs badge-green font-mono">Enriched: ${s.enriched.toLocaleString()}</span>
+          <span class="badge badge-xs badge-amber font-mono">Featured: ${s.featured.toLocaleString()}</span>
+          <span class="badge badge-xs badge-cyan font-mono" title="Total faces detected: ${totalFaces.toLocaleString()}">👥 FR: ${frScanned.toLocaleString()} (${frPct}%) · ${frWithFaces.toLocaleString()} w/ faces · ${frNamed.toLocaleString()} named</span>
+          <span class="badge badge-xs badge-outline font-mono">Moments: ${s.moments_count.toLocaleString()}</span>
+          <span class="badge badge-xs badge-outline font-mono">Avg Score: ${s.avg_score.toFixed(4)}</span>
+        </div>
+        <button type="button" class="btn btn-xs btn-outline" id="tl-detail-close" title="Close period details">✕ Close</button>
+      </div>
+
+      <div style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; margin-bottom: 0.6rem; font-size: 0.68rem;">
+        <span class="font-mono text-muted">📆 Range:</span>
+        <input type="date" id="tl-range-start" value="${escapeHtml(dStart)}" class="font-mono" style="background: rgba(2, 6, 23, 0.75); color: #e2e8f0; border: 1px solid rgba(148, 163, 184, 0.3); border-radius: 4px; padding: 0.14rem 0.35rem; font-size: 0.67rem;" />
+        <span class="font-mono text-muted">to</span>
+        <input type="date" id="tl-range-end" value="${escapeHtml(dEnd)}" class="font-mono" style="background: rgba(2, 6, 23, 0.75); color: #e2e8f0; border: 1px solid rgba(148, 163, 184, 0.3); border-radius: 4px; padding: 0.14rem 0.35rem; font-size: 0.67rem;" />
+        <button type="button" class="btn btn-xs btn-cyan" id="tl-range-apply">Apply</button>
+        <div class="cleanup-filter-group" style="padding: 0.08rem 0.18rem;" title="Quick span ending on the selected end date">
+          <button type="button" class="cleanup-preview-sort-btn tl-range-preset-btn" data-days="7">7d</button>
+          <button type="button" class="cleanup-preview-sort-btn tl-range-preset-btn" data-days="14">14d</button>
+          <button type="button" class="cleanup-preview-sort-btn tl-range-preset-btn" data-days="30">30d</button>
+          <button type="button" class="cleanup-preview-sort-btn tl-range-preset-btn" data-days="90">90d</button>
+        </div>
+        <span class="font-mono text-muted" style="font-size: 0.64rem;">(or drag across bars above / days below · Shift+click to extend)</span>
+      </div>
+
+      ${dailyRendered.html}
+      ${topPeopleHtml}
+
+      <div style="margin-bottom: 0.7rem;">
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.35rem;">
+          <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
+            <span class="font-mono text-muted" style="font-size: 0.7rem; font-weight: 600;">🧩 Moments in ${escapeHtml(s.period)} (${moments.length})</span>
+            ${moments.length
+              ? `<span class="font-mono text-muted" style="font-size: 0.61rem; display: inline-flex; align-items: center; gap: 0.35rem;">
+                   <span style="color: #e9d5ff;">● v4</span>
+                   <span style="color: #bae6fd;">● v3</span>
+                   <span style="color: #a7f3d0;">● v2</span>
+                   <span style="color: #cbd5e1;">● v1</span>
+                   <span style="color: #fbbf24;">▮ Featured</span>
+                   <span>· Click bar for card</span>
+                 </span>`
+              : ''}
+          </div>
+          ${moments.length
+            ? `<button type="button" class="btn btn-xs btn-outline" id="tl-toggle-moments-cards">${momentsCardsExpanded ? '▴ Collapse Cards' : `▾ Expand Cards (${moments.length})`}</button>`
+            : ''}
+        </div>
+        ${momentsPlotHtml}
+        ${momentsCardsHtml}
+      </div>
+
+      <div style="margin-bottom: 0.7rem;">
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.35rem;">
+          <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
+            <span class="font-mono text-muted" style="font-size: 0.7rem; font-weight: 600;">🗂️ Asset Clusters in ${escapeHtml(s.period)} (${visibleClusters.length}${totalClustersCount > allClusters.length ? ` of ${totalClustersCount}` : ''})</span>
+            <span class="font-mono text-muted" style="font-size: 0.61rem; display: inline-flex; align-items: center; gap: 0.35rem;">
+              <span style="color: #fde68a;">● Unassigned</span>
+              <span style="color: #a7f3d0;">● In Moment</span>
+              <span style="color: #c7d2fe;">● Partial</span>
+              <span style="color: #94a3b8;">· Gap: ${effGapH}h</span>
+            </span>
+          </div>
+          <div style="display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">
+            <div class="cleanup-filter-group" style="padding: 0.08rem 0.2rem;">
+              <button type="button" class="cleanup-preview-sort-btn tl-cluster-filter-btn ${clusterFilter === 'all' ? 'active' : ''}" data-cl-filter="all">All (${allClusters.length})</button>
+              <button type="button" class="cleanup-preview-sort-btn tl-cluster-filter-btn ${clusterFilter === 'unassigned' ? 'active' : ''}" data-cl-filter="unassigned">🟠 Unassigned (${unassClustersCnt})</button>
+              <button type="button" class="cleanup-preview-sort-btn tl-cluster-filter-btn ${clusterFilter === 'assigned' ? 'active' : ''}" data-cl-filter="assigned">🟢 In Moment (${assClustersCnt})</button>
+            </div>
+            <div class="cleanup-filter-group" style="padding: 0.08rem 0.2rem;" title="Time gap separating consecutive assets into clusters">
+              ${[0, 2, 6, 12, 24, 48].map(gVal => `<button type="button" class="cleanup-preview-sort-btn tl-cluster-gap-btn ${clusterGapHours === gVal ? 'active' : ''}" data-cl-gap="${gVal}">${gVal === 0 ? 'Auto' : `${gVal}h`}</button>`).join('')}
+            </div>
+            ${visibleClusters.length
+              ? `<button type="button" class="btn btn-xs btn-outline" id="tl-toggle-clusters-cards">${clustersCardsExpanded ? '▴ Collapse Cards' : `▾ Expand Cards (${visibleClusters.length})`}</button>`
+              : ''}
+          </div>
+        </div>
+        ${clustersPlotHtml}
+        ${clustersCardsHtml}
+      </div>
+
+      <div>
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.4rem;">
+          <span class="font-mono text-muted" style="font-size: 0.7rem; font-weight: 600;">🌟 Featured &amp; Enriched Assets (${filteredAssets.length})</span>
+          <div style="display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">
+            <div class="cleanup-filter-group" style="padding: 0.1rem 0.22rem;">
+              <button type="button" class="cleanup-preview-sort-btn tl-asset-filter-btn ${detailFilter === 'all' ? 'active' : ''}" data-tl-filter="all">All (${allCnt})</button>
+              <button type="button" class="cleanup-preview-sort-btn tl-asset-filter-btn ${detailFilter === 'featured' ? 'active' : ''}" data-tl-filter="featured">🌟 Featured (${featCnt})</button>
+              <button type="button" class="cleanup-preview-sort-btn tl-asset-filter-btn ${detailFilter === 'enriched' ? 'active' : ''}" data-tl-filter="enriched">✨ Enriched (${enrCnt})</button>
+              <button type="button" class="cleanup-preview-sort-btn tl-asset-filter-btn ${detailFilter === 'faces' ? 'active' : ''}" data-tl-filter="faces">👥 Faces (${facesCnt})</button>
+              <button type="button" class="cleanup-preview-sort-btn tl-asset-filter-btn ${detailFilter === 'named' ? 'active' : ''}" data-tl-filter="named">✓ Named (${namedCnt})</button>
+            </div>
+            <div class="cleanup-filter-group" style="padding: 0.1rem 0.22rem;" title="Sort assets by AI Score or People Rank">
+              <button type="button" class="cleanup-preview-sort-btn tl-asset-sort-btn ${detailSort === 'score' ? 'active' : ''}" data-tl-sort="score">★ Score</button>
+              <button type="button" class="cleanup-preview-sort-btn tl-asset-sort-btn ${detailSort === 'people' ? 'active' : ''}" data-tl-sort="people">👥 People</button>
+            </div>
+          </div>
+        </div>
+        ${renderAssetCardsHtml(filteredAssets, s.period)}
+      </div>
+    </div>
+  `;
+
+  wireDrawerEvents(detailEl, data, allClusters, filteredAssets, dailyForBars, dailyRendered, dEnd, s.period);
+}
+
+function wireDrawerEvents(
+  detailEl: HTMLElement,
+  data: TimelineDetailResponse,
+  allClusters: TimelineAssetCluster[],
+  filteredAssets: TimelineDetailAsset[],
+  dailyForBars: TimelineDailyBucket[],
+  dailyRendered: { step: number; svgH: number },
+  dEnd: string,
+  periodLabel: string
+): void {
+  const deps = callbacks.getDeps();
+
+  document.getElementById('tl-detail-close')?.addEventListener('click', closeTimelineDrawer);
+  const triggerCustomDateRange = () => {
+    const rs = ((document.getElementById('tl-range-start') as HTMLInputElement | null)?.value || '').trim();
+    const re = ((document.getElementById('tl-range-end') as HTMLInputElement | null)?.value || '').trim();
+    if (!rs && !re) return;
+    callbacks.onApplyExactDateRange(rs || re, re || rs, false);
+  };
+  document.getElementById('tl-range-apply')?.addEventListener('click', triggerCustomDateRange);
+  ['tl-range-start', 'tl-range-end'].forEach(id => {
+    document.getElementById(id)?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        triggerCustomDateRange();
+      }
+    });
+  });
+  detailEl.querySelectorAll<HTMLButtonElement>('.tl-range-preset-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const days = Number(btn.dataset.days || '7');
+      const anchor = ((document.getElementById('tl-range-end') as HTMLInputElement | null)?.value || dEnd || '').trim();
+      if (!anchor || anchor.length !== 10) return;
+      callbacks.onApplyExactDateRange(addDaysIso(anchor, -(Math.max(1, days) - 1)), anchor, false);
+    });
+  });
+  document.getElementById('tl-clear-day-filter')?.addEventListener('click', () => {
+    const backKey = parentDailyContext?.periodKey;
+    resetTimelineDrawerSelection();
+    if (backKey) {
+      const [bs, be] = backKey.includes('..') ? backKey.split('..', 2) : [backKey, backKey];
+      callbacks.onSelectRangeAndUpdate(bs, be, bs.slice(0, 4) === be.slice(0, 4) && Boolean(callbacks.getZoomYear()));
+    } else {
+      renderTimelineDetailDrawer(data);
+    }
+  });
+  document.getElementById('tl-clear-person-filter')?.addEventListener('click', () => {
+    selectedPerson = null;
+    renderTimelineDetailDrawer(data);
+  });
+  detailEl.querySelectorAll<HTMLButtonElement>('.tl-person-chip').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const p = btn.dataset.person || '';
+      selectedPerson = selectedPerson && selectedPerson.toLowerCase() === p.toLowerCase() ? null : p;
+      renderTimelineDetailDrawer(data);
+    });
+  });
+  detailEl.querySelectorAll<SVGGElement>('.tl-day-col').forEach(dayEl => {
+    dayEl.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const idx = Number(dayEl.dataset.dayIdx || '0');
+      dayDragState = { startIdx: idx, curIdx: idx, daily: dailyForBars, step: dailyRendered.step, svgH: dailyRendered.svgH };
+      updateDayDragVisual();
+    });
+    dayEl.addEventListener('mouseenter', () => {
+      if (dayDragState) {
+        dayDragState.curIdx = Number(dayEl.dataset.dayIdx || '0');
+        updateDayDragVisual();
+      }
+    });
+  });
+  detailEl.querySelectorAll<HTMLButtonElement>('.tl-asset-filter-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      detailFilter = (btn.dataset.tlFilter || 'all') as 'all' | 'featured' | 'enriched' | 'faces' | 'named';
+      renderTimelineDetailDrawer(data);
+    });
+  });
+  detailEl.querySelectorAll<HTMLButtonElement>('.tl-asset-sort-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      detailSort = (btn.dataset.tlSort || 'score') as 'score' | 'people';
+      renderTimelineDetailDrawer(data);
+    });
+  });
+  document.getElementById('tl-toggle-clusters-cards')?.addEventListener('click', () => {
+    clustersCardsExpanded = !clustersCardsExpanded;
+    renderTimelineDetailDrawer(data);
+  });
+  document.getElementById('tl-cluster-popup-close')?.addEventListener('click', () => {
+    activePopupClusterId = null;
+    renderTimelineDetailDrawer(data);
+  });
+  detailEl.querySelectorAll<HTMLButtonElement>('.tl-cluster-filter-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      clusterFilter = (btn.dataset.clFilter || 'all') as 'all' | 'unassigned' | 'assigned';
+      activePopupClusterId = null;
+      renderTimelineDetailDrawer(data);
+    });
+  });
+  detailEl.querySelectorAll<HTMLButtonElement>('.tl-cluster-gap-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const nextGap = Number(btn.dataset.clGap || '0');
+      if (nextGap === clusterGapHours) return;
+      clusterGapHours = nextGap;
+      activePopupClusterId = null;
+      const key = callbacks.getSelectedPeriodKey() || periodLabel;
+      if (key) void loadAndRenderTimelineDetail(key);
+    });
+  });
+  detailEl.querySelectorAll<SVGGElement>('.tl-cluster-pill').forEach(pill => {
+    pill.addEventListener('click', () => {
+      const cid = pill.dataset.clusterId || '';
+      const pct = Number(pill.dataset.anchorPct || '50');
+      if (activePopupClusterId === cid) {
+        activePopupClusterId = null;
+      } else {
+        activePopupClusterId = cid;
+        activePopupClusterAnchorPct = Number.isNaN(pct) ? 50 : pct;
+      }
+      renderTimelineDetailDrawer(data);
+    });
+  });
+  detailEl.querySelectorAll<HTMLButtonElement>('.tl-cluster-select-period').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const dMin = btn.dataset.dmin || '';
+      const dMax = btn.dataset.dmax || dMin;
+      if (dMin) {
+        activePopupClusterId = null;
+        callbacks.onApplyExactDateRange(dMin, dMax, false);
+      }
+    });
+  });
+  detailEl.querySelectorAll<HTMLButtonElement>('.tl-cluster-preview').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const cid = btn.dataset.clusterId || '';
+      const cl = allClusters.find(x => x.cluster_id === cid);
+      if (!cl || !cl.sample_assets.length) return;
+      const ids = cl.sample_assets.map(a => a.asset_id);
+      cl.sample_assets.forEach(a => {
+        upsertCandidateAssetMeta({
+          asset_id: a.asset_id,
+          original_filename: a.original_filename,
+          camera_model: a.camera_model || 'Library',
+          month: (a.date_created_utc || '').slice(0, 7),
+          date_created_utc: a.date_created_utc || '',
+          score_normalized: a.score_normalized,
+          score_quartile: a.score_normalized > 0.5315 ? 'Top (>0.5315)' : 'Library',
+          assigned_moment: a.moment_name,
+          media_type: a.media_type,
+          face_count: a.face_count,
+          named_face_count: a.named_face_count,
+        });
+      });
+      openCleanupPreviewModal(ids[0], {
+        assetIds: ids,
+        groupLabel: `Cluster · ${formatClusterTimeRange(cl)}`,
+        hideMarkRemoved: true,
+      });
+    });
+  });
+  document.getElementById('tl-toggle-moments-cards')?.addEventListener('click', () => {
+    momentsCardsExpanded = !momentsCardsExpanded;
+    renderTimelineDetailDrawer(data);
+  });
+  document.getElementById('tl-moment-popup-close')?.addEventListener('click', () => {
+    activePopupMomentName = null;
+    renderTimelineDetailDrawer(data);
+  });
+  detailEl.querySelectorAll<SVGGElement>('.tl-moment-pill').forEach(pill => {
+    pill.addEventListener('click', () => {
+      const m = pill.dataset.moment || '';
+      const pct = Number(pill.dataset.anchorPct || '50');
+      if (activePopupMomentName === m) {
+        activePopupMomentName = null;
+      } else {
+        activePopupMomentName = m;
+        activePopupAnchorPct = Number.isNaN(pct) ? 50 : pct;
+      }
+      renderTimelineDetailDrawer(data);
+    });
+  });
+  detailEl.querySelectorAll<HTMLButtonElement>('.tl-moment-zoom-dates').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const dMin = btn.dataset.dmin || '';
+      const dMax = btn.dataset.dmax || dMin;
+      if (dMin) {
+        activePopupMomentName = null;
+        callbacks.onApplyExactDateRange(dMin, dMax, false);
+      }
+    });
+  });
+  detailEl.querySelectorAll<HTMLButtonElement>('.tl-moment-open-g').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const m = btn.dataset.moment || '';
+      if (m) void deps.openMomentInGroupings(m);
+    });
+  });
+  detailEl.querySelectorAll<HTMLButtonElement>('.tl-moment-inspect').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const m = btn.dataset.moment || '';
+      if (m) deps.openMomentModal(m);
+    });
+  });
+  detailEl.querySelectorAll<HTMLButtonElement>('.tl-asset-open-moment').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const m = btn.dataset.moment || '';
+      if (m) void deps.openMomentInGroupings(m);
+    });
+  });
+
+  const visibleIds = filteredAssets.map(a => a.asset_id);
+  detailEl.querySelectorAll<HTMLElement>('.tl-asset-preview-trigger').forEach(card => {
+    card.addEventListener('click', () => {
+      const aid = card.dataset.assetId || '';
+      if (!aid) return;
+      filteredAssets.forEach(a => {
+        upsertCandidateAssetMeta({
+          asset_id: a.asset_id,
+          original_filename: a.original_filename,
+          camera_model: a.camera_model || 'Library',
+          month: (a.date_created_utc || '').slice(0, 7),
+          date_created_utc: a.date_created_utc || '',
+          score_normalized: a.score_normalized,
+          score_quartile: a.score_normalized > 0.5315 ? 'Top (>0.5315)' : 'Library',
+          assigned_moment: a.moment_name,
+          media_type: a.media_type,
+          face_count: a.face_count,
+          named_face_count: a.named_face_count,
+          recognized_people: a.recognized_people,
+          avg_face_quality: a.avg_face_quality,
+          people_rank_score: a.people_rank_score ?? computePeopleRankBreakdown(a).peopleRankScore,
+        });
+      });
+      openCleanupPreviewModal(aid, {
+        assetIds: visibleIds,
+        groupLabel: `Timeline · ${getSelectedDayKey() || periodLabel}`,
+        hideMarkRemoved: true,
+      });
+    });
+  });
+}

@@ -1530,6 +1530,10 @@ from backend.routers.media_modules.media_metrics import router as _media_metrics
 
 router.include_router(_media_metrics_router)
 
+from backend.routers.media_modules.timeline_detail import router as _timeline_detail_router
+
+router.include_router(_timeline_detail_router)
+
 from backend.routers.media_modules.disjoint_discovery import router as _disjoint_discovery_router
 
 router.include_router(_disjoint_discovery_router)
