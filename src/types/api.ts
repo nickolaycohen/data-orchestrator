@@ -1270,6 +1270,7 @@ export interface FaceRankedAssetItem {
   shutterfly_url?: string;
   shutterfly_scope?: 'asset' | 'moment' | '';
   shutterfly_label?: string;
+  v5_stories?: V5StoryBadge[];
 }
 
 export interface FaceRankedAssetsResponse {
@@ -1382,6 +1383,7 @@ export interface TopRatedAssetStatusItem {
   shutterfly_url?: string;
   shutterfly_scope?: 'asset' | 'moment' | '';
   shutterfly_label?: string;
+  v5_stories?: V5StoryBadge[];
 }
 
 export interface NextUnfeaturedAssetSummary {
@@ -1420,6 +1422,157 @@ export interface TopRatedAssetsResponse {
   limit?: number;
   offset?: number;
   assets?: TopRatedAssetStatusItem[];
+}
+
+export interface V5StoryBadge {
+  story_id: number;
+  title: string;
+  story_kind: 'theme' | 'milestone' | 'umbrella' | 'event';
+  timeline_significance: 'low' | 'medium' | 'high';
+  binding_role: 'example' | 'featured' | 'curated' | 'include' | 'exclude';
+  asset_when_label?: string;
+  asset_detail?: string;
+}
+
+export interface V5StorySlot {
+  slot_type: string;
+  slot_value: string;
+  sort_order?: number;
+}
+
+export interface V5DeviceFilterEntry {
+  owner_name: string;
+  camera_model: string;
+}
+
+export interface V5StoryItem {
+  story_id: number;
+  parent_story_id: number | null;
+  since_milestone_id: number | null;
+  story_kind: 'theme' | 'milestone' | 'umbrella' | 'event';
+  timeline_significance: 'low' | 'medium' | 'high';
+  title: string;
+  narrative_template: string;
+  story_prose: string;
+  start_utc: string | null;
+  end_utc: string | null;
+  anchor_utc: string | null;
+  date_precision: 'exact' | 'day' | 'month' | 'season' | 'year';
+  device_filter: V5DeviceFilterEntry[];
+  curation_rules: Record<string, any>;
+  created_at_utc: string;
+  updated_at_utc: string;
+  slots?: V5StorySlot[];
+  rendered_story?: string;
+  rendered_story_marked?: string;
+  bound_assets_count?: number;
+  featured_count?: number;
+  cover_asset_id?: string;
+  date_min?: string;
+  date_max?: string;
+  parent_title?: string;
+  since_milestone_title?: string;
+  in_period_assets?: Array<{
+    asset_id: string;
+    original_filename: string;
+    date_created_utc: string;
+    binding_role: string;
+    asset_when_label: string;
+    asset_detail: string;
+  }>;
+}
+
+export interface V5StoryAssetBinding {
+  story_id: number;
+  story_title?: string;
+  story_kind?: 'theme' | 'milestone' | 'umbrella' | 'event';
+  timeline_significance?: 'low' | 'medium' | 'high';
+  asset_id?: string;
+  original_filename?: string;
+  date_created_utc?: string;
+  binding_role: 'example' | 'featured' | 'curated' | 'include' | 'exclude';
+  asset_when_label: string;
+  asset_detail: string;
+  rendered_story_override: string;
+  rendered_story: string;
+  rendered_story_marked: string;
+  selection_provenance: Record<string, any>;
+  start_utc?: string | null;
+  end_utc?: string | null;
+}
+
+export interface V5AssetStoriesResponse {
+  ok: boolean;
+  error?: string;
+  asset: {
+    asset_id: string;
+    original_filename: string;
+    date_created_utc: string;
+    camera_model: string;
+    owner_name: string;
+    aesthetic_score: number;
+    default_when_label: string;
+    detected_people: string[];
+  };
+  bindings: V5StoryAssetBinding[];
+  suggested_events: V5StoryItem[];
+  suggested_themes: V5StoryItem[];
+  all_stories: V5StoryItem[];
+  all_milestones: V5StoryItem[];
+}
+
+export interface V5StoryCandidatesResponse {
+  ok: boolean;
+  error?: string;
+  story: V5StoryItem;
+  window_total: number;
+  filtered_out_by_device: number;
+  effective_total: number;
+  excluded_count: number;
+  bound_count?: number;
+  featured_count?: number;
+  faces_count?: number;
+  named_count?: number;
+  recommended_count?: number;
+  filtered_total?: number;
+  limit?: number;
+  offset?: number;
+  sort_by?: 'score' | 'people' | 'date';
+  filter_mode?: 'all' | 'bound' | 'featured' | 'faces' | 'named' | 'excluded';
+  devices_in_window: Array<{
+    owner_name: string;
+    camera_model: string;
+    device_key: string;
+    asset_count: number;
+    selected: boolean;
+  }>;
+  candidates: Array<{
+    asset_id: string;
+    original_filename: string;
+    date_created_utc: string;
+    camera_model: string;
+    owner_name: string;
+    score_normalized: number;
+    media_type?: 'photo' | 'video';
+    source: string;
+    binding_role: string | null;
+    asset_when_label: string;
+    asset_detail: string;
+    face_count?: number;
+    named_face_count?: number;
+    recognized_people?: string[];
+    avg_face_quality?: number;
+    people_rank_score?: number;
+  }>;
+  excluded_assets: Array<{
+    asset_id: string;
+    original_filename: string;
+    date_created_utc: string;
+    camera_model: string;
+    owner_name: string;
+    score_normalized: number;
+    binding_role: string | null;
+  }>;
 }
 
 export type TriggerTaskFn = (

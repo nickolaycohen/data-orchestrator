@@ -42,6 +42,34 @@ export interface AllGroupingsDeps {
 
 let deps!: AllGroupingsDeps;
 let allGroupingsLoaded = false;
+let allGroupingsPaneExpanded = false;
+
+function syncAllGroupingsPaneVisibility(): void {
+  const bodyEl = document.getElementById('all-groupings-body');
+  const toggleBtn = document.getElementById('btn-toggle-all-groupings-pane') as HTMLButtonElement | null;
+  const collapseItemsBtn = document.getElementById('btn-collapse-all-groupings') as HTMLButtonElement | null;
+  const refreshBtn = document.getElementById('btn-refresh-all-groupings') as HTMLButtonElement | null;
+  if (bodyEl) bodyEl.style.display = allGroupingsPaneExpanded ? 'flex' : 'none';
+  if (toggleBtn) toggleBtn.textContent = allGroupingsPaneExpanded ? '▴ Collapse' : '▾ Expand Moment Picker';
+  if (collapseItemsBtn) collapseItemsBtn.style.display = allGroupingsPaneExpanded ? 'inline-flex' : 'none';
+  if (refreshBtn) refreshBtn.style.display = allGroupingsPaneExpanded ? 'inline-flex' : 'none';
+}
+
+export function expandAllGroupingsPane(autoFetch = true): void {
+  allGroupingsPaneExpanded = true;
+  syncAllGroupingsPaneVisibility();
+  if (autoFetch && !allGroupingsLoaded) {
+    void fetchAllUnifiedGroupings(false);
+  }
+}
+
+export function refreshAllGroupingsIfActive(): void {
+  if (allGroupingsPaneExpanded || allGroupingsLoaded) {
+    void fetchAllUnifiedGroupings(true);
+  } else {
+    invalidateAllGroupingsCache(false);
+  }
+}
 let isFetchingAllGroupings = false;
 let allGroupingsData: AllGroupingsResponse | null = null;
 let allGroupingsSortMode: 'avg_score' | 'qual_avg' | 'count' | 'rank_score' | 'date' = 'avg_score';
@@ -124,6 +152,14 @@ export function setupAllGroupingsListeners(initDeps: AllGroupingsDeps): void {
       renderAllUnifiedGroupings();
     });
   }
+
+  document.getElementById('btn-toggle-all-groupings-pane')?.addEventListener('click', () => {
+    allGroupingsPaneExpanded = !allGroupingsPaneExpanded;
+    syncAllGroupingsPaneVisibility();
+    if (allGroupingsPaneExpanded && !allGroupingsLoaded) {
+      void fetchAllUnifiedGroupings(false);
+    }
+  });
 
   document.getElementById('btn-refresh-all-groupings')?.addEventListener('click', () => {
     unifiedGroupingAssetsCache.clear();
@@ -220,22 +256,22 @@ export function setupAllGroupingsListeners(initDeps: AllGroupingsDeps): void {
     }
   });
 
-  setupPruneOrganizerModal(() => void fetchAllUnifiedGroupings(true));
+  setupPruneOrganizerModal(() => refreshAllGroupingsIfActive());
   setupMergedRankedAssetsPane(
     deps.openResolveDisjointModal,
     focusUnifiedGroupingByName,
-    () => fetchAllUnifiedGroupings(true)
+    () => refreshAllGroupingsIfActive()
   );
   setupTopRatedAssetsPane(
     deps.openResolveDisjointModal,
     focusUnifiedGroupingByName,
-    () => fetchAllUnifiedGroupings(true)
+    () => refreshAllGroupingsIfActive()
   );
   setupFaceRecognitionPane(focusUnifiedGroupingByName);
   setupHistoricalFeaturedPane(
     deps.openResolveDisjointModal,
     focusUnifiedGroupingByName,
-    () => fetchAllUnifiedGroupings(true)
+    () => refreshAllGroupingsIfActive()
   );
 
   const searchInp = document.getElementById('all-groupings-search') as HTMLInputElement | null;
@@ -249,6 +285,17 @@ export function setupAllGroupingsListeners(initDeps: AllGroupingsDeps): void {
 export function focusUnifiedGroupingByName(momentName: string): void {
   const cleanName = (momentName || '').trim();
   if (!cleanName) return;
+
+  if (!allGroupingsPaneExpanded) {
+    allGroupingsPaneExpanded = true;
+    syncAllGroupingsPaneVisibility();
+  }
+  if (!allGroupingsLoaded) {
+    void fetchAllUnifiedGroupings(false).then(() => {
+      focusUnifiedGroupingByName(cleanName);
+    });
+    return;
+  }
 
   allGroupingsStatusFilter = 'all';
   allGroupingsBatchFilter = 'all';
@@ -618,9 +665,11 @@ export function renderAllUnifiedGroupings(): void {
     totalBadge.textContent = `${allGroupingsData.total_groupings} groupings (${allGroupingsData.moments_count} Moments · ${allGroupingsData.unassigned_count} Unassigned)`;
   }
   if (assetsBadge) {
+    assetsBadge.style.display = 'inline-flex';
     assetsBadge.textContent = `${allGroupingsData.total_assets.toLocaleString()} assets`;
   }
   if (avgBadge) {
+    avgBadge.style.display = 'inline-flex';
     avgBadge.textContent = `Overall Avg ${allGroupingsData.overall_avg_score.toFixed(4)}`;
   }
   renderNextV4MomentBadge(findNextUnpublishedV4Moment(allItems), allItems.length > 0);

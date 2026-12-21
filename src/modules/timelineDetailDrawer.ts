@@ -6,6 +6,13 @@ import {
   upsertCandidateAssetMeta,
 } from '../utils/formatters.ts';
 import { openCleanupPreviewModal } from './cleanup.ts';
+import { openV5StoryEditorModal } from './v5StoryModal.ts';
+import {
+  clearV5EventPreviewCache,
+  renderV5EventPreviewSectionHtml,
+  selectV5EventForPreview,
+  wireV5EventPreviewSection,
+} from './v5EventAssetsPreview.ts';
 import {
   type SwimlaneItem,
   type TimelineAssetCluster,
@@ -14,6 +21,7 @@ import {
   type TimelineDetailAsset,
   type TimelineDetailMoment,
   type TimelineDetailResponse,
+  type TimelineV5Story,
   addDaysIso,
   getEffectiveDateBounds,
   parseIsoMs,
@@ -51,6 +59,8 @@ let clusterFilter: 'all' | 'unassigned' | 'assigned' = 'all';
 let clustersCardsExpanded = false;
 let activePopupClusterId: string | null = null;
 let activePopupClusterAnchorPct = 50;
+let activePopupV5StoryId: number | null = null;
+let activePopupV5AnchorPct = 50;
 let detailFilter: 'all' | 'featured' | 'enriched' | 'faces' | 'named' = 'all';
 let detailSort: 'score' | 'people' = 'score';
 const detailCache = new Map<string, TimelineDetailResponse>();
@@ -91,6 +101,7 @@ export function setSelectedDayRange(start: string | null, end: string | null, ke
   selectedPerson = null;
   activePopupMomentName = null;
   activePopupClusterId = null;
+  activePopupV5StoryId = null;
   if (!keepParentDaily) {
     parentDailyContext = null;
   }
@@ -103,6 +114,7 @@ export function resetTimelineDrawerSelection(): void {
   selectedPerson = null;
   activePopupMomentName = null;
   activePopupClusterId = null;
+  activePopupV5StoryId = null;
 }
 
 function updateDayDragVisual(): void {
@@ -414,12 +426,100 @@ function renderClusterCardHtml(c: TimelineAssetCluster, isPopup = false): string
       ${momentChips ? `<div style="display: flex; gap: 0.25rem; flex-wrap: wrap;">${momentChips}</div>` : ''}
       <div style="display: flex; align-items: center; gap: 0.3rem; flex-wrap: wrap;">
         <button type="button" class="btn btn-xs btn-cyan tl-cluster-select-period" data-dmin="${escapeHtml(c.date_min)}" data-dmax="${escapeHtml(c.date_max || c.date_min)}" title="Select this cluster's date range in the Timeline">🔍 Select Period</button>
+        <button type="button" class="btn btn-xs btn-green tl-cluster-create-v5" data-cluster-id="${escapeHtml(c.cluster_id)}" title="Create a v5 Timeline Event using this cluster's UTC timeframe">📖 v5 Event</button>
         ${c.sample_assets.length
           ? `<button type="button" class="btn btn-xs btn-outline tl-cluster-preview" data-cluster-id="${escapeHtml(c.cluster_id)}" title="Preview top assets from this cluster">🖼️ Preview (${c.sample_assets.length})</button>`
           : ''}
       </div>
     </div>
   `;
+}
+
+function renderV5StoryCardHtml(st: TimelineV5Story, isPopup = false): string {
+  const icon = st.story_kind === 'theme' ? '💫' : st.story_kind === 'milestone' ? '🚩' : st.story_kind === 'umbrella' ? '☂️' : '📅';
+  const badgeCls = st.story_kind === 'theme' ? 'badge-purple' : st.story_kind === 'milestone' ? 'badge-amber' : 'badge-green';
+  const thumbHtml = st.cover_asset_id
+    ? `<img src="/api/media/cleanup/thumbnail/${encodeURIComponent(st.cover_asset_id)}" alt="" loading="lazy" style="width: 42px; height: 42px; object-fit: cover; border-radius: 4px; flex-shrink: 0; border: 1px solid rgba(52,211,153,0.35);" />`
+    : '';
+  const dateRange = st.date_min
+    ? (st.date_max && st.date_max !== st.date_min ? `${st.date_min}..${st.date_max}` : st.date_min)
+    : 'all time';
+  const devBadge = st.device_filter && st.device_filter.length
+    ? `<span class="badge badge-xs badge-cyan font-mono" title="Scoped to ${st.device_filter.length} device/owner filter(s)">📱 ${st.device_filter.length} dev</span>`
+    : '';
+  const closeBtn = isPopup
+    ? '<button type="button" class="btn btn-xs btn-icon" id="tl-v5-popup-close" title="Close v5 Story popup" style="flex-shrink: 0;">✕</button>'
+    : '';
+  const zoomBtn = isPopup && st.date_min && st.story_kind !== 'theme'
+    ? `<button type="button" class="btn btn-xs btn-outline tl-v5-zoom-dates" data-dmin="${escapeHtml(st.date_min)}" data-dmax="${escapeHtml(st.date_max || st.date_min)}">🔍 Zoom Dates</button>`
+    : '';
+  const cardStyle = isPopup
+    ? 'display: flex; flex-direction: column; gap: 0.4rem; padding: 0.65rem 0.72rem; border-radius: 8px; background: rgba(15, 23, 42, 0.98); border: 1px solid rgba(52, 211, 153, 0.65); box-shadow: 0 12px 32px rgba(2, 6, 23, 0.85);'
+    : 'display: flex; flex-direction: column; gap: 0.3rem; padding: 0.48rem 0.6rem; border-radius: var(--radius-sm); background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(52, 211, 153, 0.3);';
+  const storySnippet = (st.rendered_story || st.narrative_template || '').slice(0, 140);
+  return `
+    <div style="${cardStyle}">
+      <div style="display: flex; align-items: center; gap: 0.5rem; min-width: 0;">
+        ${thumbHtml}
+        <div style="min-width: 0; flex: 1;">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.35rem;">
+            <div style="font-size: 0.76rem; font-weight: 600; color: #f8fafc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${icon} ${escapeHtml(st.title)}</div>
+            ${closeBtn}
+          </div>
+          <div style="display: flex; align-items: center; gap: 0.28rem; flex-wrap: wrap; margin-top: 0.16rem;">
+            <span class="badge badge-xs ${badgeCls} font-mono">v5 · ${escapeHtml(st.story_kind)}</span>
+            <span class="badge badge-xs badge-outline font-mono">${escapeHtml(dateRange)}</span>
+            <span class="font-mono text-muted" style="font-size: 0.62rem;">🔗 ${st.bound_assets_count || 0} bound</span>
+            ${devBadge}
+          </div>
+        </div>
+      </div>
+      ${storySnippet ? `<div class="text-muted" style="font-size: 0.68rem; line-height: 1.38;">${escapeHtml(storySnippet)}${storySnippet.length >= 140 ? '…' : ''}</div>` : ''}
+      <div style="display: flex; align-items: center; gap: 0.3rem; flex-wrap: wrap;">
+        <button type="button" class="btn btn-xs btn-cyan tl-v5-preview-assets" data-sid="${st.story_id}" title="Expand &amp; preview all assets belonging to this v5 Event">🖼️ Assets</button>
+        <button type="button" class="btn btn-xs btn-green tl-v5-edit-story" data-sid="${st.story_id}">✏️ Edit Story</button>
+        ${zoomBtn}
+      </div>
+    </div>
+  `;
+}
+
+function buildV5StoriesSwimlaneHtml(stories: TimelineV5Story[], dStart: string, dEnd: string): string {
+  const items: SwimlaneItem[] = stories.map(st => {
+    const isMile = st.story_kind === 'milestone';
+    const icon = isMile ? '🚩 ' : st.story_kind === 'umbrella' ? '☂️ ' : '📖 ';
+    const label = `${icon}${st.title}`;
+    return {
+      id: String(st.story_id),
+      dateMin: st.date_min || dStart,
+      dateMax: st.date_max || st.date_min || dStart,
+      label: label.length > 30 ? `${label.slice(0, 29)}…` : label,
+      tooltip: `v5 ${st.story_kind}: ${st.title} · ${st.bound_assets_count || 0} bound · Click to edit`,
+      bgColor: isMile ? 'rgba(245, 158, 11, 0.25)' : 'rgba(16, 185, 129, 0.26)',
+      borderColor: isMile ? '#f59e0b' : '#10b981',
+      textColor: isMile ? '#fde68a' : '#a7f3d0',
+      hasFeaturedAccent: (st.featured_count || 0) > 0,
+      isActive: activePopupV5StoryId === st.story_id,
+      dataAttrName: 'data-v5-sid',
+      pillClass: 'tl-v5-story-pill',
+      minPillWidth: 72,
+      maxEstLabelWidth: 205,
+      fontSize: 9.5,
+    };
+  });
+  const popupSt = activePopupV5StoryId !== null
+    ? stories.find(x => x.story_id === activePopupV5StoryId) || null
+    : null;
+  return renderSwimlaneTimelinePlot({
+    items,
+    dStart,
+    dEnd,
+    popupHtml: popupSt ? renderV5StoryCardHtml(popupSt, true) : '',
+    popupAnchorPct: activePopupV5AnchorPct,
+    popupId: 'tl-v5-story-popup',
+    popupMaxWidth: 380,
+    gapPx: 6,
+  });
 }
 
 function buildMomentsSwimlaneHtml(moments: TimelineDetailMoment[], dStart: string, dEnd: string): string {
@@ -638,6 +738,27 @@ export function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
     return true;
   });
 
+  const v5Stories = data.v5_stories || [];
+  const v5TemporalStories = v5Stories.filter(st => st.story_kind !== 'theme' && st.timeline_significance !== 'low' && st.date_min);
+  const v5ThemeStories = v5Stories.filter(st => st.story_kind === 'theme' || st.timeline_significance === 'low' || !st.date_min);
+  const v5TemporalHtml = v5TemporalStories.length ? buildV5StoriesSwimlaneHtml(v5TemporalStories, dStart, dEnd) : '';
+  const v5ThemesHtml = v5ThemeStories.length
+    ? `<div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 0.4rem; margin-top: 0.4rem;">${v5ThemeStories.map(st => renderV5StoryCardHtml(st, false)).join('')}</div>`
+    : '';
+  const v5SectionHtml = `
+    <div style="margin-bottom: 0.7rem; padding: 0.5rem 0.6rem; border-radius: var(--radius-sm); background: rgba(16, 185, 129, 0.04); border: 1px solid rgba(52, 211, 153, 0.24);">
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; margin-bottom: ${v5Stories.length ? '0.35rem' : '0'};">
+        <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
+          <span class="font-mono" style="font-size: 0.7rem; font-weight: 600; color: #a7f3d0;">📖 v5 Timeline Stories &amp; Themes (${v5Stories.length})</span>
+          <span class="font-mono text-muted" style="font-size: 0.61rem;">DB-only · UTC bounds · ${v5TemporalStories.length} event/milestone · ${v5ThemeStories.length} ongoing theme</span>
+        </div>
+        <button type="button" class="btn btn-xs btn-green" id="tl-btn-new-v5-event" title="Create a new v5 Timeline Event or Ongoing Theme for ${escapeHtml(s.period)}">➕ New v5 Event / Theme</button>
+      </div>
+      ${v5TemporalHtml}
+      ${v5ThemesHtml}
+    </div>
+  `;
+
   const momentsPlotHtml = moments.length
     ? buildMomentsSwimlaneHtml(moments, dStart, dEnd)
     : '<div class="text-muted font-mono" style="font-size: 0.7rem; padding: 0.25rem 0;">No Moments tagged in this period.</div>';
@@ -666,7 +787,10 @@ export function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
           <span class="badge badge-xs badge-outline font-mono">Moments: ${s.moments_count.toLocaleString()}</span>
           <span class="badge badge-xs badge-outline font-mono">Avg Score: ${s.avg_score.toFixed(4)}</span>
         </div>
-        <button type="button" class="btn btn-xs btn-outline" id="tl-detail-close" title="Close period details">✕ Close</button>
+        <div style="display: flex; align-items: center; gap: 0.35rem; flex-shrink: 0; flex-wrap: nowrap;">
+          <button type="button" class="btn btn-xs btn-green" id="tl-header-new-v5" title="Create a new v5 Event, Milestone, or Ongoing Theme for this range">📖 + v5 Story</button>
+          <button type="button" class="btn btn-xs btn-outline" id="tl-detail-close" title="Close period details">✕ Close</button>
+        </div>
       </div>
 
       <div style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; margin-bottom: 0.6rem; font-size: 0.68rem;">
@@ -686,6 +810,7 @@ export function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
 
       ${dailyRendered.html}
       ${topPeopleHtml}
+      ${v5SectionHtml}
 
       <div style="margin-bottom: 0.7rem;">
         <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.35rem;">
@@ -709,6 +834,8 @@ export function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
         ${momentsPlotHtml}
         ${momentsCardsHtml}
       </div>
+
+      ${renderV5EventPreviewSectionHtml(v5Stories)}
 
       <div style="margin-bottom: 0.7rem;">
         <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.35rem;">
@@ -894,6 +1021,96 @@ function wireDrawerEvents(
         activePopupClusterId = null;
         callbacks.onApplyExactDateRange(dMin, dMax, false);
       }
+    });
+  });
+  const reloadAfterV5Mutation = () => {
+    clearTimelineDetailCache();
+    clearV5EventPreviewCache();
+    void callbacks.getDeps().onRefreshTimeline?.();
+    const key = callbacks.getSelectedPeriodKey() || periodLabel;
+    if (key) void loadAndRenderTimelineDetail(key);
+  };
+  wireV5EventPreviewSection(data.v5_stories || [], {
+    onMutated: reloadAfterV5Mutation,
+    onEditStory: (storyId: number) => {
+      void openV5StoryEditorModal({ storyId }, reloadAfterV5Mutation);
+    },
+  });
+  const openNewV5ForCurrentRange = () => {
+    const bounds = data.summary ? getEffectiveDateBounds(data.summary) : { dStart: '', dEnd: '' };
+    void openV5StoryEditorModal(
+      {
+        defaultKind: 'event',
+        defaultSignificance: 'high',
+        defaultStartUtc: bounds.dStart ? `${bounds.dStart} 00:00:00` : '',
+        defaultEndUtc: bounds.dEnd ? `${bounds.dEnd} 23:59:59` : '',
+      },
+      reloadAfterV5Mutation
+    );
+  };
+  document.getElementById('tl-header-new-v5')?.addEventListener('click', openNewV5ForCurrentRange);
+  document.getElementById('tl-btn-new-v5-event')?.addEventListener('click', openNewV5ForCurrentRange);
+  document.getElementById('tl-v5-popup-close')?.addEventListener('click', () => {
+    activePopupV5StoryId = null;
+    renderTimelineDetailDrawer(data);
+  });
+  detailEl.querySelectorAll<SVGGElement>('.tl-v5-story-pill').forEach(pill => {
+    pill.addEventListener('click', () => {
+      const sid = Number(pill.dataset.v5Sid || '0');
+      const pct = Number(pill.dataset.anchorPct || '50');
+      if (activePopupV5StoryId === sid) {
+        activePopupV5StoryId = null;
+      } else {
+        activePopupV5StoryId = sid;
+        activePopupV5AnchorPct = Number.isNaN(pct) ? 50 : pct;
+        if (sid > 0) selectV5EventForPreview(sid, true);
+      }
+      renderTimelineDetailDrawer(data);
+    });
+  });
+  detailEl.querySelectorAll<HTMLButtonElement>('.tl-v5-preview-assets').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const sid = Number(btn.dataset.sid || '0');
+      if (sid <= 0) return;
+      selectV5EventForPreview(sid, true);
+      renderTimelineDetailDrawer(data);
+      window.setTimeout(() => {
+        document.getElementById('tl-v5-event-preview-host')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 40);
+    });
+  });
+  detailEl.querySelectorAll<HTMLButtonElement>('.tl-v5-edit-story').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const sid = Number(btn.dataset.sid || '0');
+      if (sid > 0) void openV5StoryEditorModal({ storyId: sid }, reloadAfterV5Mutation);
+    });
+  });
+  detailEl.querySelectorAll<HTMLButtonElement>('.tl-v5-zoom-dates').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const dMin = btn.dataset.dmin || '';
+      const dMax = btn.dataset.dmax || dMin;
+      if (dMin) {
+        activePopupV5StoryId = null;
+        callbacks.onApplyExactDateRange(dMin, dMax, false);
+      }
+    });
+  });
+  detailEl.querySelectorAll<HTMLButtonElement>('.tl-cluster-create-v5').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const cid = btn.dataset.clusterId || '';
+      const cl = allClusters.find(x => x.cluster_id === cid);
+      if (!cl) return;
+      void openV5StoryEditorModal(
+        {
+          defaultKind: 'event',
+          defaultSignificance: 'high',
+          defaultStartUtc: cl.start_utc,
+          defaultEndUtc: cl.end_utc,
+          initialAssetId: cl.cover_asset_id || undefined,
+          initialAssetFilename: cl.sample_assets[0]?.original_filename,
+        },
+        reloadAfterV5Mutation
+      );
     });
   });
   detailEl.querySelectorAll<HTMLButtonElement>('.tl-cluster-preview').forEach(btn => {

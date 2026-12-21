@@ -1534,6 +1534,10 @@ from backend.routers.media_modules.timeline_detail import router as _timeline_de
 
 router.include_router(_timeline_detail_router)
 
+from backend.routers.media_modules.v5_stories import router as _v5_stories_router
+
+router.include_router(_v5_stories_router)
+
 from backend.routers.media_modules.disjoint_discovery import router as _disjoint_discovery_router
 
 router.include_router(_disjoint_discovery_router)

@@ -8,6 +8,52 @@ import {
 import { openCleanupPreviewModal } from './cleanup.ts';
 import { openCuratedFolderForPublish } from './publishModal.ts';
 
+export async function openAssetInAllMediaPhotos(
+  assetId: string,
+  filename?: string,
+  btn?: HTMLButtonElement | null
+): Promise<void> {
+  const aid = (assetId || '').trim();
+  if (!aid) return;
+  const origHtml = btn?.innerHTML;
+  const origDisabled = btn?.disabled ?? false;
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '⏳';
+  }
+  const doCall = async (confirmSwitch: boolean) => {
+    const res = await fetch('/api/media/photos-libraries/open-asset-in-all-media', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ asset_id: aid, confirm_switch: confirmSwitch }),
+    });
+    return { ok: res.ok, status: res.status, data: await res.json().catch(() => null) };
+  };
+  try {
+    let out = await doCall(false);
+    if (out.data?.requires_confirmation) {
+      const activeLibs: string[] = Array.isArray(out.data.active_libraries) ? out.data.active_libraries : [];
+      const activeStr = activeLibs.length ? activeLibs.join('\n  • ') : 'Another Photos library';
+      const label = out.data.filename || filename || aid;
+      const confirmed = window.confirm(
+        `Switch Apple Photos to All-Media.photoslibrary (Read-Only Source of Truth) to view "${label}"?\n\nCurrently open:\n  • ${activeStr}\n\nTarget:\n  • ${out.data.target_library || 'All-Media.photoslibrary'}\n\nPhotos.app will be switched and verified before spotlighting this asset.`
+      );
+      if (!confirmed) return;
+      out = await doCall(true);
+    }
+    if (!out.ok || !out.data?.ok) {
+      alert(`Could not open in All-Media:\n\n${out.data?.error || `HTTP ${out.status}`}`);
+    }
+  } catch (err: any) {
+    alert(`Network error opening All-Media: ${err?.message || 'Unknown error'}`);
+  } finally {
+    if (btn) {
+      btn.disabled = origDisabled;
+      if (origHtml !== undefined) btn.innerHTML = origHtml;
+    }
+  }
+}
+
 export async function openPersonalOutboxFolder(albumName?: string | null, btn?: HTMLButtonElement | null): Promise<void> {
   if (btn) btn.disabled = true;
   try {
@@ -49,6 +95,7 @@ export interface RenderAssetStatusListOptions {
   showFaceInfo?: boolean;
   activeSort?: 'score' | 'people';
   onFilterPerson?: ((personName: string) => void) | null;
+  onOpenV5Story?: ((asset: TopRatedAssetStatusItem) => void) | null;
   openResolveDisjointModal?: OpenResolveDisjointModalFn | null;
   focusGroupingByName?: ((momentName: string) => void) | null;
   onRefresh?: (() => void) | null;
@@ -65,6 +112,7 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
     showFaceInfo = false,
     activeSort = 'score',
     onFilterPerson = null,
+    onOpenV5Story = null,
     openResolveDisjointModal = null,
     focusGroupingByName = null,
     onRefresh = null,
@@ -249,15 +297,28 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
             )}">📷 Shutterfly${a.shutterfly_scope === 'asset' ? ' ★' : ''} ↗</a>`
           : '';
 
-        faceMetaLineHtml =
-          peopleChipsHtml || orientPill || shutterflyPill
-            ? `<div style="margin-top: 0.14rem; display: flex; align-items: center; gap: 0.32rem; flex-wrap: wrap;">${peopleChipsHtml}${orientPill}${shutterflyPill}</div>`
-            : '';
+        const allMediaPillInline = `<button type="button" class="badge badge-xs badge-outline font-mono pub-badge-link btn-asset-status-open-all-media" data-asset-id="${escapeHtml(a.asset_id)}" data-filename="${escapeHtml(a.original_filename)}" title="Verify &amp; open '${escapeHtml(a.original_filename)}' in All-Media.photoslibrary (Source of Truth)" style="cursor: pointer; border-color: rgba(56, 189, 248, 0.4); color: #bae6fd;">📀 All-Media ↗</button>`;
+
+        faceMetaLineHtml = `<div style="margin-top: 0.14rem; display: flex; align-items: center; gap: 0.32rem; flex-wrap: wrap;">${peopleChipsHtml}${orientPill}${shutterflyPill}${allMediaPillInline}</div>`;
       }
 
+      const activeV5Stories = (a.v5_stories || []).filter(vs => vs.binding_role !== 'exclude');
+      const v5IconFor = (kind: string) =>
+        kind === 'theme' ? '💫' : kind === 'milestone' ? '🚩' : kind === 'umbrella' ? '☂️' : '📅';
+      const v5ExtraStories = onOpenV5Story ? activeV5Stories.slice(1) : activeV5Stories;
+      const v5StoryPills = v5ExtraStories
+        .map(vs => {
+          const ic = v5IconFor(vs.story_kind);
+          const tip = `v5 ${vs.story_kind} · ${vs.binding_role}${vs.asset_when_label ? ` · ${vs.asset_when_label}` : ''}${vs.asset_detail ? ` · ${vs.asset_detail}` : ''} — click to edit`;
+          return `<button type="button" class="badge badge-xs badge-green font-mono btn-asset-status-v5-story" data-asset-id="${escapeHtml(a.asset_id)}" title="${escapeHtml(tip)}" style="cursor: pointer; border: none;">${ic} ${escapeHtml(vs.title)} · ${escapeHtml(vs.binding_role)}</button>`;
+        })
+        .join(' ');
+      const allMediaThirdLinePill = !showFaceInfo
+        ? `<button type="button" class="badge badge-xs badge-outline font-mono pub-badge-link btn-asset-status-open-all-media" data-asset-id="${escapeHtml(a.asset_id)}" data-filename="${escapeHtml(a.original_filename)}" title="Verify &amp; open '${escapeHtml(a.original_filename)}' in All-Media.photoslibrary (Source of Truth)" style="cursor: pointer; border-color: rgba(56, 189, 248, 0.4); color: #bae6fd;">📀 All-Media ↗</button>`
+        : '';
       const thirdLineHtml =
-        featuredFolderPills || pipelinePill || personalAlbumPill || featuredKindPill || assetFeaturedTagPills || orgFolders
-          ? `<div style="margin-top: 0.12rem; display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">${featuredFolderPills}${pipelinePill}${personalAlbumPill}${featuredKindPill}${assetFeaturedTagPills}${orgFolders}</div>`
+        allMediaThirdLinePill || v5StoryPills || featuredFolderPills || pipelinePill || personalAlbumPill || featuredKindPill || assetFeaturedTagPills || orgFolders
+          ? `<div style="margin-top: 0.12rem; display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">${v5StoryPills}${featuredFolderPills}${pipelinePill}${personalAlbumPill}${featuredKindPill}${assetFeaturedTagPills}${allMediaThirdLinePill}${orgFolders}</div>`
           : '';
 
       const defaultPersonalAlbum = a.subevent || a.organizer_moment_name || a.moment_name || 'Unsorted';
@@ -271,12 +332,29 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
           ? `<button type="button" class="btn btn-xs btn-outline btn-asset-status-route-personal" data-asset-id="${escapeHtml(a.asset_id)}" data-default-album="${escapeHtml(defaultPersonalAlbum)}" data-filename="${escapeHtml(a.original_filename)}" title="Branch off v4 into Personal/[Album] (MBP Outbox)" style="padding: 0.18rem 0.45rem; font-size: 0.68rem;">🔒 Personal</button>`
           : '';
 
+      const v5ActionBtn = onOpenV5Story
+        ? activeV5Stories.length > 0
+          ? (() => {
+              const primary = activeV5Stories[0];
+              const ic = v5IconFor(primary.story_kind);
+              const shortTitle =
+                primary.title.length > 22 ? `${primary.title.slice(0, 21)}…` : primary.title;
+              const moreTxt = activeV5Stories.length > 1 ? ` +${activeV5Stories.length - 1}` : '';
+              const tipLines = activeV5Stories.map(
+                vs =>
+                  `v5 ${vs.story_kind}: ${vs.title} (${vs.binding_role}${vs.asset_when_label ? ` · ${vs.asset_when_label}` : ''}${vs.asset_detail ? ` · ${vs.asset_detail}` : ''})`
+              );
+              tipLines.push('Click to edit v5 Story binding');
+              return `<button type="button" class="btn btn-xs btn-green btn-asset-status-v5-story" data-asset-id="${escapeHtml(a.asset_id)}" title="${escapeHtml(tipLines.join('\n'))}" style="padding: 0.18rem 0.48rem; font-size: 0.68rem; max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${ic} ${escapeHtml(shortTitle)}${moreTxt}</button>`;
+            })()
+          : `<button type="button" class="btn btn-xs btn-green btn-asset-status-v5-story" data-asset-id="${escapeHtml(a.asset_id)}" title="Bind or edit v5 Timeline Story for this asset (DB-only)" style="padding: 0.18rem 0.45rem; font-size: 0.68rem;">📖 v5</button>`
+        : '';
       const rightActionHtml =
         a.personal_album
-          ? personalActionBtn
+          ? `${v5ActionBtn}${personalActionBtn}`
           : isInCuratedMoment && targetCuratedMoment
-            ? `${createMomentBtn}<button type="button" class="badge badge-xs ${isTargetSubevent ? 'badge-purple' : 'badge-blue'} font-mono btn-asset-status-focus-pill" data-moment-name="${escapeHtml(targetCuratedMoment)}" title="Included in Curated assets for '${escapeHtml(targetCuratedMoment)}' — Asset Publishing disabled. Click to jump to this Moment in Moment Picker to Feature the Moment instead." style="cursor: pointer; border: none;">${isTargetSubevent ? '🌿' : '🏷️'} ${escapeHtml(targetCuratedMoment)}</button>${personalActionBtn}`
-            : `${createMomentBtn}<button type="button" class="btn btn-xs btn-purple btn-asset-status-publish-v4" data-mode="asset" data-asset-id="${escapeHtml(a.asset_id)}" data-moment-name="${escapeHtml(a.organizer_moment_name || a.moment_name || '')}" data-filename="${escapeHtml(a.original_filename)}" title="Open Asset Preview &amp; Tagging to confirm Featured tag and publish to Featured/[Category]" style="padding: 0.18rem 0.48rem; font-size: 0.68rem;">🌟 Asset Publish</button>${personalActionBtn}`;
+            ? `${v5ActionBtn}${createMomentBtn}<button type="button" class="badge badge-xs ${isTargetSubevent ? 'badge-purple' : 'badge-blue'} font-mono btn-asset-status-focus-pill" data-moment-name="${escapeHtml(targetCuratedMoment)}" title="Included in Curated assets for '${escapeHtml(targetCuratedMoment)}' — Asset Publishing disabled. Click to jump to this Moment in Moment Picker to Feature the Moment instead." style="cursor: pointer; border: none;">${isTargetSubevent ? '🌿' : '🏷️'} ${escapeHtml(targetCuratedMoment)}</button>${personalActionBtn}`
+            : `${v5ActionBtn}${createMomentBtn}<button type="button" class="btn btn-xs btn-purple btn-asset-status-publish-v4" data-mode="asset" data-asset-id="${escapeHtml(a.asset_id)}" data-moment-name="${escapeHtml(a.organizer_moment_name || a.moment_name || '')}" data-filename="${escapeHtml(a.original_filename)}" title="Open Asset Preview &amp; Tagging to confirm Featured tag and publish to Featured/[Category]" style="padding: 0.18rem 0.48rem; font-size: 0.68rem;">🌟 Asset Publish</button>${personalActionBtn}`;
 
       return `
         <div class="publish-asset-row${hasEvent || hasSub || hasUmb ? ' is-selected' : ' is-unselected-grey'}" data-asset-id="${escapeHtml(a.asset_id)}" style="justify-content: space-between; gap: 0.65rem;">
@@ -465,6 +543,22 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
       } finally {
         btn.disabled = false;
       }
+    });
+  });
+
+  if (onOpenV5Story) {
+    listEl.querySelectorAll<HTMLButtonElement>('.btn-asset-status-v5-story').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const aid = btn.dataset.assetId || '';
+        const item = items.find(x => x.asset_id === aid);
+        if (item) onOpenV5Story(item);
+      });
+    });
+  }
+
+  listEl.querySelectorAll<HTMLButtonElement>('.btn-asset-status-open-all-media').forEach(btn => {
+    btn.addEventListener('click', () => {
+      void openAssetInAllMediaPhotos(btn.dataset.assetId || '', btn.dataset.filename || '', btn);
     });
   });
 

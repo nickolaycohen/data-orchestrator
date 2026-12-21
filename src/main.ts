@@ -27,9 +27,10 @@ import {
   stopMergeLogPolling
 } from './modules/utilities.ts';
 import { setMediaTimelineData, setupTimelineChart } from './modules/timelineChart.ts';
-import { fetchAllUnifiedGroupings, focusUnifiedGroupingByName } from './modules/allGroupings.ts';
+import { expandAllGroupingsPane, fetchAllUnifiedGroupings, focusUnifiedGroupingByName } from './modules/allGroupings.ts';
 import { setPublishedMomentsData } from './modules/publishedHistory.ts';
 import { fetchExecutorMonitor, setupExecutorMonitor } from './modules/executorMonitor.ts';
+import { setupV5StoryModal } from './modules/v5StoryModal.ts';
 
 let activeExecutionId: string | null = null;
 let activeWebSocket: WebSocket | null = null;
@@ -49,6 +50,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
   setupUtilities();
+  setupV5StoryModal();
   setupMediaCleanup({ createEmptyTaggingState, renderTaggingEngineCard, openResolveDisjointModal });
   setupPlannerOverview(fetchExecutorMonitor, fetchMediaMetrics);
 
@@ -58,12 +60,14 @@ document.addEventListener('DOMContentLoaded', () => {
       if (gTab && !gTab.classList.contains('active')) {
         gTab.click();
       }
+      expandAllGroupingsPane(false);
       await fetchAllUnifiedGroupings(false);
       focusUnifiedGroupingByName(momentName);
     },
     openMomentModal: (momentName: string) => {
       void openResolveDisjointModal(momentName, '', { isHistoricalMoment: true });
-    }
+    },
+    onRefreshTimeline: () => fetchMediaMetrics()
   });
 
   const restoredReload = consumePostAppleReloadState();

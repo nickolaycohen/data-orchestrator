@@ -38,7 +38,7 @@ let mainDragState: {
   buckets: TimelineBucket[];
   padL: number;
   colStep: number;
-  featTop: number;
+  topY: number;
   totBase: number;
 } | null = null;
 
@@ -78,9 +78,17 @@ function updateMainDragVisual(): void {
     const frSc = slice.reduce((a, b) => a + b.faceScanned, 0);
     const frWf = slice.reduce((a, b) => a + b.faceWithFaces, 0);
     const frNm = slice.reduce((a, b) => a + b.faceNamed, 0);
+    const v5Set = new Set<string>();
+    let v5Max = 0;
+    slice.forEach(b => {
+      if (b.v5Events > v5Max) v5Max = b.v5Events;
+      b.v5Titles.forEach(t => v5Set.add(t));
+    });
+    const v5Cnt = Math.max(v5Set.size, v5Max);
     const enrPct = tot > 0 ? ((enr / tot) * 100).toFixed(1) : '0.0';
     const frPct = tot > 0 ? ((frSc / tot) * 100).toFixed(1) : '0.0';
-    const msg = `${lbl} · Tot: ${tot.toLocaleString()} · Enr: ${enr.toLocaleString()} (${enrPct}%) · FR: ${frSc.toLocaleString()} (${frPct}% · 👥 ${frWf.toLocaleString()} · ✓ ${frNm.toLocaleString()}) · Feat: ${feat.toLocaleString()}`;
+    const v5Part = v5Cnt > 0 ? ` · 📖 v5: ${v5Cnt}` : '';
+    const msg = `${lbl} · Tot: ${tot.toLocaleString()} · Enr: ${enr.toLocaleString()} (${enrPct}%) · FR: ${frSc.toLocaleString()} (${frPct}% · 👥 ${frWf.toLocaleString()} · ✓ ${frNm.toLocaleString()}) · Feat: ${feat.toLocaleString()}${v5Part}`;
     readoutEl.textContent = msg;
     readoutEl.title = `${msg} · Release to inspect`;
     readoutEl.style.color = '#38bdf8';
@@ -305,6 +313,7 @@ export function renderMediaTimelineChart(): void {
   const enrPill = document.getElementById('media-timeline-enriched-pill');
   const featPill = document.getElementById('media-timeline-featured-pill');
   const facesPill = document.getElementById('media-timeline-faces-pill');
+  const v5Pill = document.getElementById('media-timeline-v5-pill');
   const readoutEl = document.getElementById('media-timeline-hover-readout');
   if (!chartEl) return;
 
@@ -333,10 +342,15 @@ export function renderMediaTimelineChart(): void {
         faceScanned: row?.face_scanned || 0,
         faceWithFaces: row?.face_with_faces || 0,
         faceNamed: row?.face_named || 0,
+        v5Events: row?.v5_events || 0,
+        v5Assets: row?.v5_assets || 0,
+        v5Titles: row?.v5_titles || [],
       };
     });
   } else if (mediaTimelineGranularity === 'year') {
     const byYear = new Map<string, TimelineBucket>();
+    const titleSets = new Map<string, Set<string>>();
+    const maxMonthV5 = new Map<string, number>();
     mediaTimelineRaw.forEach(r => {
       const y = (r.month || '').slice(0, 4);
       if (!y) return;
@@ -348,6 +362,9 @@ export function renderMediaTimelineChart(): void {
         faceScanned: 0,
         faceWithFaces: 0,
         faceNamed: 0,
+        v5Events: 0,
+        v5Assets: 0,
+        v5Titles: [],
       };
       cur.total += r.total || 0;
       cur.enriched += r.enriched || 0;
@@ -355,7 +372,17 @@ export function renderMediaTimelineChart(): void {
       cur.faceScanned += r.face_scanned || 0;
       cur.faceWithFaces += r.face_with_faces || 0;
       cur.faceNamed += r.face_named || 0;
+      cur.v5Assets += r.v5_assets || 0;
+      const tSet = titleSets.get(y) || new Set<string>();
+      (r.v5_titles || []).forEach(t => tSet.add(t));
+      titleSets.set(y, tSet);
+      maxMonthV5.set(y, Math.max(maxMonthV5.get(y) || 0, r.v5_events || 0));
       byYear.set(y, cur);
+    });
+    byYear.forEach((b, y) => {
+      const tList = Array.from(titleSets.get(y) || []);
+      b.v5Titles = tList.slice(0, 6);
+      b.v5Events = Math.max(tList.length, maxMonthV5.get(y) || 0);
     });
     buckets = Array.from(byYear.values()).sort((a, b) => a.label.localeCompare(b.label));
   } else {
@@ -367,8 +394,21 @@ export function renderMediaTimelineChart(): void {
       faceScanned: r.face_scanned || 0,
       faceWithFaces: r.face_with_faces || 0,
       faceNamed: r.face_named || 0,
+      v5Events: r.v5_events || 0,
+      v5Assets: r.v5_assets || 0,
+      v5Titles: r.v5_titles || [],
     }));
   }
+
+  const distinctV5Titles = new Set<string>();
+  let maxSingleV5 = 0;
+  let totalV5BoundAssets = 0;
+  buckets.forEach(b => {
+    if (b.v5Events > maxSingleV5) maxSingleV5 = b.v5Events;
+    b.v5Titles.forEach(t => distinctV5Titles.add(t));
+    totalV5BoundAssets += b.v5Assets;
+  });
+  const totalV5EventsView = Math.max(distinctV5Titles.size, maxSingleV5);
 
   const sumTotal = buckets.reduce((s, b) => s + b.total, 0);
   const sumEnriched = buckets.reduce((s, b) => s + b.enriched, 0);
@@ -395,11 +435,16 @@ export function renderMediaTimelineChart(): void {
     facesPill.textContent = `FR: ${sumFaceScanned.toLocaleString()} (${frPctAll}%)`;
     facesPill.title = `Face Recognition: ${sumFaceScanned.toLocaleString()} scanned (${frPctAll}%) · ${sumFaceWithFaces.toLocaleString()} with faces · ${sumFaceNamed.toLocaleString()} with named people`;
   }
+  if (v5Pill) {
+    v5Pill.textContent = `📖 v5: ${totalV5EventsView.toLocaleString()}`;
+    v5Pill.title = `v5 Timeline Events & Milestones in view: ${totalV5EventsView.toLocaleString()}${totalV5BoundAssets > 0 ? ` · ${totalV5BoundAssets.toLocaleString()} bound assets` : ''}`;
+  }
 
   const maxTotal = Math.max(1, ...buckets.map(b => b.total));
   const maxEnriched = Math.max(1, ...buckets.map(b => b.enriched));
   const maxFeatured = Math.max(1, ...buckets.map(b => b.featured));
   const maxFaceScanned = Math.max(1, ...buckets.map(b => b.faceScanned));
+  const maxV5Events = Math.max(1, ...buckets.map(b => b.v5Events));
 
   const n = buckets.length;
   const colStep = zoomYear
@@ -416,22 +461,26 @@ export function renderMediaTimelineChart(): void {
   const padR = 14;
   const svgW = Math.max(680, padL + n * colStep + padR);
 
-  const featTop = 12;
+  const v5Top = 12;
+  const v5H = 34;
+  const v5Base = v5Top + v5H;
+
+  const featTop = 58;
   const featH = 40;
   const featBase = featTop + featH;
 
-  const faceTop = 64;
+  const faceTop = 110;
   const faceH = 44;
   const faceBase = faceTop + faceH;
 
-  const enrTop = 120;
+  const enrTop = 166;
   const enrH = 48;
   const enrBase = enrTop + enrH;
 
-  const totTop = 182;
+  const totTop = 228;
   const totH = 84;
   const totBase = totTop + totH;
-  const svgH = 290;
+  const svgH = 336;
 
   const barsSvg: string[] = [];
   const ticksSvg: string[] = [];
@@ -440,6 +489,7 @@ export function renderMediaTimelineChart(): void {
   buckets.forEach((b, idx) => {
     const x = padL + idx * colStep;
     const barX = zoomYear ? x + Math.floor((colStep - barW) / 2) : x;
+    const v5BarH = b.v5Events > 0 ? Math.max(3, Math.round((b.v5Events / maxV5Events) * v5H)) : 0;
     const fBarH = b.featured > 0 ? Math.max(2, Math.round((b.featured / maxFeatured) * featH)) : 0;
     const fsBarH = b.faceScanned > 0 ? Math.max(2, Math.round((b.faceScanned / maxFaceScanned) * faceH)) : 0;
     const fwBarH = b.faceWithFaces > 0 ? Math.max(2, Math.round((b.faceWithFaces / maxFaceScanned) * faceH)) : 0;
@@ -449,13 +499,18 @@ export function renderMediaTimelineChart(): void {
     const enrPct = b.total > 0 ? ((b.enriched / b.total) * 100).toFixed(1) : '0.0';
     const frPct = b.total > 0 ? ((b.faceScanned / b.total) * 100).toFixed(1) : '0.0';
     const isSelected = isBucketInSelection(b.label);
+    const v5TopLabelSvg = zoomYear && b.v5Events > 0
+      ? `<text x="${barX + barW / 2}" y="${v5Base - v5BarH - 2}" text-anchor="middle" fill="#f0abfc" font-size="8" font-family="ui-monospace, monospace">${b.v5Events}</text>`
+      : '';
     const labelTopSvg = zoomYear && b.total > 0
       ? `<text x="${barX + barW / 2}" y="${totBase - tBarH - 3}" text-anchor="middle" fill="#94a3b8" font-size="8.5" font-family="ui-monospace, monospace">${b.total >= 1000 ? `${(b.total / 1000).toFixed(1)}k` : b.total}</text>`
       : '';
 
     barsSvg.push(
-      `<g class="tl-col" data-idx="${idx}" data-label="${escapeHtml(b.label)}" data-total="${b.total}" data-enriched="${b.enriched}" data-featured="${b.featured}" data-enr-pct="${enrPct}" data-face-scanned="${b.faceScanned}" data-face-with-faces="${b.faceWithFaces}" data-face-named="${b.faceNamed}" data-fr-pct="${frPct}" data-selected="${isSelected ? '1' : '0'}" style="cursor: crosshair;">` +
-        `<rect x="${x}" y="${featTop}" width="${colStep}" height="${totBase - featTop}" fill="transparent" />` +
+      `<g class="tl-col" data-idx="${idx}" data-label="${escapeHtml(b.label)}" data-total="${b.total}" data-enriched="${b.enriched}" data-featured="${b.featured}" data-enr-pct="${enrPct}" data-face-scanned="${b.faceScanned}" data-face-with-faces="${b.faceWithFaces}" data-face-named="${b.faceNamed}" data-fr-pct="${frPct}" data-v5-events="${b.v5Events}" data-v5-assets="${b.v5Assets}" data-v5-titles="${escapeHtml(b.v5Titles.join(' | '))}" data-selected="${isSelected ? '1' : '0'}" style="cursor: crosshair;">` +
+        `<rect x="${x}" y="${v5Top}" width="${colStep}" height="${totBase - v5Top}" fill="transparent" />` +
+        (v5BarH > 0 ? `<rect class="tl-bar-v5" x="${barX}" y="${v5Base - v5BarH}" width="${barW}" height="${v5BarH}" rx="1.5" fill="#e879f9" opacity="${isSelected ? '1' : '0.92'}" />` : '') +
+        v5TopLabelSvg +
         (fBarH > 0 ? `<rect class="tl-bar-feat" x="${barX}" y="${featBase - fBarH}" width="${barW}" height="${fBarH}" rx="1.5" fill="#fbbf24" opacity="${isSelected ? '1' : '0.92'}" />` : '') +
         (fsBarH > 0 ? `<rect class="tl-bar-face-scan" x="${barX}" y="${faceBase - fsBarH}" width="${barW}" height="${fsBarH}" rx="1.5" fill="#0ea5e9" opacity="${isSelected ? '0.52' : '0.36'}" />` : '') +
         (fwBarH > 0 ? `<rect class="tl-bar-face-with" x="${barX}" y="${faceBase - fwBarH}" width="${barW}" height="${fwBarH}" rx="1.5" fill="#38bdf8" opacity="${isSelected ? '0.95' : '0.82'}" />` : '') +
@@ -494,12 +549,16 @@ export function renderMediaTimelineChart(): void {
         const hi = selIndices[selIndices.length - 1];
         const rx = padL + lo * colStep + 1;
         const rw = Math.max(4, (hi - lo + 1) * colStep - 2);
-        return `<rect class="tl-range-sel" x="${rx}" y="${featTop - 4}" width="${rw}" height="${totBase - featTop + 8}" rx="3" fill="rgba(56, 189, 248, 0.14)" stroke="rgba(56, 189, 248, 0.48)" stroke-width="1" pointer-events="none" />`;
+        return `<rect class="tl-range-sel" x="${rx}" y="${v5Top - 4}" width="${rw}" height="${totBase - v5Top + 8}" rx="3" fill="rgba(56, 189, 248, 0.14)" stroke="rgba(56, 189, 248, 0.48)" stroke-width="1" pointer-events="none" />`;
       })()
     : '';
 
   chartEl.innerHTML = `
     <svg width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" style="display: block; min-width: 100%; user-select: none;">
+      <text x="4" y="${v5Top + 8}" fill="#e879f9" font-size="9" font-family="ui-monospace, monospace">📖 ${totalV5EventsView > 0 ? maxV5Events.toLocaleString() : '0'}</text>
+      <text x="4" y="${v5Base - 2}" fill="#a21caf" font-size="8.2" font-family="ui-monospace, monospace">v5 Events</text>
+      <line x1="${padL}" y1="${v5Base}" x2="${svgW - padR}" y2="${v5Base}" stroke="rgba(232,121,249,0.32)" stroke-width="1" />
+
       <text x="4" y="${featTop + 8}" fill="#fbbf24" font-size="9" font-family="ui-monospace, monospace">🌟 ${maxFeatured.toLocaleString()}</text>
       <text x="4" y="${featBase - 2}" fill="#64748b" font-size="8.5" font-family="ui-monospace, monospace">Featured</text>
       <line x1="${padL}" y1="${featBase}" x2="${svgW - padR}" y2="${featBase}" stroke="rgba(251,191,36,0.28)" stroke-width="1" />
@@ -517,7 +576,7 @@ export function renderMediaTimelineChart(): void {
       <line x1="${padL}" y1="${totBase}" x2="${svgW - padR}" y2="${totBase}" stroke="rgba(129,140,248,0.35)" stroke-width="1" />
 
       ${selSpanSvg}
-      <rect id="tl-drag-overlay" x="0" y="${featTop - 4}" width="0" height="${totBase - featTop + 8}" rx="3" fill="rgba(56, 189, 248, 0.22)" stroke="#38bdf8" stroke-width="1.2" opacity="0" pointer-events="none" />
+      <rect id="tl-drag-overlay" x="0" y="${v5Top - 4}" width="0" height="${totBase - v5Top + 8}" rx="3" fill="rgba(56, 189, 248, 0.22)" stroke="#38bdf8" stroke-width="1.2" opacity="0" pointer-events="none" />
       ${ticksSvg.join('')}
       ${barsSvg.join('')}
     </svg>
@@ -528,7 +587,7 @@ export function renderMediaTimelineChart(): void {
       if (e.button !== 0) return;
       e.preventDefault();
       const idx = Number(g.dataset.idx || '0');
-      mainDragState = { startIdx: idx, curIdx: idx, buckets, padL, colStep, featTop, totBase };
+      mainDragState = { startIdx: idx, curIdx: idx, buckets, padL, colStep, topY: v5Top, totBase };
       updateMainDragVisual();
     });
     g.addEventListener('mouseenter', () => {
@@ -546,17 +605,21 @@ export function renderMediaTimelineChart(): void {
       const frWf = Number(g.dataset.faceWithFaces || '0');
       const frNm = Number(g.dataset.faceNamed || '0');
       const frPct = g.dataset.frPct || '0.0';
+      const v5Ev = Number(g.dataset.v5Events || '0');
+      const v5TitlesStr = g.dataset.v5Titles || '';
       if (readoutEl) {
-        const msg = `${lbl} · Tot: ${tot.toLocaleString()} · Enr: ${enr.toLocaleString()} (${enrPct}%) · FR: ${frSc.toLocaleString()} (${frPct}% · 👥 ${frWf.toLocaleString()} · ✓ ${frNm.toLocaleString()}) · Feat: ${feat.toLocaleString()}`;
+        const v5Part = v5Ev > 0 ? ` · 📖 v5: ${v5Ev}${v5TitlesStr ? ` (${v5TitlesStr})` : ''}` : '';
+        const msg = `${lbl} · Tot: ${tot.toLocaleString()} · Enr: ${enr.toLocaleString()} (${enrPct}%) · FR: ${frSc.toLocaleString()} (${frPct}% · 👥 ${frWf.toLocaleString()} · ✓ ${frNm.toLocaleString()}) · Feat: ${feat.toLocaleString()}${v5Part}`;
         readoutEl.textContent = msg;
         readoutEl.title = `${msg} · Click or drag across bars to select range`;
         readoutEl.style.color = '#e2e8f0';
       }
-      g.querySelectorAll('rect.tl-bar-feat, rect.tl-bar-face-with, rect.tl-bar-face-named, rect.tl-bar-enr, rect.tl-bar-tot').forEach(r => r.setAttribute('opacity', '1'));
+      g.querySelectorAll('rect.tl-bar-v5, rect.tl-bar-feat, rect.tl-bar-face-with, rect.tl-bar-face-named, rect.tl-bar-enr, rect.tl-bar-tot').forEach(r => r.setAttribute('opacity', '1'));
       g.querySelectorAll('rect.tl-bar-face-scan').forEach(r => r.setAttribute('opacity', '0.62'));
     });
     g.addEventListener('mouseleave', () => {
       const keepBright = g.dataset.selected === '1';
+      g.querySelectorAll('rect.tl-bar-v5').forEach(r => r.setAttribute('opacity', keepBright ? '1' : '0.92'));
       g.querySelectorAll('rect.tl-bar-feat').forEach(r => r.setAttribute('opacity', keepBright ? '1' : '0.92'));
       g.querySelectorAll('rect.tl-bar-face-scan').forEach(r => r.setAttribute('opacity', keepBright ? '0.52' : '0.36'));
       g.querySelectorAll('rect.tl-bar-face-with').forEach(r => r.setAttribute('opacity', keepBright ? '0.95' : '0.82'));

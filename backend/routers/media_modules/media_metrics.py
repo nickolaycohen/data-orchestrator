@@ -352,18 +352,51 @@ def get_media_metrics():
             ORDER BY a.month ASC
             """
         )
-        timeline_rows = [
-            {
-                "month": str(r[0]),
-                "total": int(r[1] or 0),
-                "enriched": int(r[2] or 0),
-                "featured": int(r[3] or 0),
-                "face_scanned": int(r[4] or 0),
-                "face_with_faces": int(r[5] or 0),
-                "face_named": int(r[6] or 0),
-            }
-            for r in cur.fetchall()
-        ]
+        try:
+            from .v5_stories import load_v5_monthly_event_counts
+
+            v5_monthly = load_v5_monthly_event_counts(conn)
+        except Exception:
+            v5_monthly = {}
+
+        seen_months: set[str] = set()
+        timeline_rows = []
+        for r in cur.fetchall():
+            mo = str(r[0])
+            seen_months.add(mo)
+            v5_info = v5_monthly.get(mo) or {}
+            timeline_rows.append(
+                {
+                    "month": mo,
+                    "total": int(r[1] or 0),
+                    "enriched": int(r[2] or 0),
+                    "featured": int(r[3] or 0),
+                    "face_scanned": int(r[4] or 0),
+                    "face_with_faces": int(r[5] or 0),
+                    "face_named": int(r[6] or 0),
+                    "v5_events": int(v5_info.get("v5_events") or 0),
+                    "v5_assets": int(v5_info.get("v5_assets") or 0),
+                    "v5_titles": list(v5_info.get("v5_titles") or []),
+                }
+            )
+        # Include zero-asset months that contain v5 Events/Milestones
+        for mo, v5_info in v5_monthly.items():
+            if mo not in seen_months and int(v5_info.get("v5_events") or 0) > 0:
+                timeline_rows.append(
+                    {
+                        "month": mo,
+                        "total": 0,
+                        "enriched": 0,
+                        "featured": 0,
+                        "face_scanned": 0,
+                        "face_with_faces": 0,
+                        "face_named": 0,
+                        "v5_events": int(v5_info.get("v5_events") or 0),
+                        "v5_assets": int(v5_info.get("v5_assets") or 0),
+                        "v5_titles": list(v5_info.get("v5_titles") or []),
+                    }
+                )
+        timeline_rows.sort(key=lambda x: x["month"])
 
         phase_summary["assets_published"] = int(published_summary.get("total_assets") or 0)
 

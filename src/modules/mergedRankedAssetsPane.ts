@@ -5,13 +5,14 @@ import {
   renderAssetStatusList,
   type OpenResolveDisjointModalFn,
 } from './assetStatusList.ts';
+import { openV5AssetBindModal } from './v5StoryModal.ts';
 
 let mergedExpanded = false;
 let mergedLoaded = false;
 let isFetchingMerged = false;
 let mergedSort: 'score' | 'people' = 'score';
 let mergedFilter: 'all' | 'assigned' | 'subevent' | 'umbrella_only' | 'unassigned' = 'all';
-let mergedPipelineFilter: 'all' | 'v4' | 'personal' | 'non_v4' | 'v3' | 'non_v3' = 'all';
+let mergedPipelineFilter: 'all' | 'v5' | 'non_v5' | 'v4' | 'personal' | 'non_v4' | 'v3' | 'non_v3' = 'all';
 let mergedStageFilter: 'all' | 'M500' | 'non_M500' = 'all';
 let mergedFaceFilter: 'all' | 'with_faces' | 'named' | 'unnamed' | 'no_faces' | 'scanned' = 'all';
 let mergedPerson = '';
@@ -626,6 +627,31 @@ export function renderMergedRankedAssets(data: TopRatedAssetsResponse): void {
       const sel = document.getElementById('merged-ranked-person-select') as HTMLSelectElement | null;
       if (sel) sel.value = personName;
       void fetchMergedRankedAssets(false, 0);
+    },
+    onOpenV5Story: asset => {
+      void openV5AssetBindModal(
+        {
+          asset_id: asset.asset_id,
+          original_filename: asset.original_filename,
+          date_created_utc: asset.date_created_utc,
+          device: asset.device,
+          score_normalized: asset.score_normalized,
+          people_rank_score: asset.people_rank_score,
+          recognized_people: asset.recognized_people,
+          selection_provenance: {
+            source: 'top_assets_merged',
+            sort_by: mergedSort,
+            rank: asset.rank,
+            score_normalized: asset.score_normalized,
+            people_rank_score: asset.people_rank_score,
+            filter_status: mergedFilter,
+            face_filter: mergedFaceFilter,
+          },
+        },
+        () => {
+          void fetchMergedRankedAssets(false);
+        }
+      );
     },
     openResolveDisjointModal: mergedOpenResolveDisjointModal,
     focusGroupingByName: mergedFocusGroupingByName,

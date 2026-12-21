@@ -769,12 +769,37 @@ def get_media_timeline_detail(
             period_rows, asset_featured_only_albums, eff_gap_hours
         )
 
+        # Resolve exact YYYY-MM-DD bounds for overlapping v5 Timeline Stories
+        import calendar
+
+        if granularity in ("day", "day_range"):
+            v5_d_start, v5_d_end = range_start, range_end
+        elif granularity in ("month", "month_range"):
+            v5_d_start = f"{range_start}-01"
+            try:
+                y_e, m_e = int(range_end[:4]), int(range_end[5:7])
+                last_dom = calendar.monthrange(y_e, m_e)[1]
+                v5_d_end = f"{y_e:04d}-{m_e:02d}-{last_dom:02d}"
+            except ValueError:
+                v5_d_end = f"{range_end}-28"
+        else:
+            v5_d_start = f"{range_start}-01-01"
+            v5_d_end = f"{range_end}-12-31"
+
+        try:
+            from .v5_stories import load_v5_stories_for_period
+
+            v5_stories_out = load_v5_stories_for_period(conn, v5_d_start, v5_d_end)
+        except Exception:
+            v5_stories_out = []
+
         return {
             "ok": True,
             "summary": summary,
             "daily": daily,
             "top_people": top_people,
             "moments": moments_out,
+            "v5_stories": v5_stories_out,
             "clusters": clusters_out,
             "total_clusters_count": total_clusters_count,
             "cluster_gap_hours": eff_gap_hours,

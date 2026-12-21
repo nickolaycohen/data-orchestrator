@@ -45,6 +45,7 @@ import {
   getAllGroupingsData,
   invalidateAllGroupingsCache,
   isAllGroupingsLoaded,
+  refreshAllGroupingsIfActive,
   setAllGroupingsLoaded,
   setupAllGroupingsListeners,
 } from './allGroupings.ts';
@@ -190,9 +191,6 @@ function applyPlannerModeView(view: 'b' | 'm' | 'g' | 'c' | 'p'): void {
     void refreshTopRatedNextUnfeatured(false);
     void refreshFacePaneSummary(false);
     void refreshHistoricalFeaturedNextUnpublished(false);
-    if (!isAllGroupingsLoaded()) {
-      void fetchAllUnifiedGroupings(false);
-    }
   } else if (view === 'c') {
     closeIntakeDedupModal();
     closeCreateMomentModal();
@@ -293,7 +291,7 @@ export function setupPlannerOverview(onRefreshExecutor?: () => void, onRefreshMe
     if (activePlannerModeView === 'm') {
       void refreshModeMFull(btn);
     } else if (activePlannerModeView === 'g') {
-      void fetchAllUnifiedGroupings(true);
+      refreshAllGroupingsIfActive();
     } else if (activePlannerModeView === 'b') {
       void fetchPlannerOverview(true, 'b');
     }
@@ -414,14 +412,14 @@ export function setupPlannerOverview(onRefreshExecutor?: () => void, onRefreshMe
     composeMomentNameFromTags,
     computeExpectedCuratedStats,
     openResolveDisjointModal,
-    refreshGroupings: () => void fetchAllUnifiedGroupings(true),
+    refreshGroupings: () => refreshAllGroupingsIfActive(),
     refreshMediaMetrics: () => { if (plannerRefreshMediaMetricsCb) plannerRefreshMediaMetricsCb(); },
     invalidateAndRefreshAfterSubeventChange: async (clearSelected: boolean) => {
       invalidateAllGroupingsCache(clearSelected);
       await Promise.all([
         fetchPlannerOverview(true, 'm'),
         fetchMemoriesFolders(),
-        ...(activePlannerModeView === 'g' ? [fetchAllUnifiedGroupings(true)] : []),
+        ...(activePlannerModeView === 'g' && isAllGroupingsLoaded() ? [fetchAllUnifiedGroupings(true)] : []),
       ]);
     },
     beginApplePhotosSyncLock,
@@ -789,7 +787,7 @@ export async function fetchPlannerOverview(force = false, targetMode?: PlannerMo
       modeMLoaded = false;
       foldersLoaded = false;
       if (activePlannerModeView === 'g') {
-        await fetchAllUnifiedGroupings(true);
+        refreshAllGroupingsIfActive();
       } else {
         setAllGroupingsLoaded(false);
       }

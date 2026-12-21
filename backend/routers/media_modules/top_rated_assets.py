@@ -708,6 +708,18 @@ def get_top_rated_assets_status(
     if orient_clean not in ("all", "portrait", "landscape", "square"):
         orient_clean = "all"
     q_lc = (search or "").strip().lower()
+    v5_bound_aids: set[str] = set()
+    if p_mode in ("v5", "non_v5"):
+        try:
+            from .v5_stories import load_v5_bound_asset_ids
+
+            v5_fconn = sqlite3.connect(f"file:{m.MEDIA_DB_PATH}?mode=ro", uri=True, timeout=10)
+            try:
+                v5_bound_aids = load_v5_bound_asset_ids(v5_fconn)
+            finally:
+                v5_fconn.close()
+        except Exception:
+            v5_bound_aids = set()
     filtered: list[dict] = []
     for item in source_rows:
         has_sub = bool(item["subevent"])
@@ -723,7 +735,11 @@ def get_top_rated_assets_status(
         elif f_mode == "umbrella_only" and not (has_umb and not has_sub):
             continue
         p_ver = item.get("pipeline_version")
-        if p_mode == "v4" and p_ver != "v4":
+        if p_mode == "v5" and item["asset_id"] not in v5_bound_aids:
+            continue
+        elif p_mode == "non_v5" and item["asset_id"] in v5_bound_aids:
+            continue
+        elif p_mode == "v4" and p_ver != "v4":
             continue
         elif p_mode == "personal" and p_ver != "personal":
             continue
@@ -776,10 +792,27 @@ def get_top_rated_assets_status(
     safe_limit = max(1, min(1000, int(limit or 100)))
     safe_offset = max(0, int(offset or 0))
     page_slice = filtered[safe_offset : safe_offset + safe_limit]
+    v5_map: dict[str, list[dict]] = {}
+    if page_slice:
+        try:
+            from .v5_stories import load_v5_story_badges_for_assets
+
+            v5_conn = sqlite3.connect(f"file:{m.MEDIA_DB_PATH}?mode=ro", uri=True, timeout=10)
+            try:
+                v5_map = load_v5_story_badges_for_assets(
+                    v5_conn, [it["asset_id"] for it in page_slice if it.get("asset_id")]
+                )
+            finally:
+                v5_conn.close()
+        except Exception:
+            v5_map = {}
     if sort_mode == "people":
-        assets_out = [{**it, "rank": it["people_rank"]} for it in page_slice]
+        assets_out = [
+            {**it, "rank": it["people_rank"], "v5_stories": v5_map.get(it["asset_id"], [])}
+            for it in page_slice
+        ]
     else:
-        assets_out = page_slice
+        assets_out = [{**it, "v5_stories": v5_map.get(it["asset_id"], [])} for it in page_slice]
     return {
         "ok": True,
         "sort_by": sort_mode,

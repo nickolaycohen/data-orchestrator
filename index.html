@@ -330,6 +330,7 @@
                   <span class="badge badge-xs badge-green font-mono" id="media-timeline-enriched-pill" title="Enriched Assets (Processed by Google AI)" style="white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem;">Enr: —</span>
                   <span class="badge badge-xs badge-amber font-mono" id="media-timeline-featured-pill" title="Featured Assets (v3/v4 Published &amp; Featured)" style="white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem;">Feat: —</span>
                   <span class="badge badge-xs badge-cyan font-mono" id="media-timeline-faces-pill" title="Face Recognition Scanned Assets (Local InsightFace)" style="white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem;">FR: —</span>
+                  <span class="badge badge-xs badge-purple font-mono" id="media-timeline-v5-pill" title="v5 Timeline Events &amp; Milestones" style="white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem; border-color: rgba(232,121,249,0.45); color: #f0abfc; background: rgba(232,121,249,0.14);">📖 v5: 0</span>
                   <span class="font-mono text-muted" style="font-size: 0.68rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 auto;" id="media-timeline-hover-readout">Hover · Click or drag across bars to select range</span>
                 </div>
                 <div style="display: flex; align-items: center; gap: 0.4rem; flex-shrink: 0; white-space: nowrap;">
@@ -987,6 +988,8 @@
                 </div>
                 <div class="cleanup-filter-group" style="padding: 0.14rem 0.28rem;" title="Filter by publishing pipeline version">
                   <button type="button" class="cleanup-preview-sort-btn merged-ranked-pipeline-btn active" data-mr-pipeline="all">All Pipelines</button>
+                  <button type="button" class="cleanup-preview-sort-btn merged-ranked-pipeline-btn" data-mr-pipeline="v5" title="Assets bound to a v5 Timeline Story / Theme">📖 v5</button>
+                  <button type="button" class="cleanup-preview-sort-btn merged-ranked-pipeline-btn" data-mr-pipeline="non_v5" title="Assets not yet bound to any v5 Timeline Story / Theme">⏳ Non-v5</button>
                   <button type="button" class="cleanup-preview-sort-btn merged-ranked-pipeline-btn" data-mr-pipeline="v4">🚀 v4</button>
                   <button type="button" class="cleanup-preview-sort-btn merged-ranked-pipeline-btn" data-mr-pipeline="personal">🔒 Personal</button>
                   <button type="button" class="cleanup-preview-sort-btn merged-ranked-pipeline-btn" data-mr-pipeline="non_v4">⏳ Older (v1–v3)</button>
@@ -1274,9 +1277,9 @@
               <div style="min-width: 0;">
                 <h3 style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap;">
                   Moment Picker
-                  <span class="badge badge-sm badge-purple font-mono" id="all-groupings-badge-total">Loading...</span>
-                  <span class="badge badge-sm badge-blue font-mono" id="all-groupings-badge-assets">0 assets</span>
-                  <span class="badge badge-sm badge-amber font-mono" id="all-groupings-badge-avg">Avg —</span>
+                  <span class="badge badge-sm badge-purple font-mono" id="all-groupings-badge-total">Click Expand to Load</span>
+                  <span class="badge badge-sm badge-blue font-mono" id="all-groupings-badge-assets" style="display: none;">0 assets</span>
+                  <span class="badge badge-sm badge-amber font-mono" id="all-groupings-badge-avg" style="display: none;">Avg —</span>
                   <button type="button" class="badge badge-sm badge-purple font-mono" id="btn-all-groupings-next-v4-moment" style="display: none; cursor: pointer; border: none;" title="Jump to the first Moment not yet published with the v4 pipeline"></button>
                 </h3>
                 <p class="card-subtitle">
@@ -1285,12 +1288,13 @@
               </div>
             </div>
             <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: nowrap; flex-shrink: 0; white-space: nowrap;">
-              <button type="button" class="btn btn-xs btn-outline" id="btn-collapse-all-groupings">▴ Collapse Expanded</button>
-              <button type="button" class="btn btn-xs btn-outline" id="btn-refresh-all-groupings">🔄 Refresh Groupings</button>
+              <button type="button" class="btn btn-xs btn-outline" id="btn-collapse-all-groupings" style="display: none;">▴ Collapse Expanded</button>
+              <button type="button" class="btn btn-xs btn-outline" id="btn-refresh-all-groupings" style="display: none;">🔄 Refresh Groupings</button>
+              <button type="button" class="btn btn-xs btn-purple" id="btn-toggle-all-groupings-pane">▾ Expand Moment Picker</button>
             </div>
           </div>
 
-          <div class="card-body" style="display: flex; flex-direction: column; gap: 0.75rem;">
+          <div class="card-body" id="all-groupings-body" style="display: none; flex-direction: column; gap: 0.75rem;">
             <!-- Dual-Library Bridge Bar: All-Media (Read-Only Source) -> Media Organizer (Writable Target) -->
             <div id="dual-photos-library-bar"
               style="display: flex; align-items: center; justify-content: space-between; gap: 0.65rem; flex-wrap: wrap; padding: 0.5rem 0.75rem; border-radius: 8px; background: rgba(15, 23, 42, 0.72); border: 1px solid rgba(56, 189, 248, 0.28);">
@@ -3911,6 +3915,25 @@
         <button type="button" class="btn btn-outline btn-close-share-moment">Close</button>
         <button type="button" class="btn btn-outline" id="btn-save-share-moment">🤝 Save Only</button>
         <button type="button" class="btn btn-purple" id="btn-send-share-notification">📧 Save &amp; Send Email</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- v5 Timeline Story & Asset Binding Modal (DB-only, zero Apple Photos sync) -->
+  <div class="modal-backdrop" id="modal-v5-story" style="z-index: 360;">
+    <div class="modal-dialog modal-lg" style="max-width: 920px; width: 96vw;">
+      <div class="modal-header" style="gap: 0.65rem; flex-wrap: nowrap;">
+        <div style="display: flex; align-items: center; gap: 0.55rem; min-width: 0; flex: 1;">
+          <h3 id="v5-story-modal-title" style="margin: 0; font-size: 0.96rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">📖 v5 Story &amp; Timeline</h3>
+          <span class="badge badge-xs badge-green font-mono" style="flex-shrink: 0;">DB-Only · UTC</span>
+          <div id="v5-story-modal-mode-tabs" style="display: none; align-items: center; gap: 0.25rem; flex-shrink: 0;"></div>
+        </div>
+        <button type="button" class="modal-close btn-close-v5-story">&times;</button>
+      </div>
+      <div class="modal-body" id="v5-story-modal-body" style="display: flex; flex-direction: column; gap: 0.75rem; max-height: 74vh; overflow-y: auto;"></div>
+      <div class="modal-footer" style="justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;">
+        <span id="v5-story-modal-status" class="font-mono text-muted" style="font-size: 0.71rem;"></span>
+        <button type="button" class="btn btn-outline btn-close-v5-story">Close</button>
       </div>
     </div>
   </div>

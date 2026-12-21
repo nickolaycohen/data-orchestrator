@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter
+from pydantic import BaseModel
 
 router = APIRouter()
 
@@ -628,5 +629,159 @@ def create_moment_via_applescript(req: _media_mod.CreateMomentRequest):
         "ignored_photos_added": 0,
         "ignored_db_updated": ignored_db_updated,
     }
+
+
+class OpenAssetInAllMediaRequest(BaseModel):
+    asset_id: str
+    confirm_switch: bool = False
+
+
+def _verify_all_media_active_only(
+    open_libs: list,
+    src_path: Path,
+    org_path: Path,
+) -> tuple[bool, bool]:
+    """Return `(all_media_open, other_lib_open)` normalizing paths case-insensitively without trailing slashes."""
+    src_norm = str(src_path).rstrip("/").lower()
+    org_norm = str(org_path).rstrip("/").lower()
+    all_media_open = False
+    other_lib_open = False
+    for raw_p in open_libs or []:
+        p_norm = str(raw_p).rstrip("/").lower()
+        if not p_norm:
+            continue
+        if p_norm == src_norm:
+            all_media_open = True
+        elif p_norm == org_norm or p_norm != src_norm:
+            other_lib_open = True
+    return all_media_open, other_lib_open
+
+
+@router.post("/photos-libraries/open-asset-in-all-media")
+def open_asset_in_all_media_endpoint(req: OpenAssetInAllMediaRequest):
+    """Verify & switch Apple Photos to read-only All-Media.photoslibrary and spotlight the requested asset."""
+    clean_uuid = (req.asset_id or "").strip().split("/")[0]
+    if not clean_uuid:
+        return {"ok": False, "error": "asset_id is required"}
+
+    src_path = _media_mod.APPLE_PHOTOS_LIBRARY_PATH
+    org_path = _resolve_organizer_library_path()
+
+    # Precaution 1: Confirm All-Media.photoslibrary is mounted & valid
+    if not _is_valid_photos_library(src_path):
+        return {
+            "ok": False,
+            "error": f"All-Media.photoslibrary is offline or not mounted at '{src_path}'. Connect the external drive and retry.",
+        }
+
+    # Precaution 2: Validate asset exists & isn't trashed/removed in DB metadata
+    filename_lbl = clean_uuid
+    if _media_mod.MEDIA_DB_PATH and _media_mod.MEDIA_DB_PATH.exists():
+        try:
+            conn = sqlite3.connect(f"file:{_media_mod.MEDIA_DB_PATH}?mode=ro", uri=True, timeout=5)
+            try:
+                cur = conn.cursor()
+                has_zasset = bool(
+                    cur.execute("SELECT 1 FROM sqlite_master WHERE name = 'ZASSET' LIMIT 1").fetchone()
+                )
+                row = cur.execute(
+                    "SELECT COALESCE(original_filename, ''), COALESCE(removed_from_source, 0) FROM assets WHERE asset_id = ? LIMIT 1",
+                    (clean_uuid,),
+                ).fetchone()
+                if row:
+                    if row[0]:
+                        filename_lbl = str(row[0]).strip()
+                    if int(row[1] or 0) != 0:
+                        return {
+                            "ok": False,
+                            "error": f"Asset '{filename_lbl}' ({clean_uuid}) is marked removed_from_source in media_organizer.db.",
+                        }
+                if has_zasset:
+                    zrow = cur.execute(
+                        "SELECT COALESCE(ZTRASHEDSTATE, 0) FROM ZASSET WHERE ZUUID = ? LIMIT 1",
+                        (clean_uuid,),
+                    ).fetchone()
+                    if zrow and int(zrow[0] or 0) != 0:
+                        return {
+                            "ok": False,
+                            "error": f"Asset '{filename_lbl}' ({clean_uuid}) is in the Trash (ZTRASHEDSTATE != 0) in All-Media.",
+                        }
+            finally:
+                conn.close()
+        except Exception:
+            pass
+
+    # Precaution 3: Check active Photos.app library and require confirmation before switching away from another library
+    photos_running, open_libs = _detect_active_photos_app_libraries()
+    all_open, other_open = _verify_all_media_active_only(open_libs, src_path, org_path)
+    if photos_running and not (all_open and not other_open) and not req.confirm_switch:
+        return {
+            "ok": False,
+            "requires_confirmation": True,
+            "active_libraries": [str(p) for p in open_libs],
+            "target_library": str(src_path),
+            "filename": filename_lbl,
+            "error": (
+                f"Photos.app currently has another library open ({', '.join(str(p) for p in open_libs) or 'unknown'}). "
+                f"Confirm switching to read-only All-Media.photoslibrary to inspect '{filename_lbl}'."
+            ),
+        }
+
+    # Precaution 4: Perform verified switch AND re-verify exclusively All-Media is open before spotlighting
+    ok_act, err_act, _ = _ensure_all_media_library_active_in_photos()
+    if not ok_act:
+        return {"ok": False, "error": err_act}
+
+    r_after, libs_after = _detect_active_photos_app_libraries()
+    am_after, other_after = _verify_all_media_active_only(libs_after, src_path, org_path)
+    if not (r_after and am_after and not other_after):
+        return {
+            "ok": False,
+            "error": (
+                "Safety Guard Aborted Spotlight: Could not verify that ONLY All-Media.photoslibrary is open in Photos.app "
+                f"(detected: {[str(p) for p in libs_after]})."
+            ),
+        }
+
+    script = """
+on run argv
+    set targetUuid to item 1 of argv
+    tell application "Photos"
+        activate
+        try
+            spotlight (media item id (targetUuid & "/L0/001"))
+            return "OK|asset"
+        on error errMsg
+            return "ERR|not_found|" & errMsg
+        end try
+    end tell
+end run
+"""
+    try:
+        proc = subprocess.run(
+            ["osascript", "-", clean_uuid],
+            input=script,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        if proc.returncode != 0:
+            return {"ok": False, "error": (proc.stderr or proc.stdout or "AppleScript error").strip()}
+        res_txt = (proc.stdout or "").strip()
+        if res_txt.startswith("ERR|not_found"):
+            return {
+                "ok": False,
+                "error": f"Asset '{filename_lbl}' ({clean_uuid}) was not found inside All-Media.photoslibrary.",
+            }
+        return {
+            "ok": True,
+            "library": str(src_path),
+            "verified_libraries": [str(p) for p in libs_after],
+            "asset_id": clean_uuid,
+            "filename": filename_lbl,
+            "result": res_txt,
+        }
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
 
 

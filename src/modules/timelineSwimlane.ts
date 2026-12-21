@@ -8,6 +8,9 @@ export interface TimelineRawRow {
   face_scanned?: number;
   face_with_faces?: number;
   face_named?: number;
+  v5_events?: number;
+  v5_assets?: number;
+  v5_titles?: string[];
 }
 
 export interface TimelineBucket {
@@ -19,6 +22,9 @@ export interface TimelineBucket {
   faceScanned: number;
   faceWithFaces: number;
   faceNamed: number;
+  v5Events: number;
+  v5Assets: number;
+  v5Titles: string[];
 }
 
 export interface TimelineDailyBucket {
@@ -102,6 +108,10 @@ export interface TimelineAssetCluster {
   sample_assets: TimelineClusterSampleAsset[];
 }
 
+import type { V5StoryItem } from '../types/api.ts';
+
+export type TimelineV5Story = V5StoryItem;
+
 export interface TimelineDetailResponse {
   ok: boolean;
   error?: string;
@@ -125,6 +135,7 @@ export interface TimelineDetailResponse {
   daily?: TimelineDailyBucket[];
   top_people?: Array<{ name: string; assets: number }>;
   moments?: TimelineDetailMoment[];
+  v5_stories?: TimelineV5Story[];
   clusters?: TimelineAssetCluster[];
   total_clusters_count?: number;
   cluster_gap_hours?: number;
@@ -134,6 +145,7 @@ export interface TimelineDetailResponse {
 export interface TimelineChartDeps {
   openMomentInGroupings: (momentName: string) => void | Promise<void>;
   openMomentModal: (momentName: string) => void;
+  onRefreshTimeline?: () => void | Promise<void>;
 }
 
 export function tokenKind(tok: string): 'day' | 'month' | 'year' | null {

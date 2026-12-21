@@ -19,6 +19,7 @@ from backend.routers.media_modules.db_helpers import (
     load_asset_face_maps,
     load_shutterfly_url_maps,
 )
+from backend.routers.media_modules.photos_library import _verify_all_media_active_only
 from backend.routers.media_modules.photos_sync import _compute_expected_curated_stats
 from backend.routers.media_modules.publishing import _moment_bypasses_log_rule
 from backend.routers.media_modules.tag_helpers import _compute_people_rank_score
@@ -27,6 +28,17 @@ from backend.routers.media_modules.timeline_detail import (
     _parse_timeline_period_spec,
 )
 from backend.routers.media_modules.top_rated_assets import _find_next_unfeatured_from_rows
+from backend.routers.media_modules.v5_stories import (
+    compute_season_label,
+    ensure_v5_story_tables,
+    load_v5_bound_asset_ids,
+    load_v5_monthly_event_counts,
+    load_v5_stories_for_period,
+    load_v5_story_badges_for_assets,
+    normalize_utc_timestamp,
+    render_v5_story_text,
+    resolve_v5_story_candidates,
+)
 
 
 class TestTimelinePeriodParser(unittest.TestCase):
@@ -463,6 +475,272 @@ class TestAssetFaceMaps(unittest.TestCase):
         self.assertEqual(by_people["rank"], 7)
         self.assertEqual(by_people["people_rank_score"], 1.02)
         self.assertEqual(by_people["recognized_people"], ["Bob"])
+
+
+class TestV5Stories(unittest.TestCase):
+    """Verify v5 schema creation, UTC normalization, story rendering, and parallel-event device filtering."""
+
+    def test_utc_normalization_and_season_labels(self) -> None:
+        self.assertEqual(normalize_utc_timestamp("2026-07-04"), "2026-07-04 00:00:00")
+        self.assertEqual(normalize_utc_timestamp("2026-07-04", end_of_day=True), "2026-07-04 23:59:59")
+        self.assertEqual(normalize_utc_timestamp("2022-08-14T15:30:00Z"), "2022-08-14 15:30:00")
+        self.assertEqual(normalize_utc_timestamp("2022-08-14 15:30"), "2022-08-14 15:30:00")
+        self.assertIsNone(normalize_utc_timestamp(""))
+        self.assertIsNone(normalize_utc_timestamp("2026-13-01"))
+
+        self.assertEqual(compute_season_label("2026-07-15 12:00:00"), "Summer 2026")
+        self.assertEqual(compute_season_label("2023-10-05 09:00:00"), "Fall 2023")
+        self.assertEqual(compute_season_label("2022-01-20 00:00:00"), "Winter 2022")
+        self.assertEqual(compute_season_label("2024-04-01 00:00:00"), "Spring 2024")
+
+    def test_render_three_story_archetypes_and_override(self) -> None:
+        # 1. Ongoing Theme (Benny + live flowers)
+        benny = {
+            "story_kind": "theme",
+            "timeline_significance": "low",
+            "title": "Benny's Live Flowers",
+            "narrative_template": "[Benny] loves live flowers [all the time]. Since {since}, she loved to [plant flowers] in [our Garden].",
+        }
+        plain, marked = render_v5_story_text(
+            benny,
+            binding={"asset_when_label": "Summer 2026", "asset_detail": "this love"},
+            asset_filename="IMG_7327.HEIC",
+            since_milestone={"title": "after we bought the house"},
+        )
+        self.assertIn("[after we bought the house]", marked)
+        self.assertIn("IMG_7327.HEIC is an example from [Summer 2026]", marked)
+        self.assertNotIn("[", plain)
+        self.assertIn("after we bought the house", plain)
+
+        # 2. Ongoing Passion (Roberto + fishing)
+        roberto = {
+            "story_kind": "theme",
+            "timeline_significance": "low",
+            "title": "Roberto's Fishing",
+            "narrative_template": "[Roberto] is passionate about [fishing] in [lakes and oceans] [all the time].",
+        }
+        plain2, marked2 = render_v5_story_text(
+            roberto,
+            binding={"asset_when_label": "Fall 2023"},
+            asset_filename="IMG_0226.HEIC",
+        )
+        self.assertIn("IMG_0226.HEIC is an example from [Fall 2023].", marked2)
+        self.assertNotIn("[", plain2)
+
+        # 3. High-significance Timeline Event (Niagara Falls)
+        niagara = {
+            "story_kind": "event",
+            "timeline_significance": "high",
+            "title": "Canadian Niagara Falls",
+            "narrative_template": "In the [Summer of 2022] when [Nicol] was [visiting USA], [four of us] travelled to [Canadian Niagara Falls].",
+        }
+        plain3, marked3 = render_v5_story_text(
+            niagara,
+            binding={"asset_when_label": "Summer 2022", "asset_detail": "Horseshoe Falls"},
+            asset_filename="IMG_1382.JPG",
+        )
+        self.assertIn("IMG_1382.JPG captures [Horseshoe Falls]", marked3)
+        self.assertIn("Horseshoe Falls", plain3)
+
+        # Per-asset override wins
+        plain4, marked4 = render_v5_story_text(
+            niagara,
+            binding={"rendered_story_override": "Custom [caption] for sharing."},
+            asset_filename="IMG_1382.JPG",
+        )
+        self.assertEqual(marked4, "Custom [caption] for sharing.")
+        self.assertEqual(plain4, "Custom caption for sharing.")
+
+    def test_parallel_event_device_filter_and_overrides(self) -> None:
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        conn.execute(
+            "CREATE TABLE assets (asset_id TEXT PRIMARY KEY, original_filename TEXT, date_created_utc TEXT, resolved_camera_model TEXT, carrier_device TEXT, aesthetic_score REAL, removed_from_source INTEGER DEFAULT 0)"
+        )
+        conn.execute(
+            "CREATE TABLE device_owners (camera_model TEXT, owner_name TEXT, start_date TEXT, end_date TEXT)"
+        )
+        conn.executemany(
+            "INSERT INTO device_owners VALUES (?, ?, ?, ?)",
+            [
+                ("iPhone 15 Pro", "Nickolay", "2023-01-01", "2030-01-01"),
+                ("iPhone 14", "Milena", "2023-01-01", "2030-01-01"),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO assets VALUES (?, ?, ?, ?, ?, ?, 0)",
+            [
+                ("n1", "IMG_001.HEIC", "2026-07-10 14:00:00", "iPhone 15 Pro", "", 0.85),
+                ("m1", "IMG_002.HEIC", "2026-07-10 14:10:00", "iPhone 14", "", 0.80),
+                ("n2", "IMG_003.HEIC", "2026-07-10 15:00:00", "iPhone 15 Pro", "", 0.40),
+                ("late", "IMG_004.HEIC", "2026-07-20 12:00:00", "iPhone 15 Pro", "", 0.90),
+            ],
+        )
+        ensure_v5_story_tables(conn)
+
+        # Default (empty device_filter_json): all in-window devices appear
+        cur = conn.execute(
+            """
+            INSERT INTO v5_stories (story_kind, timeline_significance, title, start_utc, end_utc, device_filter_json)
+            VALUES ('event', 'high', 'Parallel Day', '2026-07-10 00:00:00', '2026-07-10 23:59:59', '[]')
+            """
+        )
+        sid = int(cur.lastrowid)
+        res_all = resolve_v5_story_candidates(conn, sid)
+        self.assertTrue(res_all["ok"])
+        self.assertEqual(res_all["window_total"], 3)
+        self.assertEqual(res_all["effective_total"], 3)
+        self.assertEqual(res_all["filtered_out_by_device"], 0)
+        self.assertEqual(len(res_all["devices_in_window"]), 2)
+
+        # Narrow to Nickolay's device, explicitly exclude n2, explicitly include out-of-window 'late'
+        conn.execute(
+            "UPDATE v5_stories SET device_filter_json = ? WHERE story_id = ?",
+            ('[{"owner_name": "Nickolay", "camera_model": "iPhone 15 Pro"}]', sid),
+        )
+        conn.executemany(
+            "INSERT INTO v5_story_assets (story_id, asset_id, binding_role, asset_when_label) VALUES (?, ?, ?, ?)",
+            [
+                (sid, "n2", "exclude", "Summer 2026"),
+                (sid, "late", "include", "Summer 2026"),
+            ],
+        )
+        res_f = resolve_v5_story_candidates(conn, sid)
+        eff_ids = {c["asset_id"] for c in res_f["candidates"]}
+        excl_ids = {c["asset_id"] for c in res_f["excluded_assets"]}
+        self.assertEqual(res_f["filtered_out_by_device"], 1)  # m1 filtered out
+        self.assertEqual(eff_ids, {"n1", "late"})
+        self.assertEqual(excl_ids, {"n2"})
+
+        badges = load_v5_story_badges_for_assets(conn, ["late"])
+        self.assertEqual(badges["late"][0]["title"], "Parallel Day")
+        self.assertEqual(load_v5_bound_asset_ids(conn), {"late"})
+        period_stories = load_v5_stories_for_period(conn, "2026-07-01", "2026-07-31")
+        self.assertEqual(len(period_stories), 1)
+        self.assertEqual(period_stories[0]["bound_assets_count"], 1)
+
+    def test_load_v5_monthly_event_counts(self) -> None:
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        conn.execute(
+            "CREATE TABLE assets (asset_id TEXT PRIMARY KEY, month TEXT, removed_from_source INTEGER DEFAULT 0)"
+        )
+        conn.execute("INSERT INTO assets VALUES ('a1', '2026-06', 0)")
+        ensure_v5_story_tables(conn)
+
+        # Multi-month high-sig event spanning 2026-06..2026-07 (2026-07 has 0 assets)
+        cur = conn.execute(
+            """
+            INSERT INTO v5_stories (story_kind, timeline_significance, title, start_utc, end_utc)
+            VALUES ('event', 'high', 'Summer Trip', '2026-06-28 00:00:00', '2026-07-05 23:59:59')
+            """
+        )
+        ev_id = int(cur.lastrowid)
+        conn.execute(
+            "INSERT INTO v5_story_assets (story_id, asset_id, binding_role) VALUES (?, 'a1', 'featured')",
+            (ev_id,),
+        )
+        # Milestone in 2026-09 (anchor only)
+        conn.execute(
+            """
+            INSERT INTO v5_stories (story_kind, timeline_significance, title, anchor_utc)
+            VALUES ('milestone', 'high', 'Bought the House', '2026-09-12 00:00:00')
+            """
+        )
+        # Ongoing low-sig theme must be excluded from the event-bar lane
+        conn.execute(
+            """
+            INSERT INTO v5_stories (story_kind, timeline_significance, title, start_utc, end_utc)
+            VALUES ('theme', 'low', 'Garden Flowers', '2026-06-01 00:00:00', '2026-08-31 23:59:59')
+            """
+        )
+
+        counts = load_v5_monthly_event_counts(conn)
+        self.assertEqual(set(counts.keys()), {"2026-06", "2026-07", "2026-09"})
+        self.assertEqual(counts["2026-06"]["v5_events"], 1)
+        self.assertEqual(counts["2026-06"]["v5_assets"], 1)
+        self.assertEqual(counts["2026-06"]["v5_titles"], ["Summer Trip"])
+        self.assertEqual(counts["2026-07"]["v5_events"], 1)
+        self.assertEqual(counts["2026-07"]["v5_assets"], 0)
+        self.assertEqual(counts["2026-09"]["v5_titles"], ["Bought the House"])
+
+    def test_v5_candidates_sorting_faces_and_pagination(self) -> None:
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        conn.execute(
+            "CREATE TABLE assets (asset_id TEXT PRIMARY KEY, original_filename TEXT, date_created_utc TEXT, resolved_camera_model TEXT, carrier_device TEXT, aesthetic_score REAL, removed_from_source INTEGER DEFAULT 0)"
+        )
+        conn.execute(
+            "CREATE TABLE device_owners (camera_model TEXT, owner_name TEXT, start_date TEXT, end_date TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE asset_faces (asset_id TEXT, face_idx INTEGER, person_name TEXT, face_quality REAL)"
+        )
+        conn.executemany(
+            "INSERT INTO device_owners VALUES (?, ?, ?, ?)",
+            [("iPhone 15", "Nickolay", "2020-01-01", "2030-01-01"), ("iPhone 14", "Milena", "2020-01-01", "2030-01-01")],
+        )
+        conn.executemany(
+            "INSERT INTO assets VALUES (?, ?, ?, ?, '', ?, 0)",
+            [
+                ("a_high_sc", "SCENERY.HEIC", "2026-07-01 10:00:00", "iPhone 15", 0.90),
+                ("a_face", "FAMILY.HEIC", "2026-07-01 11:00:00", "iPhone 14", 0.72),
+                ("a_vid", "CLIP.MOV", "2026-07-01 09:00:00", "iPhone 15", 0.60),
+                ("a_excl", "BLUR.HEIC", "2026-07-01 12:00:00", "iPhone 15", 0.30),
+            ],
+        )
+        conn.execute("INSERT INTO asset_faces VALUES ('a_face', 0, 'Milena', 0.85)")
+        ensure_v5_story_tables(conn)
+        cur = conn.execute(
+            """
+            INSERT INTO v5_stories (story_kind, timeline_significance, title, start_utc, end_utc)
+            VALUES ('event', 'high', 'Vacation', '2026-07-01 00:00:00', '2026-07-01 23:59:59')
+            """
+        )
+        sid = int(cur.lastrowid)
+        conn.execute(
+            "INSERT INTO v5_story_assets (story_id, asset_id, binding_role) VALUES (?, 'a_excl', 'exclude')",
+            (sid,),
+        )
+
+        # People sort puts a_face first despite lower AI score
+        res_ppl = resolve_v5_story_candidates(conn, sid, sort_by="people", limit=2, offset=0)
+        self.assertEqual(res_ppl["effective_total"], 3)
+        self.assertEqual(res_ppl["excluded_count"], 1)
+        self.assertEqual(res_ppl["faces_count"], 1)
+        self.assertEqual(res_ppl["named_count"], 1)
+        self.assertEqual(res_ppl["recommended_count"], 1)
+        self.assertEqual(res_ppl["candidates"][0]["asset_id"], "a_face")
+        self.assertGreater(res_ppl["candidates"][0]["people_rank_score"], res_ppl["candidates"][0]["score_normalized"])
+        self.assertEqual(len(res_ppl["candidates"]), 2)
+
+        # Date sort puts a_vid first and marks media_type='video'
+        res_dt = resolve_v5_story_candidates(conn, sid, sort_by="date")
+        self.assertEqual(res_dt["candidates"][0]["asset_id"], "a_vid")
+        self.assertEqual(res_dt["candidates"][0]["media_type"], "video")
+
+        # Faces & excluded filters + device_key filter
+        self.assertEqual([c["asset_id"] for c in resolve_v5_story_candidates(conn, sid, filter_mode="faces")["candidates"]], ["a_face"])
+        self.assertEqual([c["asset_id"] for c in resolve_v5_story_candidates(conn, sid, filter_mode="excluded")["candidates"]], ["a_excl"])
+        res_dev = resolve_v5_story_candidates(conn, sid, device_key="Milena||iPhone 14")
+        self.assertEqual([c["asset_id"] for c in res_dev["candidates"]], ["a_face"])
+
+
+class TestAllMediaLibraryGuard(unittest.TestCase):
+    """Verify `_verify_all_media_active_only` library safety checks."""
+
+    def test_verify_all_media_active_only_cases(self) -> None:
+        src = Path("/Volumes/Extreme Pro/Photos Library/All-Media.photoslibrary")
+        org = Path("/Users/nick/Pictures/Media Organizer.photoslibrary")
+
+        self.assertEqual(_verify_all_media_active_only([str(src)], src, org), (True, False))
+        self.assertEqual(
+            _verify_all_media_active_only([str(src).lower() + "/"], src, org),
+            (True, False),
+        )
+        self.assertEqual(_verify_all_media_active_only([str(org)], src, org), (False, True))
+        self.assertEqual(_verify_all_media_active_only([str(src), str(org)], src, org), (True, True))
+        self.assertEqual(_verify_all_media_active_only([], src, org), (False, False))
 
 
 if __name__ == "__main__":
