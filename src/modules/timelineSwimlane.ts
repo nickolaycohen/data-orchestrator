@@ -109,7 +109,7 @@ export interface TimelineAssetCluster {
   sample_assets: TimelineClusterSampleAsset[];
 }
 
-import type { V5StoryBadge, V5StoryItem } from '../types/api.ts';
+import type { V5StoryBadge, V5StoryItem, V5TimestampSpikeItem } from '../types/api.ts';
 
 export type TimelineV5Story = V5StoryItem;
 
@@ -175,6 +175,8 @@ export interface TimelineDetailResponse {
   top_people?: Array<{ name: string; assets: number }>;
   moments?: TimelineDetailMoment[];
   v5_stories?: TimelineV5Story[];
+  bad_date_in_period_count?: number;
+  timestamp_spikes?: V5TimestampSpikeItem[];
   clusters?: TimelineAssetCluster[];
   total_clusters_count?: number;
   cluster_gap_hours?: number;
@@ -185,6 +187,7 @@ export interface TimelineChartDeps {
   openMomentInGroupings: (momentName: string) => void | Promise<void>;
   openMomentModal: (momentName: string) => void;
   onRefreshTimeline?: () => void | Promise<void>;
+  onOpenBadDateTriage?: () => void | Promise<void>;
 }
 
 export function tokenKind(tok: string): 'day' | 'month' | 'year' | null {

@@ -683,13 +683,37 @@ def get_top_rated_assets_status(
     sort_mode = "people" if (sort_by or "").strip().lower() == "people" else "score"
     source_rows = cached_people_rows if sort_mode == "people" else cached_rows
 
-    total_ranked = len(source_rows)
+    bad_date_map: dict[str, dict] = {}
+    try:
+        from .v5_story_queries import load_bad_date_overrides_map
+
+        bd_conn = sqlite3.connect(f"file:{MEDIA_DB_PATH}?mode=ro", uri=True, timeout=10)
+        try:
+            bad_date_map = load_bad_date_overrides_map(bd_conn)
+        finally:
+            bd_conn.close()
+    except Exception:
+        bad_date_map = {}
+
+    f_mode = (filter_status or "all").strip().lower()
+    p_mode = (pipeline_filter or "all").strip().lower()
+    s_mode = (stage_filter or "all").strip().lower()
+    face_mode = (face_filter or "all").strip().lower()
+    person_lc = (person or "").strip().lower()
+    orient_clean = (orientation or "all").strip().lower()
+    if orient_clean not in ("all", "portrait", "landscape", "square"):
+        orient_clean = "all"
+    q_lc = (search or "").strip().lower()
+
+    active_rows = [it for it in source_rows if it["asset_id"] not in bad_date_map]
+    bad_date_ranked_count = len(source_rows) - len(active_rows)
+    total_ranked = len(active_rows)
     assigned_cnt = 0
     subevent_cnt = 0
     umbrella_only_cnt = 0
     unassigned_cnt = 0
     personal_cnt = 0
-    for item in source_rows:
+    for item in active_rows:
         has_sub = bool(item["subevent"])
         has_umb = bool(item["umbrella_event"])
         has_ev = bool(item["organizer_moment_name"] or item["moment_name"])
@@ -704,15 +728,6 @@ def get_top_rated_assets_status(
         if item.get("pipeline_version") == "personal" or item.get("personal_album"):
             personal_cnt += 1
 
-    f_mode = (filter_status or "all").strip().lower()
-    p_mode = (pipeline_filter or "all").strip().lower()
-    s_mode = (stage_filter or "all").strip().lower()
-    face_mode = (face_filter or "all").strip().lower()
-    person_lc = (person or "").strip().lower()
-    orient_clean = (orientation or "all").strip().lower()
-    if orient_clean not in ("all", "portrait", "landscape", "square"):
-        orient_clean = "all"
-    q_lc = (search or "").strip().lower()
     v5_bound_aids: set[str] = set()
     if p_mode in ("v5", "non_v5"):
         try:
@@ -726,7 +741,8 @@ def get_top_rated_assets_status(
         except Exception:
             v5_bound_aids = set()
     filtered: list[dict] = []
-    for item in source_rows:
+    scan_pool = source_rows if p_mode == "bad_date" else active_rows
+    for item in scan_pool:
         has_sub = bool(item["subevent"])
         has_umb = bool(item["umbrella_event"])
         has_ev = bool(item["organizer_moment_name"] or item["moment_name"])
@@ -740,7 +756,10 @@ def get_top_rated_assets_status(
         elif f_mode == "umbrella_only" and not (has_umb and not has_sub):
             continue
         p_ver = item.get("pipeline_version")
-        if p_mode == "v5" and item["asset_id"] not in v5_bound_aids:
+        if p_mode == "bad_date":
+            if item["asset_id"] not in bad_date_map:
+                continue
+        elif p_mode == "v5" and item["asset_id"] not in v5_bound_aids:
             continue
         elif p_mode == "non_v5" and item["asset_id"] in v5_bound_aids:
             continue
@@ -811,13 +830,22 @@ def get_top_rated_assets_status(
                 v5_conn.close()
         except Exception:
             v5_map = {}
+    def _decorate_item(it: dict, rank_override: int | None = None) -> dict:
+        bd_info = bad_date_map.get(it["asset_id"])
+        out = {
+            **it,
+            "v5_stories": v5_map.get(it["asset_id"], []),
+            "bad_date_status": bd_info["date_status"] if bd_info else None,
+            "bad_date_reason": bd_info["reason"] if bd_info else None,
+        }
+        if rank_override is not None:
+            out["rank"] = rank_override
+        return out
+
     if sort_mode == "people":
-        assets_out = [
-            {**it, "rank": it["people_rank"], "v5_stories": v5_map.get(it["asset_id"], [])}
-            for it in page_slice
-        ]
+        assets_out = [_decorate_item(it, it["people_rank"]) for it in page_slice]
     else:
-        assets_out = [{**it, "v5_stories": v5_map.get(it["asset_id"], [])} for it in page_slice]
+        assets_out = [_decorate_item(it) for it in page_slice]
     return {
         "ok": True,
         "sort_by": sort_mode,
@@ -829,12 +857,14 @@ def get_top_rated_assets_status(
             "subevent_count": subevent_cnt,
             "umbrella_only_count": umbrella_only_cnt,
             "personal_count": personal_cnt,
+            "bad_date_count": bad_date_ranked_count,
+            "total_bad_date_count": len(bad_date_map),
             "scanned_total": face_stats["scanned_total"],
             "with_faces_total": face_stats["with_faces_total"],
             "named_total": face_stats["named_total"],
             "unnamed_total": face_stats["unnamed_total"],
             "filtered_total": len(filtered),
-            "next_unfeatured_asset": _find_next_unfeatured_from_rows(source_rows, sort_by=sort_mode),
+            "next_unfeatured_asset": _find_next_unfeatured_from_rows(active_rows, sort_by=sort_mode),
         },
         "limit": safe_limit,
         "offset": safe_offset,

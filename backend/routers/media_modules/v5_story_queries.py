@@ -150,12 +150,26 @@ def ensure_v5_story_tables(conn: sqlite3.Connection) -> None:
         )
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS v5_asset_date_overrides (
+            asset_id TEXT PRIMARY KEY,
+            date_status TEXT NOT NULL DEFAULT 'incorrect_unknown',
+            corrected_utc TEXT,
+            corrected_precision TEXT DEFAULT 'unknown',
+            reason TEXT DEFAULT '',
+            marked_at_utc TEXT NOT NULL,
+            updated_at_utc TEXT NOT NULL
+        )
+        """
+    )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_v5_stories_range ON v5_stories(start_utc, end_utc)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_v5_stories_kind ON v5_stories(story_kind, timeline_significance)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_v5_story_slots_sid ON v5_story_slots(story_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_v5_story_slots_val ON v5_story_slots(slot_type, slot_value)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_v5_story_assets_sid ON v5_story_assets(story_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_v5_story_assets_aid ON v5_story_assets(asset_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_v5_date_overrides_status ON v5_asset_date_overrides(date_status)")
     if _table_exists(conn, "assets"):
         try:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_date_created_utc ON assets(date_created_utc)")
@@ -1075,6 +1089,7 @@ def resolve_v5_story_candidates(
             "updated_at_utc": str(u_at or ""),
         }
 
+    bad_date_ids = set(load_bad_date_overrides_map(conn).keys())
     window_rows_by_aid: dict[str, dict] = {}
     start_ts = story["start_utc"]
     end_ts = story["end_utc"] or story["start_utc"]
@@ -1093,6 +1108,8 @@ def resolve_v5_story_candidates(
             (start_ts, end_ts),
         ).fetchall():
             aid_s = str(aid)
+            if aid_s in bad_date_ids:
+                continue
             fn_s = str(fn or "")
             cam_s = str(cam or "Unknown").strip() or "Unknown"
             dt_s = str(dt_u or "")[:19]
@@ -1361,6 +1378,354 @@ def resolve_v5_story_candidates(
         "candidates": page_items,
         "excluded_assets": excluded_assets[:safe_limit],
     }
+
+
+def load_v5_range_preview_assets(
+    conn: sqlite3.Connection,
+    start_utc: str = "",
+    end_utc: str = "",
+    anchor_utc: str = "",
+    limit: int = 120,
+) -> dict:
+    """Return lightweight chronological asset thumbnails inside a raw UTC range (no deduplication)."""
+    s_norm = normalize_utc_timestamp(start_utc, end_of_day=False)
+    e_norm = normalize_utc_timestamp(end_utc, end_of_day=True)
+    a_norm = normalize_utc_timestamp(anchor_utc, end_of_day=False)
+
+    if s_norm and e_norm:
+        eff_start, eff_end = (s_norm, e_norm) if s_norm <= e_norm else (e_norm, s_norm)
+    elif s_norm:
+        eff_start = s_norm
+        eff_end = normalize_utc_timestamp(s_norm[:10], end_of_day=True) or s_norm
+    elif e_norm:
+        eff_start = normalize_utc_timestamp(e_norm[:10], end_of_day=False) or e_norm
+        eff_end = e_norm
+    elif a_norm:
+        eff_start = normalize_utc_timestamp(a_norm[:10], end_of_day=False) or a_norm
+        eff_end = normalize_utc_timestamp(a_norm[:10], end_of_day=True) or a_norm
+    else:
+        return {
+            "ok": True,
+            "start_utc": None,
+            "end_utc": None,
+            "total": 0,
+            "shown": 0,
+            "truncated": False,
+            "assets": [],
+        }
+
+    if not _table_exists(conn, "assets"):
+        return {
+            "ok": True,
+            "start_utc": eff_start,
+            "end_utc": eff_end,
+            "total": 0,
+            "shown": 0,
+            "truncated": False,
+            "assets": [],
+        }
+
+    try:
+        asset_cols = {r[1] for r in conn.execute("PRAGMA table_info(assets)").fetchall()}
+    except sqlite3.OperationalError:
+        asset_cols = set()
+
+    if "score_normalized" in asset_cols:
+        score_expr = "COALESCE(score_normalized, 0.0)"
+    elif "aesthetic_score" in asset_cols:
+        score_expr = "COALESCE(aesthetic_score, 0.0)"
+    else:
+        score_expr = "0.0"
+
+    safe_limit = max(1, min(240, int(limit or 120)))
+    has_ado = _table_exists(conn, "v5_asset_date_overrides")
+    ado_join = "LEFT JOIN v5_asset_date_overrides ado ON ado.asset_id = a.asset_id" if has_ado else ""
+    ado_filter = "AND COALESCE(ado.date_status, '') != 'incorrect_unknown'" if has_ado else ""
+
+    bad_date_in_range_count = 0
+    if has_ado:
+        bd_row = conn.execute(
+            """
+            SELECT COUNT(*)
+            FROM assets a
+            JOIN v5_asset_date_overrides ado ON ado.asset_id = a.asset_id
+            WHERE a.date_created_utc BETWEEN ? AND ?
+              AND COALESCE(a.removed_from_source, 0) = 0
+              AND ado.date_status = 'incorrect_unknown'
+            """,
+            (eff_start, eff_end),
+        ).fetchone()
+        bad_date_in_range_count = int(bd_row[0] if bd_row and bd_row[0] is not None else 0)
+
+    total_row = conn.execute(
+        f"""
+        SELECT COUNT(*)
+        FROM assets a
+        {ado_join}
+        WHERE a.date_created_utc BETWEEN ? AND ?
+          AND COALESCE(a.removed_from_source, 0) = 0
+          {ado_filter}
+        """,
+        (eff_start, eff_end),
+    ).fetchone()
+    total = int(total_row[0] if total_row and total_row[0] is not None else 0)
+
+    owner_lookup = _load_device_owner_lookup(conn)
+    assets_out: list[dict] = []
+    if total > 0:
+        rows = conn.execute(
+            f"""
+            SELECT a.asset_id, COALESCE(a.original_filename, ''), COALESCE(a.date_created_utc, ''),
+                   COALESCE(NULLIF(TRIM(a.resolved_camera_model), ''), a.carrier_device, ''),
+                   {score_expr.replace('score_normalized', 'a.score_normalized').replace('aesthetic_score', 'a.aesthetic_score')}
+            FROM assets a
+            {ado_join}
+            WHERE a.date_created_utc BETWEEN ? AND ?
+              AND COALESCE(a.removed_from_source, 0) = 0
+              {ado_filter}
+            ORDER BY a.date_created_utc ASC, a.asset_id ASC
+            LIMIT ?
+            """,
+            (eff_start, eff_end, safe_limit),
+        ).fetchall()
+        for aid, fn, dt_u, cam, score in rows:
+            fn_s = str(fn or "")
+            dt_s = str(dt_u or "")[:19]
+            cam_s = str(cam or "Unknown").strip() or "Unknown"
+            assets_out.append(
+                {
+                    "asset_id": str(aid),
+                    "original_filename": fn_s,
+                    "date_created_utc": dt_s,
+                    "camera_model": cam_s,
+                    "owner_name": _resolve_owner_for_asset(owner_lookup, cam_s, dt_s),
+                    "score_normalized": round(float(score or 0.0), 4),
+                    "media_type": _media_type_for_filename(fn_s),
+                }
+            )
+
+    timestamp_spikes = detect_timestamp_spikes_in_range(conn, eff_start, eff_end, min_count=15)
+
+    return {
+        "ok": True,
+        "start_utc": eff_start,
+        "end_utc": eff_end,
+        "total": total,
+        "shown": len(assets_out),
+        "truncated": total > len(assets_out),
+        "bad_date_in_range_count": bad_date_in_range_count,
+        "timestamp_spikes": timestamp_spikes,
+        "assets": assets_out,
+    }
+
+
+VALID_DATE_OVERRIDE_STATUSES = ("incorrect_unknown", "approximate", "corrected")
+
+
+def load_bad_date_overrides_map(conn: sqlite3.Connection) -> dict[str, dict]:
+    """Return `{asset_id: override_info}` for assets marked `date_status = 'incorrect_unknown'`."""
+    if not _table_exists(conn, "v5_asset_date_overrides"):
+        return {}
+    out: dict[str, dict] = {}
+    try:
+        for aid, status, corr_utc, corr_prec, reason, marked_at in conn.execute(
+            """
+            SELECT asset_id, date_status, corrected_utc, corrected_precision, reason, marked_at_utc
+            FROM v5_asset_date_overrides
+            WHERE date_status = 'incorrect_unknown'
+            """
+        ).fetchall():
+            if not aid:
+                continue
+            out[str(aid)] = {
+                "date_status": str(status or "incorrect_unknown"),
+                "corrected_utc": corr_utc,
+                "corrected_precision": str(corr_prec or "unknown"),
+                "reason": str(reason or ""),
+                "marked_at_utc": str(marked_at or ""),
+            }
+    except sqlite3.OperationalError:
+        return {}
+    return out
+
+
+def mark_assets_date_override(
+    conn: sqlite3.Connection,
+    asset_ids: list[str],
+    date_status: str = "incorrect_unknown",
+    reason: str = "",
+    corrected_utc: Optional[str] = None,
+    corrected_precision: str = "unknown",
+) -> dict:
+    """Upsert `v5_asset_date_overrides` rows without modifying `assets.date_created_utc`."""
+    status = (date_status or "incorrect_unknown").strip().lower()
+    if status not in VALID_DATE_OVERRIDE_STATUSES:
+        return {"ok": False, "error": f"Invalid date_status: {status}"}
+    clean_ids = list(dict.fromkeys(str(a).strip() for a in (asset_ids or []) if str(a).strip()))
+    if not clean_ids:
+        return {"ok": True, "updated_count": 0, "date_status": status}
+
+    ensure_v5_story_tables(conn)
+    norm_corr = normalize_utc_timestamp(corrected_utc, end_of_day=False) if corrected_utc else None
+    prec = (corrected_precision or "unknown").strip().lower()
+    reason_s = (reason or "").strip()
+    now_s = _now_utc_str()
+    conn.executemany(
+        """
+        INSERT INTO v5_asset_date_overrides (
+            asset_id, date_status, corrected_utc, corrected_precision,
+            reason, marked_at_utc, updated_at_utc
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(asset_id) DO UPDATE SET
+            date_status = excluded.date_status,
+            corrected_utc = excluded.corrected_utc,
+            corrected_precision = excluded.corrected_precision,
+            reason = excluded.reason,
+            updated_at_utc = excluded.updated_at_utc
+        """,
+        [(aid, status, norm_corr, prec, reason_s, now_s, now_s) for aid in clean_ids],
+    )
+    return {"ok": True, "updated_count": len(clean_ids), "date_status": status}
+
+
+def clear_assets_date_override(conn: sqlite3.Connection, asset_ids: list[str]) -> dict:
+    """Remove date overrides for the given asset IDs."""
+    clean_ids = list(dict.fromkeys(str(a).strip() for a in (asset_ids or []) if str(a).strip()))
+    if not clean_ids or not _table_exists(conn, "v5_asset_date_overrides"):
+        return {"ok": True, "cleared_count": 0}
+    cleared = 0
+    for i in range(0, len(clean_ids), 400):
+        chunk = clean_ids[i : i + 400]
+        ph = ",".join("?" for _ in chunk)
+        cur = conn.execute(f"DELETE FROM v5_asset_date_overrides WHERE asset_id IN ({ph})", chunk)
+        cleared += int(cur.rowcount or 0)
+    return {"ok": True, "cleared_count": cleared}
+
+
+def detect_timestamp_spikes_in_range(
+    conn: sqlite3.Connection,
+    start_utc: str,
+    end_utc: str,
+    min_count: int = 15,
+) -> list[dict]:
+    """Detect exact `YYYY-MM-DD HH:MM` minutes with >= `min_count` active non-quarantined assets."""
+    if not start_utc or not end_utc or not _table_exists(conn, "assets"):
+        return []
+    has_ado = _table_exists(conn, "v5_asset_date_overrides")
+    ado_join = "LEFT JOIN v5_asset_date_overrides ado ON ado.asset_id = a.asset_id" if has_ado else ""
+    ado_filter = "AND COALESCE(ado.date_status, '') != 'incorrect_unknown'" if has_ado else ""
+    safe_min = max(2, int(min_count or 15))
+
+    try:
+        spike_rows = conn.execute(
+            f"""
+            SELECT SUBSTR(a.date_created_utc, 1, 16) AS min_utc,
+                   COUNT(*) AS cnt,
+                   COUNT(DISTINCT COALESCE(NULLIF(TRIM(a.resolved_camera_model), ''), a.carrier_device, 'Unknown')) AS cam_cnt
+            FROM assets a
+            {ado_join}
+            WHERE a.date_created_utc BETWEEN ? AND ?
+              AND COALESCE(a.removed_from_source, 0) = 0
+              {ado_filter}
+              AND LENGTH(TRIM(COALESCE(a.date_created_utc, ''))) >= 16
+            GROUP BY min_utc
+            HAVING cnt >= ?
+            ORDER BY cnt DESC, min_utc ASC
+            LIMIT 10
+            """,
+            (start_utc, end_utc, safe_min),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return []
+
+    spikes: list[dict] = []
+    for min_utc, cnt, cam_cnt in spike_rows:
+        min_s = str(min_utc or "")
+        if not min_s:
+            continue
+        member_rows = conn.execute(
+            f"""
+            SELECT a.asset_id, COALESCE(a.original_filename, '')
+            FROM assets a
+            {ado_join}
+            WHERE SUBSTR(a.date_created_utc, 1, 16) = ?
+              AND COALESCE(a.removed_from_source, 0) = 0
+              {ado_filter}
+            ORDER BY a.original_filename ASC
+            """,
+            (min_s,),
+        ).fetchall()
+        asset_ids = [str(r[0]) for r in member_rows if r[0]]
+        sample_fns = [str(r[1]) for r in member_rows[:4] if r[1]]
+        spikes.append(
+            {
+                "minute_utc": min_s,
+                "asset_count": int(cnt or len(asset_ids)),
+                "camera_count": int(cam_cnt or 0),
+                "sample_filenames": sample_fns,
+                "asset_ids": asset_ids,
+            }
+        )
+    return spikes
+
+
+def find_duplicate_v5_story(
+    conn: sqlite3.Connection,
+    title: str,
+    story_kind: str,
+    start_utc: Optional[str] = None,
+    end_utc: Optional[str] = None,
+    anchor_utc: Optional[str] = None,
+    exclude_story_id: Optional[int] = None,
+) -> Optional[dict]:
+    """Return an existing v5 story conflicting on `(title, story_kind)` and overlapping timeframe, or None."""
+    t_lc = (title or "").strip().lower()
+    k_lc = (story_kind or "event").strip().lower()
+    if not t_lc:
+        return None
+
+    sql = """
+        SELECT story_id, title, story_kind, start_utc, end_utc, anchor_utc
+        FROM v5_stories
+        WHERE LOWER(TRIM(title)) = ?
+          AND LOWER(TRIM(story_kind)) = ?
+    """
+    params: list[Any] = [t_lc, k_lc]
+    if exclude_story_id is not None:
+        sql += " AND story_id != ?"
+        params.append(int(exclude_story_id))
+
+    def _day_span(s_val: Optional[str], e_val: Optional[str], a_val: Optional[str]) -> tuple[str, str]:
+        d_s = (s_val or "").strip()[:10]
+        d_e = (e_val or "").strip()[:10]
+        d_a = (a_val or "").strip()[:10]
+        if d_s and d_e:
+            return (d_s, d_e) if d_s <= d_e else (d_e, d_s)
+        if d_s:
+            return (d_s, d_s)
+        if d_e:
+            return (d_e, d_e)
+        if d_a:
+            return (d_a, d_a)
+        return ("", "")
+
+    new_d0, new_d1 = _day_span(start_utc, end_utc, anchor_utc)
+    for sid, ex_title, ex_kind, ex_start, ex_end, ex_anchor in conn.execute(sql, params).fetchall():
+        hit = {
+            "story_id": int(sid),
+            "title": str(ex_title or ""),
+            "story_kind": str(ex_kind or k_lc),
+            "start_utc": ex_start,
+            "end_utc": ex_end,
+            "anchor_utc": ex_anchor,
+        }
+        if k_lc == "theme":
+            return hit
+        ex_d0, ex_d1 = _day_span(ex_start, ex_end, ex_anchor)
+        if (not new_d0 and not ex_d0) or (new_d0 and ex_d0 and new_d0 <= ex_d1 and ex_d0 <= new_d1):
+            return hit
+
+    return None
 
 
 def _load_parent_and_since(conn: sqlite3.Connection, story: dict) -> tuple[Optional[dict], Optional[dict]]:

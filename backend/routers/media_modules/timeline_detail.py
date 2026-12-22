@@ -388,6 +388,27 @@ def get_media_timeline_detail(
                 0 AS named_cnt
             """
 
+        has_date_overrides = "v5_asset_date_overrides" in schema_tables
+        bad_date_join = "LEFT JOIN v5_asset_date_overrides ado ON ado.asset_id = a.asset_id" if has_date_overrides else ""
+        bad_date_where = "AND COALESCE(ado.date_status, '') != 'incorrect_unknown'" if has_date_overrides else ""
+        bad_date_in_period_count = 0
+        if has_date_overrides:
+            try:
+                bd_row = cur.execute(
+                    f"""
+                    SELECT COUNT(*)
+                    FROM assets a
+                    JOIN v5_asset_date_overrides ado ON ado.asset_id = a.asset_id
+                    WHERE {period_where}
+                      AND COALESCE(a.removed_from_source, 0) = 0
+                      AND ado.date_status = 'incorrect_unknown'
+                    """,
+                    period_params,
+                ).fetchone()
+                bad_date_in_period_count = int(bd_row[0] or 0) if bd_row else 0
+            except Exception:
+                bad_date_in_period_count = 0
+
         pub_cte = PUBLISHED_ASSETS_CTE
 
         # 1) Period summary
@@ -408,8 +429,10 @@ def get_media_timeline_detail(
             LEFT JOIN month_batches mb ON mb.month = a.month
             LEFT JOIN pub_assets pa ON pa.asset_id = a.asset_id
             {face_join}
+            {bad_date_join}
             WHERE {period_where}
               AND COALESCE(a.removed_from_source, 0) = 0
+              {bad_date_where}
             """,
             period_params,
         )
@@ -448,8 +471,10 @@ def get_media_timeline_detail(
                 LEFT JOIN month_batches mb ON mb.month = a.month
                 LEFT JOIN pub_assets pa ON pa.asset_id = a.asset_id
                 {face_join}
+                {bad_date_join}
                 WHERE {period_where}
                   AND COALESCE(a.removed_from_source, 0) = 0
+                  {bad_date_where}
                   AND LENGTH(TRIM(COALESCE(a.date_created_utc, ''))) >= 10
                 GROUP BY day_str
                 ORDER BY day_str ASC
@@ -582,8 +607,10 @@ def get_media_timeline_detail(
             LEFT JOIN month_batches mb ON mb.month = a.month
             LEFT JOIN pub_assets pa ON pa.asset_id = a.asset_id
             {face_join}
+            {bad_date_join}
             WHERE {period_where}
               AND COALESCE(a.removed_from_source, 0) = 0
+              {bad_date_where}
             ORDER BY is_featured DESC, score_val DESC, a.date_created_utc ASC
             """,
             period_params,
@@ -803,10 +830,18 @@ def get_media_timeline_detail(
 
         try:
             from .v5_stories import load_v5_stories_for_period
+            from .v5_story_queries import detect_timestamp_spikes_in_range
 
             v5_stories_out = load_v5_stories_for_period(conn, v5_d_start, v5_d_end)
+            timestamp_spikes = detect_timestamp_spikes_in_range(
+                conn,
+                f"{v5_d_start} 00:00:00",
+                f"{v5_d_end} 23:59:59",
+                min_count=15,
+            )
         except Exception:
             v5_stories_out = []
+            timestamp_spikes = []
 
         return {
             "ok": True,
@@ -815,6 +850,8 @@ def get_media_timeline_detail(
             "top_people": top_people,
             "moments": moments_out,
             "v5_stories": v5_stories_out,
+            "bad_date_in_period_count": bad_date_in_period_count,
+            "timestamp_spikes": timestamp_spikes,
             "clusters": clusters_out,
             "total_clusters_count": total_clusters_count,
             "cluster_gap_hours": eff_gap_hours,

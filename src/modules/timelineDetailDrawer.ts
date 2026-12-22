@@ -15,7 +15,9 @@ import {
 } from './v5HoverPopover.ts';
 import {
   clearV5EventPreviewCache,
+  getSelectedV5PreviewStoryId,
   renderV5EventPreviewSectionHtml,
+  resetV5EventPreviewSelection,
   selectV5EventForPreview,
   wireV5EventPreviewSection,
 } from './v5EventAssetsPreview.ts';
@@ -548,6 +550,7 @@ function renderV5StoryCardHtml(st: TimelineV5Story, isPopup = false): string {
         <button type="button" class="btn btn-xs btn-cyan tl-v5-preview-assets" data-sid="${st.story_id}" title="Expand &amp; preview all assets belonging to this v5 Event">🖼️ Assets</button>
         <button type="button" class="btn btn-xs btn-green tl-v5-edit-story" data-sid="${st.story_id}">✏️ Edit Story</button>
         ${zoomBtn}
+        <button type="button" class="btn btn-xs btn-red tl-v5-delete-story" data-sid="${st.story_id}" data-title="${escapeHtml(st.title)}" data-bound="${st.bound_assets_count || 0}" title="Delete this v5 Story (DB-only; All-Media untouched)">🗑️ Delete</button>
       </div>
     </div>
   `;
@@ -827,6 +830,33 @@ export function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
   });
 
   const v5Stories = data.v5_stories || [];
+  const spikes = data.timestamp_spikes || [];
+  const badDateHiddenCnt = data.bad_date_in_period_count || 0;
+  const spikesBannerHtml =
+    spikes.length || badDateHiddenCnt > 0
+      ? `
+        <div style="margin-bottom: 0.7rem; padding: 0.48rem 0.65rem; border-radius: var(--radius-sm); background: rgba(245, 158, 11, 0.08); border: 1px solid rgba(251, 191, 36, 0.38); display: flex; flex-direction: column; gap: 0.35rem;">
+          ${spikes
+            .map(
+              (sp, i) => `
+                <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;">
+                  <div class="font-mono" style="font-size: 0.68rem; color: #fde68a; min-width: 0; flex: 1;">
+                    ⚠️ Timestamp spike: <strong>${sp.asset_count.toLocaleString()}</strong> assets share <strong>${escapeHtml(sp.minute_utc)}</strong> (${sp.camera_count} cam${sp.camera_count === 1 ? '' : 's'})${sp.sample_filenames.length ? ` · <span class="text-muted">${escapeHtml(sp.sample_filenames.slice(0, 3).join(', '))}</span>` : ''}
+                  </div>
+                  <button type="button" class="btn btn-xs btn-amber tl-mark-spike-bad-date" data-spike-idx="${i}">📅⚠️ Mark all ${sp.asset_count} Bad Date</button>
+                </div>
+              `
+            )
+            .join('')}
+          ${badDateHiddenCnt > 0
+            ? `<div class="font-mono" style="font-size: 0.65rem; color: #fcd34d; display: flex; align-items: center; justify-content: space-between; gap: 0.4rem;">
+                <span>📅⚠️ ${badDateHiddenCnt.toLocaleString()} asset${badDateHiddenCnt === 1 ? '' : 's'} in this period quarantined as Incorrect Date (hidden from Timeline &amp; Top Assets).</span>
+                <button type="button" class="btn btn-xs btn-outline tl-open-bad-date-triage" style="font-size: 0.62rem;">Review Bad Date</button>
+              </div>`
+            : ''}
+        </div>
+      `
+      : '';
   const v5TemporalStories = v5Stories.filter(st => st.story_kind !== 'theme' && st.timeline_significance !== 'low' && st.date_min);
   const v5ThemeStories = v5Stories.filter(st => st.story_kind === 'theme' || st.timeline_significance === 'low' || !st.date_min);
   const v5TemporalHtml = v5TemporalStories.length ? buildV5StoriesSwimlaneHtml(v5TemporalStories, dStart, dEnd) : '';
@@ -940,6 +970,7 @@ export function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
       </div>
 
       ${dailyRendered.html}
+      ${spikesBannerHtml}
       ${topPeopleHtml}
       ${v5SectionHtml}
 
@@ -1176,6 +1207,45 @@ function wireDrawerEvents(
   };
   document.getElementById('tl-header-new-v5')?.addEventListener('click', openNewV5ForCurrentRange);
   document.getElementById('tl-btn-new-v5-event')?.addEventListener('click', openNewV5ForCurrentRange);
+  detailEl.querySelectorAll<HTMLButtonElement>('.tl-open-bad-date-triage').forEach(btn => {
+    btn.addEventListener('click', () => {
+      void callbacks.getDeps().onOpenBadDateTriage?.();
+    });
+  });
+  detailEl.querySelectorAll<HTMLButtonElement>('.tl-mark-spike-bad-date').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const idx = Number(btn.dataset.spikeIdx ?? '-1');
+      const sp = (data.timestamp_spikes || [])[idx];
+      if (!sp || !sp.asset_ids.length) return;
+      if (!window.confirm(`Mark all ${sp.asset_count} assets at ${sp.minute_utc} UTC as Incorrect Date?\n\nThey will be hidden from Top Assets, Timeline, and v5 range previews until restored.`)) return;
+      btn.disabled = true;
+      btn.textContent = '⏳ Marking...';
+      try {
+        const res = await fetch('/api/media/v5/date-overrides/mark', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            asset_ids: sp.asset_ids,
+            date_status: 'incorrect_unknown',
+            reason: `Timestamp spike ${sp.minute_utc}`,
+          }),
+        });
+        const d = await res.json().catch(() => null);
+        if (!res.ok || !d?.ok) {
+          window.alert(`Failed: ${d?.error || `HTTP ${res.status}`}`);
+          btn.disabled = false;
+          btn.textContent = `📅⚠️ Mark all ${sp.asset_count} Bad Date`;
+          return;
+        }
+        window.dispatchEvent(new CustomEvent('v5-stories-mutated'));
+        reloadAfterV5Mutation();
+      } catch (err: any) {
+        window.alert(`Network error: ${err?.message || 'Unknown error'}`);
+        btn.disabled = false;
+        btn.textContent = `📅⚠️ Mark all ${sp.asset_count} Bad Date`;
+      }
+    });
+  });
   document.getElementById('tl-v5-popup-close')?.addEventListener('click', () => {
     activePopupV5StoryId = null;
     renderTimelineDetailDrawer(data);
@@ -1209,6 +1279,33 @@ function wireDrawerEvents(
     btn.addEventListener('click', () => {
       const sid = Number(btn.dataset.sid || '0');
       if (sid > 0) void openV5StoryEditorModal({ storyId: sid }, reloadAfterV5Mutation);
+    });
+  });
+  detailEl.querySelectorAll<HTMLButtonElement>('.tl-v5-delete-story').forEach(btn => {
+    btn.addEventListener('click', async e => {
+      e.stopPropagation();
+      const sid = Number(btn.dataset.sid || '0');
+      const title = btn.dataset.title || `Story #${sid}`;
+      const boundCnt = Number(btn.dataset.bound || '0');
+      if (sid <= 0) return;
+      if (!window.confirm(`Delete v5 Story "${title}" (#${sid}, ${boundCnt} bound asset${boundCnt === 1 ? '' : 's'})? (All-Media & v1–v4 are untouched.)`)) return;
+      btn.disabled = true;
+      try {
+        const res = await fetch(`/api/media/v5/stories/${sid}`, { method: 'DELETE' });
+        const d = await res.json().catch(() => null);
+        if (!res.ok || !d?.ok) {
+          window.alert(`Delete failed: ${d?.error || `HTTP ${res.status}`}`);
+          btn.disabled = false;
+          return;
+        }
+        if (activePopupV5StoryId === sid) activePopupV5StoryId = null;
+        if (getSelectedV5PreviewStoryId() === sid) resetV5EventPreviewSelection();
+        window.dispatchEvent(new CustomEvent('v5-stories-mutated'));
+        reloadAfterV5Mutation();
+      } catch (err: any) {
+        window.alert(`Delete failed: ${err?.message || 'Network error'}`);
+        btn.disabled = false;
+      }
     });
   });
   detailEl.querySelectorAll<HTMLButtonElement>('.tl-v5-zoom-dates').forEach(btn => {

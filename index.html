@@ -331,6 +331,7 @@
                   <span class="badge badge-xs badge-amber font-mono" id="media-timeline-featured-pill" title="Featured Assets (v3/v4 Published &amp; Featured)" style="white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem;">Feat: —</span>
                   <span class="badge badge-xs badge-cyan font-mono" id="media-timeline-faces-pill" title="Face Recognition Scanned Assets (Local InsightFace)" style="white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem;">FR: —</span>
                   <span class="badge badge-xs badge-purple font-mono" id="media-timeline-v5-pill" title="v5 Timeline Events &amp; Milestones" style="white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem; border-color: rgba(232,121,249,0.45); color: #f0abfc; background: rgba(232,121,249,0.14);">📖 v5: 0</span>
+                  <button type="button" class="badge badge-xs badge-amber font-mono" id="media-timeline-bad-date-pill" title="Assets marked with Incorrect Date (hidden from Timeline &amp; Top Assets) — click to review" style="display: none; white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem; cursor: pointer; border: 1px solid rgba(251, 191, 36, 0.55);">📅⚠️ Bad Date: 0</button>
                   <span class="font-mono text-muted" style="font-size: 0.68rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 auto;" id="media-timeline-hover-readout">Hover · Click or drag across bars to select range</span>
                 </div>
                 <div style="display: flex; align-items: center; gap: 0.4rem; flex-shrink: 0; white-space: nowrap;">
@@ -996,6 +997,7 @@
                   <button type="button" class="cleanup-preview-sort-btn merged-ranked-pipeline-btn" data-mr-pipeline="non_v4">⏳ Older (v1–v3)</button>
                   <button type="button" class="cleanup-preview-sort-btn merged-ranked-pipeline-btn" data-mr-pipeline="v3">🗄️ v3</button>
                   <button type="button" class="cleanup-preview-sort-btn merged-ranked-pipeline-btn" data-mr-pipeline="non_v3">⏳ Non-v3</button>
+                  <button type="button" class="cleanup-preview-sort-btn merged-ranked-pipeline-btn" id="merged-ranked-bad-date-btn" data-mr-pipeline="bad_date" title="View assets quarantined as Incorrect Date (hidden from default Top Assets &amp; Timeline)">📅⚠️ Bad Date</button>
                 </div>
                 <div class="cleanup-filter-group" style="padding: 0.14rem 0.28rem;" title="Filter by Moment stage (M500 Published vs Non-M500)">
                   <button type="button" class="cleanup-preview-sort-btn merged-ranked-stage-btn active" data-mr-stage="all">All Stages</button>

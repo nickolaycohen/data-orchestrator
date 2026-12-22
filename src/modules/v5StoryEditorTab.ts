@@ -1,9 +1,10 @@
 import type {
   V5DeviceFilterEntry,
+  V5RangePreviewResponse,
   V5StoryCandidatesResponse,
   V5StoryItem,
 } from '../types/api.ts';
-import { escapeHtml } from '../utils/formatters.ts';
+import { escapeHtml, upsertCandidateAssetMeta } from '../utils/formatters.ts';
 import { openCleanupPreviewModal } from './cleanup.ts';
 import {
   type V5BindingRole,
@@ -13,6 +14,270 @@ import {
   formFieldsToSlots,
   renderHighlightedSlots,
 } from './v5StoryModalHelpers.ts';
+
+let rangePreviewAbort: AbortController | null = null;
+let rangePreviewTimer: ReturnType<typeof setTimeout> | null = null;
+let rangePreviewLimit = 120;
+let lastRangeKey = '';
+
+export function cancelRangePreviewFetch(): void {
+  if (rangePreviewTimer !== null) {
+    clearTimeout(rangePreviewTimer);
+    rangePreviewTimer = null;
+  }
+  rangePreviewAbort?.abort();
+  rangePreviewAbort = null;
+  lastRangeKey = '';
+  rangePreviewLimit = 120;
+}
+
+function scheduleRangePreviewFetch(
+  dr: V5StoryFormDraft,
+  initialAssetId?: string,
+  immediate = false
+): void {
+  if (rangePreviewTimer !== null) {
+    clearTimeout(rangePreviewTimer);
+    rangePreviewTimer = null;
+  }
+  rangePreviewAbort?.abort();
+  rangePreviewAbort = null;
+
+  const container = document.getElementById('v5-editor-range-preview');
+  if (!container) return;
+
+  if (dr.story_kind === 'theme') {
+    container.innerHTML = '';
+    return;
+  }
+
+  const startVal = (dr.start_utc || '').trim();
+  const endVal = (dr.end_utc || '').trim();
+  const anchorVal = (dr.anchor_utc || '').trim();
+  if (!startVal && !endVal && !anchorVal) {
+    container.innerHTML = `
+      <div class="font-mono text-muted" style="font-size: 0.68rem; padding: 0.45rem 0.6rem; border-radius: 6px; background: rgba(2, 6, 23, 0.35); border: 1px solid rgba(148, 163, 184, 0.16);">
+        🖼️ Enter <code>start_utc</code> / <code>end_utc</code> (or <code>anchor_utc</code>) to preview assets in this range.
+      </div>
+    `;
+    return;
+  }
+
+  const rangeKey = `${startVal}|${endVal}|${anchorVal}`;
+  if (rangeKey !== lastRangeKey) {
+    lastRangeKey = rangeKey;
+    rangePreviewLimit = 120;
+  }
+
+  const runFetch = async () => {
+    const host = document.getElementById('v5-editor-range-preview');
+    if (!host) return;
+    const ctrl = new AbortController();
+    rangePreviewAbort = ctrl;
+    host.innerHTML = `
+      <div class="font-mono text-muted" style="font-size: 0.68rem; padding: 0.45rem 0.6rem; border-radius: 6px; background: rgba(2, 6, 23, 0.4); border: 1px solid rgba(148, 163, 184, 0.18);">
+        ⏳ Loading thumbnails for selected range...
+      </div>
+    `;
+
+    try {
+      const qs = new URLSearchParams({
+        start_utc: startVal,
+        end_utc: endVal,
+        anchor_utc: anchorVal,
+        limit: String(rangePreviewLimit),
+      });
+      const res = await fetch(`/api/media/v5/range-preview?${qs.toString()}`, {
+        signal: ctrl.signal,
+      });
+      const data: V5RangePreviewResponse = await res.json();
+      if (ctrl.signal.aborted) return;
+      const target = document.getElementById('v5-editor-range-preview');
+      if (!target) return;
+
+      if (!res.ok || !data?.ok) {
+        target.innerHTML = `
+          <div class="font-mono" style="font-size: 0.68rem; color: #fca5a5; padding: 0.45rem 0.6rem; border-radius: 6px; background: rgba(127, 29, 29, 0.25); border: 1px solid rgba(248, 113, 113, 0.3);">
+            ❌ Failed to load range preview: ${escapeHtml(data?.error || `HTTP ${res.status}`)}
+          </div>
+        `;
+        return;
+      }
+
+      if (!data.start_utc && !data.end_utc) {
+        target.innerHTML = `
+          <div class="font-mono text-muted" style="font-size: 0.68rem; padding: 0.45rem 0.6rem; border-radius: 6px; background: rgba(2, 6, 23, 0.35); border: 1px solid rgba(148, 163, 184, 0.16);">
+            🖼️ Enter valid UTC dates (e.g. <code>2014-01-05 00:00:00</code>) to preview assets.
+          </div>
+        `;
+        return;
+      }
+
+      const effS = (data.start_utc || '').slice(0, 16);
+      const effE = (data.end_utc || '').slice(0, 16);
+      const sameDay = Boolean(data.start_utc && data.end_utc && data.start_utc.slice(0, 10) === data.end_utc.slice(0, 10));
+      const rangeLabel = sameDay ? `${data.start_utc!.slice(0, 10)} ${data.start_utc!.slice(11, 16)}..${data.end_utc!.slice(11, 16)}` : `${effS}..${effE}`;
+      const countLabel = data.truncated
+        ? `showing ${data.shown} of ${data.total.toLocaleString()}`
+        : `${data.total.toLocaleString()} asset${data.total === 1 ? '' : 's'}`;
+      const loadMoreBtn =
+        data.truncated && rangePreviewLimit < 240
+          ? `<button type="button" class="btn btn-xs btn-outline" id="v5-range-prev-load-more">Load 240</button>`
+          : '';
+
+      const spikes = data.timestamp_spikes || [];
+      const badDateHidden = data.bad_date_in_range_count || 0;
+      const spikesHtml = spikes.length
+        ? `
+          <div style="padding: 0.42rem 0.55rem; border-radius: 5px; background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(251, 191, 36, 0.42); display: flex; flex-direction: column; gap: 0.3rem;">
+            ${spikes
+              .map(
+                (sp, i) => `
+                  <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.45rem; flex-wrap: wrap;">
+                    <span class="font-mono" style="font-size: 0.65rem; color: #fde68a;">
+                      ⚠️ <strong>${sp.asset_count}</strong> assets share <strong>${escapeHtml(sp.minute_utc)}</strong> (${sp.camera_count} cam${sp.camera_count === 1 ? '' : 's'})${sp.sample_filenames.length ? ` · ${escapeHtml(sp.sample_filenames.slice(0, 2).join(', '))}` : ''}
+                    </span>
+                    <button type="button" class="btn btn-xs btn-amber v5-range-mark-spike" data-spike-idx="${i}" style="font-size: 0.62rem;">📅⚠️ Mark all ${sp.asset_count} Bad Date</button>
+                  </div>
+                `
+              )
+              .join('')}
+          </div>
+        `
+        : '';
+      const badDateBadge = badDateHidden > 0
+        ? `<span class="badge badge-xs badge-amber font-mono" style="font-size: 0.58rem;" title="Hidden from this range preview, Top Assets & Timeline">📅⚠️ ${badDateHidden} bad-date hidden</span>`
+        : '';
+
+      if (!data.assets.length) {
+        target.innerHTML = `
+          <div style="padding: 0.5rem 0.6rem; border-radius: 6px; background: rgba(2, 6, 23, 0.4); border: 1px solid rgba(148, 163, 184, 0.2); display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;">
+            <span class="font-mono text-muted" style="font-size: 0.68rem;">🖼️ Assets in Selected Range · <strong style="color: #cbd5e1;">0 assets</strong> ${badDateBadge}</span>
+            <span class="badge badge-xs badge-outline font-mono" style="font-size: 0.6rem;">${escapeHtml(rangeLabel)} UTC</span>
+          </div>
+        `;
+        return;
+      }
+
+      const thumbsHtml = data.assets
+        .map(a => {
+          const isInit = Boolean(initialAssetId && a.asset_id === initialAssetId);
+          const timeChip = sameDay ? (a.date_created_utc || '').slice(11, 16) : (a.date_created_utc || '').slice(5, 10);
+          const tip = `${a.original_filename} · ${a.date_created_utc} · ${a.owner_name} · ★ ${a.score_normalized.toFixed(3)}`;
+          return `
+            <div class="v5-range-prev-tile" data-aid="${escapeHtml(a.asset_id)}" title="${escapeHtml(tip)}" style="position: relative; aspect-ratio: 1; border-radius: 4px; overflow: hidden; cursor: pointer; background: rgba(15, 23, 42, 0.85); border: ${isInit ? '2px solid #34d399' : '1px solid rgba(148, 163, 184, 0.22)'};">
+              <img src="/api/media/cleanup/thumbnail/${encodeURIComponent(a.asset_id)}" alt="${escapeHtml(a.original_filename)}" loading="lazy" style="width: 100%; height: 100%; object-fit: cover; display: block;" />
+              ${a.media_type === 'video' ? '<span style="position: absolute; top: 2px; right: 2px; padding: 0 3px; border-radius: 3px; background: rgba(2,6,23,0.82); color: #e2e8f0; font-size: 0.54rem; line-height: 1.3;">🎬</span>' : ''}
+              ${timeChip ? `<span class="font-mono" style="position: absolute; bottom: 2px; left: 2px; padding: 0 3px; border-radius: 3px; background: rgba(2,6,23,0.82); color: #cbd5e1; font-size: 0.52rem; line-height: 1.35;">${escapeHtml(timeChip)}</span>` : ''}
+            </div>
+          `;
+        })
+        .join('');
+
+      target.innerHTML = `
+        <div style="padding: 0.5rem 0.6rem; border-radius: 6px; background: rgba(2, 6, 23, 0.42); border: 1px solid rgba(148, 163, 184, 0.22); display: flex; flex-direction: column; gap: 0.4rem;">
+          ${spikesHtml}
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.45rem; flex-wrap: wrap;">
+            <div style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap;">
+              <span class="font-mono" style="font-size: 0.69rem; font-weight: 600; color: #e2e8f0;">🖼️ Assets in Selected Range</span>
+              <span class="badge badge-xs badge-purple font-mono">${escapeHtml(countLabel)}</span>
+              <span class="badge badge-xs badge-outline font-mono" style="font-size: 0.59rem;">${escapeHtml(rangeLabel)} UTC</span>
+              ${badDateBadge}
+            </div>
+            ${loadMoreBtn}
+          </div>
+          <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 0.3rem; max-height: 200px; overflow-y: auto; padding-right: 2px;">
+            ${thumbsHtml}
+          </div>
+        </div>
+      `;
+
+      target.querySelectorAll<HTMLButtonElement>('.v5-range-mark-spike').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const idx = Number(btn.dataset.spikeIdx ?? '-1');
+          const sp = spikes[idx];
+          if (!sp || !sp.asset_ids.length) return;
+          if (!window.confirm(`Mark all ${sp.asset_count} assets at ${sp.minute_utc} UTC as Incorrect Date?\n\nThey will be hidden from Top Assets, Timeline, and this range preview until restored.`)) return;
+          btn.disabled = true;
+          btn.textContent = '⏳ Marking...';
+          try {
+            const mRes = await fetch('/api/media/v5/date-overrides/mark', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                asset_ids: sp.asset_ids,
+                date_status: 'incorrect_unknown',
+                reason: `Timestamp spike ${sp.minute_utc}`,
+              }),
+            });
+            const md = await mRes.json().catch(() => null);
+            if (!mRes.ok || !md?.ok) {
+              window.alert(`Failed: ${md?.error || `HTTP ${mRes.status}`}`);
+              btn.disabled = false;
+              btn.textContent = `📅⚠️ Mark all ${sp.asset_count} Bad Date`;
+              return;
+            }
+            window.dispatchEvent(new CustomEvent('v5-stories-mutated'));
+            scheduleRangePreviewFetch(dr, initialAssetId, true);
+          } catch (err: any) {
+            window.alert(`Network error: ${err?.message || 'Unknown error'}`);
+            btn.disabled = false;
+            btn.textContent = `📅⚠️ Mark all ${sp.asset_count} Bad Date`;
+          }
+        });
+      });
+
+      document.getElementById('v5-range-prev-load-more')?.addEventListener('click', () => {
+        rangePreviewLimit = 240;
+        scheduleRangePreviewFetch(dr, initialAssetId, true);
+      });
+
+      const allIds = data.assets.map(x => x.asset_id);
+      target.querySelectorAll<HTMLElement>('.v5-range-prev-tile').forEach(tile => {
+        tile.addEventListener('click', () => {
+          const aid = tile.dataset.aid || '';
+          if (!aid) return;
+          data.assets.forEach(a => {
+            upsertCandidateAssetMeta({
+              asset_id: a.asset_id,
+              original_filename: a.original_filename,
+              camera_model: a.camera_model || 'Library',
+              month: (a.date_created_utc || '').slice(0, 7),
+              date_created_utc: a.date_created_utc || '',
+              score_normalized: a.score_normalized,
+              score_quartile: '',
+              media_type: a.media_type || 'photo',
+            });
+          });
+          openCleanupPreviewModal(aid, {
+            assetIds: allIds,
+            groupLabel: `Assets in Range (${data.total.toLocaleString()})`,
+            hideMarkRemoved: true,
+          });
+        });
+      });
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || ctrl.signal.aborted) return;
+      const target = document.getElementById('v5-editor-range-preview');
+      if (target) {
+        target.innerHTML = `
+          <div class="font-mono" style="font-size: 0.68rem; color: #fca5a5; padding: 0.45rem 0.6rem; border-radius: 6px; background: rgba(127, 29, 29, 0.25); border: 1px solid rgba(248, 113, 113, 0.3);">
+            ❌ Range preview error: ${escapeHtml(err?.message || 'Network error')}
+          </div>
+        `;
+      }
+    }
+  };
+
+  if (immediate) {
+    void runFetch();
+  } else {
+    rangePreviewTimer = setTimeout(() => {
+      rangePreviewTimer = null;
+      void runFetch();
+    }, 350);
+  }
+}
 
 export interface V5EditorTabContext {
   editingStoryId: number | null;
@@ -232,6 +497,8 @@ export function renderStoryEditorTab(bodyEl: HTMLElement, ctx: V5EditorTabContex
       ${editingStoryId ? '<button type="button" class="btn btn-sm btn-red" id="v5-btn-delete-story">🗑️ Delete Story</button>' : '<span></span>'}
       <button type="button" class="btn btn-sm btn-purple" id="v5-btn-save-story">${editingStoryId ? '💾 Save Changes' : '✨ Create v5 Story'}</button>
     </div>
+
+    ${isTemporal ? '<div id="v5-editor-range-preview"></div>' : ''}
   `;
 
   bodyEl.querySelectorAll<HTMLButtonElement>('.v5-kind-btn').forEach(btn => {
@@ -261,12 +528,15 @@ export function renderStoryEditorTab(bodyEl: HTMLElement, ctx: V5EditorTabContex
   });
   document.getElementById('v5-story-start')?.addEventListener('input', e => {
     dr.start_utc = (e.target as HTMLInputElement).value;
+    scheduleRangePreviewFetch(dr, ctx.editorOpts.initialAssetId, false);
   });
   document.getElementById('v5-story-end')?.addEventListener('input', e => {
     dr.end_utc = (e.target as HTMLInputElement).value;
+    scheduleRangePreviewFetch(dr, ctx.editorOpts.initialAssetId, false);
   });
   document.getElementById('v5-story-anchor')?.addEventListener('input', e => {
     dr.anchor_utc = (e.target as HTMLInputElement).value;
+    scheduleRangePreviewFetch(dr, ctx.editorOpts.initialAssetId, false);
   });
   document.getElementById('v5-story-prec')?.addEventListener('change', e => {
     dr.date_precision = (e.target as HTMLSelectElement).value as V5StoryFormDraft['date_precision'];
@@ -366,6 +636,8 @@ export function renderStoryEditorTab(bodyEl: HTMLElement, ctx: V5EditorTabContex
   });
 
   document.getElementById('v5-btn-save-story')?.addEventListener('click', async () => {
+    const saveBtn = document.getElementById('v5-btn-save-story') as HTMLButtonElement | null;
+    if (saveBtn?.disabled) return;
     if (!dr.title.trim()) {
       ctx.setStatus('Story title is required.', 'err');
       return;
@@ -385,42 +657,55 @@ export function renderStoryEditorTab(bodyEl: HTMLElement, ctx: V5EditorTabContex
       device_filter: dr.use_all_devices ? [] : dr.device_filter,
       slots: formFieldsToSlots(dr),
     };
+    const origBtnText = saveBtn?.textContent || '';
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = editingStoryId ? '⏳ Saving...' : '⏳ Creating...';
+    }
     ctx.setStatus('Saving v5 Story...', 'muted');
-    if (editingStoryId) {
-      const res = await fetch(`/api/media/v5/stories/${editingStoryId}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const d = await res.json().catch(() => null);
-      if (!res.ok || !d?.ok) {
-        ctx.setStatus(`Save failed: ${d?.error || `HTTP ${res.status}`}`, 'err');
-        return;
+    try {
+      if (editingStoryId) {
+        const res = await fetch(`/api/media/v5/stories/${editingStoryId}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const d = await res.json().catch(() => null);
+        if (!res.ok || !d?.ok) {
+          ctx.setStatus(`Save failed: ${d?.error || `HTTP ${res.status}`}`, 'err');
+          return;
+        }
+        ctx.notifyMutated();
+        await ctx.onStorySaved(editingStoryId, false);
+      } else {
+        if (ctx.editorOpts.initialAssetId) {
+          payload.initial_asset_id = ctx.editorOpts.initialAssetId;
+          payload.initial_binding_role = dr.initial_binding_role;
+          payload.initial_asset_when_label = dr.initial_asset_when.trim();
+          payload.initial_asset_detail = dr.initial_asset_detail.trim();
+          payload.initial_provenance = ctx.editorOpts.initialProvenance || {};
+        }
+        const res = await fetch('/api/media/v5/stories', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const d = await res.json().catch(() => null);
+        if (!res.ok || !d?.ok) {
+          ctx.setStatus(`Create failed: ${d?.error || `HTTP ${res.status}`}`, 'err');
+          return;
+        }
+        const createdId = Number(d.story?.story_id || 0);
+        ctx.notifyMutated();
+        if (createdId > 0) {
+          await ctx.onStorySaved(createdId, true);
+        }
       }
-      ctx.notifyMutated();
-      await ctx.onStorySaved(editingStoryId, false);
-    } else {
-      if (ctx.editorOpts.initialAssetId) {
-        payload.initial_asset_id = ctx.editorOpts.initialAssetId;
-        payload.initial_binding_role = dr.initial_binding_role;
-        payload.initial_asset_when_label = dr.initial_asset_when.trim();
-        payload.initial_asset_detail = dr.initial_asset_detail.trim();
-        payload.initial_provenance = ctx.editorOpts.initialProvenance || {};
-      }
-      const res = await fetch('/api/media/v5/stories', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const d = await res.json().catch(() => null);
-      if (!res.ok || !d?.ok) {
-        ctx.setStatus(`Create failed: ${d?.error || `HTTP ${res.status}`}`, 'err');
-        return;
-      }
-      const createdId = Number(d.story?.story_id || 0);
-      ctx.notifyMutated();
-      if (createdId > 0) {
-        await ctx.onStorySaved(createdId, true);
+    } finally {
+      const liveBtn = document.getElementById('v5-btn-save-story') as HTMLButtonElement | null;
+      if (liveBtn && liveBtn === saveBtn) {
+        liveBtn.disabled = false;
+        liveBtn.textContent = origBtnText;
       }
     }
   });
@@ -437,4 +722,8 @@ export function renderStoryEditorTab(bodyEl: HTMLElement, ctx: V5EditorTabContex
     ctx.notifyMutated();
     await ctx.onStoryDeleted();
   });
+
+  if (isTemporal) {
+    scheduleRangePreviewFetch(dr, ctx.editorOpts.initialAssetId, true);
+  }
 }

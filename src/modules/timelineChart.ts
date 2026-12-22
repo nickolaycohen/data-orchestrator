@@ -17,7 +17,12 @@ import {
   type TimelineV5EventSummary,
   tokenKind,
 } from './timelineSwimlane.ts';
-import { clearV5EventPreviewCache, selectV5EventForPreview } from './v5EventAssetsPreview.ts';
+import {
+  clearV5EventPreviewCache,
+  getSelectedV5PreviewStoryId,
+  resetV5EventPreviewSelection,
+  selectV5EventForPreview,
+} from './v5EventAssetsPreview.ts';
 import {
   closeOngoingStoryDrawer,
   openOngoingStoryDrawer,
@@ -47,6 +52,7 @@ let deps: TimelineChartDeps = {
 let mediaTimelineRaw: TimelineRawRow[] = [];
 let mediaTimelineOngoing: TimelineOngoingV5Story[] = [];
 let mediaTimelineV5Events: TimelineV5EventSummary[] = [];
+let mediaTimelineBadDateCount = 0;
 let selectedOngoingStoryId: number | null = null;
 let pendingV5Snapshot: {
   v5Monthly: Record<string, { v5_events: number; v5_assets: number; v5_titles: string[] }>;
@@ -225,6 +231,31 @@ export function setupTimelineChart(initDeps: TimelineChartDeps): void {
     onOpenOngoingStory: (st) => {
       openOngoingStoryFromChart(st);
     },
+    onDeleteStory: async (sid, title, boundCount) => {
+      if (!window.confirm(`Delete v5 Story "${title}" (#${sid}, ${boundCount} bound asset${boundCount === 1 ? '' : 's'})? (All-Media & v1–v4 are untouched.)`)) return;
+      try {
+        const res = await fetch(`/api/media/v5/stories/${sid}`, { method: 'DELETE' });
+        const d = await res.json().catch(() => null);
+        if (!res.ok || !d?.ok) {
+          window.alert(`Delete failed: ${d?.error || `HTTP ${res.status}`}`);
+          return;
+        }
+        if (getSelectedV5PreviewStoryId() === sid) {
+          resetV5EventPreviewSelection();
+        } else {
+          clearV5EventPreviewCache();
+        }
+        clearTimelineDetailCache();
+        window.dispatchEvent(new CustomEvent('v5-stories-mutated'));
+        void deps.onRefreshTimeline?.();
+        const key = getSelectedPeriodKey();
+        if (isTimelineDetailOpen() && key) {
+          void loadAndRenderTimelineDetail(key);
+        }
+      } catch (err: any) {
+        window.alert(`Delete failed: ${err?.message || 'Network error'}`);
+      }
+    },
   });
 
   configureTimelineDetailDrawer({
@@ -294,14 +325,22 @@ export function setupTimelineChart(initDeps: TimelineChartDeps): void {
       hideV5EventHoverCard();
     }
   });
+
+  document.getElementById('media-timeline-bad-date-pill')?.addEventListener('click', () => {
+    void deps.onOpenBadDateTriage?.();
+  });
 }
 
 export function setMediaTimelineData(
   rows: TimelineRawRow[],
   ongoingStories?: TimelineOngoingV5Story[],
-  v5Events?: TimelineV5EventSummary[]
+  v5Events?: TimelineV5EventSummary[],
+  badDateCount?: number
 ): void {
   mediaTimelineRaw = Array.isArray(rows) ? rows : [];
+  if (typeof badDateCount === 'number') {
+    mediaTimelineBadDateCount = badDateCount;
+  }
   if (ongoingStories !== undefined) {
     mediaTimelineOngoing = Array.isArray(ongoingStories) ? ongoingStories : [];
     if (
@@ -680,6 +719,15 @@ export function renderMediaTimelineChart(): void {
       `${ongoingCnt} Ongoing story line(s)`,
       totalV5BoundAssets > 0 ? `${totalV5BoundAssets.toLocaleString()} bound assets` : '',
     ].filter(Boolean).join(' · ');
+  }
+  const badDatePill = document.getElementById('media-timeline-bad-date-pill');
+  if (badDatePill) {
+    if (mediaTimelineBadDateCount > 0) {
+      badDatePill.style.display = 'inline-flex';
+      badDatePill.textContent = `📅⚠️ Bad Date: ${mediaTimelineBadDateCount.toLocaleString()}`;
+    } else {
+      badDatePill.style.display = 'none';
+    }
   }
 
   const maxTotal = Math.max(1, ...buckets.map(b => b.total));

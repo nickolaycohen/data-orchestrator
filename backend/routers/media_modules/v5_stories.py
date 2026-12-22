@@ -31,14 +31,20 @@ from backend.routers.media_modules.v5_story_queries import (
     _safe_json_loads,
     _story_row_to_dict,
     _table_exists,
+    clear_assets_date_override,
     compute_season_label,
+    detect_timestamp_spikes_in_range,
     ensure_v5_story_tables,
+    find_duplicate_v5_story,
+    load_bad_date_overrides_map,
     load_v5_bound_asset_ids,
     load_v5_monthly_event_counts,
     load_v5_ongoing_stories,
+    load_v5_range_preview_assets,
     load_v5_stories_for_period,
     load_v5_story_badges_for_assets,
     load_v5_timeline_events,
+    mark_assets_date_override,
     normalize_utc_timestamp,
     render_v5_story_text,
     resolve_v5_story_candidates,
@@ -117,6 +123,100 @@ class V5BatchBindAssetsRequest(BaseModel):
     binding_role: str = "exclude"
 
 
+class V5MarkBadDateRequest(BaseModel):
+    asset_ids: list[str]
+    date_status: str = "incorrect_unknown"
+    reason: str = ""
+    corrected_utc: Optional[str] = None
+    corrected_precision: str = "unknown"
+
+
+class V5ClearBadDateRequest(BaseModel):
+    asset_ids: list[str]
+
+
+@router.get("/v5/date-overrides")
+def list_v5_date_overrides():
+    """List quarantined incorrect-date assets with basic metadata for later triage."""
+    conn, err = _open_rw_conn()
+    if not conn:
+        return {"ok": False, "error": err}
+    try:
+        ensure_v5_story_tables(conn)
+        has_assets = _table_exists(conn, "assets")
+        items = []
+        if has_assets:
+            rows = conn.execute(
+                """
+                SELECT ado.asset_id, ado.date_status, ado.corrected_utc, ado.corrected_precision,
+                       ado.reason, ado.marked_at_utc,
+                       COALESCE(a.original_filename, ''), COALESCE(a.date_created_utc, ''),
+                       COALESCE(NULLIF(TRIM(a.resolved_camera_model), ''), a.carrier_device, 'Unknown')
+                FROM v5_asset_date_overrides ado
+                LEFT JOIN assets a ON a.asset_id = ado.asset_id
+                ORDER BY ado.marked_at_utc DESC, ado.asset_id ASC
+                """
+            ).fetchall()
+            for aid, status, corr_utc, corr_prec, reason, marked_at, fn, dt_u, cam in rows:
+                items.append(
+                    {
+                        "asset_id": str(aid),
+                        "date_status": str(status or "incorrect_unknown"),
+                        "corrected_utc": corr_utc,
+                        "corrected_precision": str(corr_prec or "unknown"),
+                        "reason": str(reason or ""),
+                        "marked_at_utc": str(marked_at or ""),
+                        "original_filename": str(fn or aid),
+                        "date_created_utc": str(dt_u or "")[:19],
+                        "camera_model": str(cam or "Unknown"),
+                    }
+                )
+        return {"ok": True, "total": len(items), "items": items}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    finally:
+        conn.close()
+
+
+@router.post("/v5/date-overrides/mark")
+def mark_v5_date_overrides(req: V5MarkBadDateRequest):
+    conn, err = _open_rw_conn()
+    if not conn:
+        return {"ok": False, "error": err}
+    try:
+        res = mark_assets_date_override(
+            conn,
+            req.asset_ids,
+            date_status=req.date_status,
+            reason=req.reason,
+            corrected_utc=req.corrected_utc,
+            corrected_precision=req.corrected_precision,
+        )
+        if res.get("ok"):
+            conn.commit()
+        return res
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    finally:
+        conn.close()
+
+
+@router.post("/v5/date-overrides/clear")
+def clear_v5_date_overrides(req: V5ClearBadDateRequest):
+    conn, err = _open_rw_conn()
+    if not conn:
+        return {"ok": False, "error": err}
+    try:
+        res = clear_assets_date_override(conn, req.asset_ids)
+        if res.get("ok"):
+            conn.commit()
+        return res
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    finally:
+        conn.close()
+
+
 def _open_rw_conn() -> tuple[Optional[sqlite3.Connection], Optional[str]]:
     db_path = MEDIA_DB_PATH
     if not db_path or not db_path.exists():
@@ -133,6 +233,31 @@ def _open_rw_conn() -> tuple[Optional[sqlite3.Connection], Optional[str]]:
 # ---------------------------------------------------------------------------
 # FastAPI Routes
 # ---------------------------------------------------------------------------
+
+
+@router.get("/v5/range-preview")
+def get_v5_range_preview(
+    start_utc: str = "",
+    end_utc: str = "",
+    anchor_utc: str = "",
+    limit: int = 120,
+):
+    """Lightweight chronological thumbnail preview for assets inside the selected UTC range (no dedup)."""
+    conn, err = _open_rw_conn()
+    if not conn:
+        return {"ok": False, "error": err}
+    try:
+        return load_v5_range_preview_assets(
+            conn,
+            start_utc=start_utc,
+            end_utc=end_utc,
+            anchor_utc=anchor_utc,
+            limit=limit,
+        )
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    finally:
+        conn.close()
 
 
 @router.get("/v5/stories")
@@ -318,6 +443,15 @@ def create_v5_story(req: V5StoryCreateRequest):
         return {"ok": False, "error": err}
     try:
         ensure_v5_story_tables(conn)
+        dup = find_duplicate_v5_story(conn, title, kind, start_utc, end_utc, anchor_utc)
+        if dup:
+            return {
+                "ok": False,
+                "error": (
+                    f"A v5 {kind} named '{dup['title']}' already exists for this timeframe "
+                    f"(Story #{dup['story_id']}). Edit the existing story or use a distinct title/date range."
+                ),
+            }
         now_s = _now_utc_str()
         dev_filter = [e.model_dump() for e in req.device_filter if (e.owner_name or e.camera_model)]
         cur = conn.execute(
@@ -468,6 +602,28 @@ def update_v5_story(story_id: int, req: V5StoryUpdateRequest):
         eff_end = updates.get("end_utc", existing[9])
         if eff_start and eff_end and eff_start > eff_end:
             updates["start_utc"], updates["end_utc"] = eff_end, eff_start
+            eff_start, eff_end = eff_end, eff_start
+
+        eff_title = str(updates.get("title", existing[5]) or "")
+        eff_kind = str(updates.get("story_kind", existing[3]) or "event")
+        eff_anchor = updates.get("anchor_utc", existing[10])
+        dup = find_duplicate_v5_story(
+            conn,
+            eff_title,
+            eff_kind,
+            eff_start,
+            eff_end,
+            eff_anchor,
+            exclude_story_id=story_id,
+        )
+        if dup:
+            return {
+                "ok": False,
+                "error": (
+                    f"A v5 {eff_kind} named '{dup['title']}' already exists for this timeframe "
+                    f"(Story #{dup['story_id']}). Edit the existing story or use a distinct title/date range."
+                ),
+            }
 
         set_clause = ", ".join(f"{col} = ?" for col in updates)
         conn.execute(

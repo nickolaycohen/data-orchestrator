@@ -96,6 +96,8 @@ export interface RenderAssetStatusListOptions {
   activeSort?: 'score' | 'people';
   onFilterPerson?: ((personName: string) => void) | null;
   onOpenV5Story?: ((asset: TopRatedAssetStatusItem) => void) | null;
+  onMarkBadDate?: ((asset: TopRatedAssetStatusItem, btn: HTMLButtonElement) => void | Promise<void>) | null;
+  onClearBadDate?: ((asset: TopRatedAssetStatusItem, btn: HTMLButtonElement) => void | Promise<void>) | null;
   openResolveDisjointModal?: OpenResolveDisjointModalFn | null;
   focusGroupingByName?: ((momentName: string) => void) | null;
   onRefresh?: (() => void) | null;
@@ -113,6 +115,8 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
     activeSort = 'score',
     onFilterPerson = null,
     onOpenV5Story = null,
+    onMarkBadDate = null,
+    onClearBadDate = null,
     openResolveDisjointModal = null,
     focusGroupingByName = null,
     onRefresh = null,
@@ -316,9 +320,12 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
       const allMediaThirdLinePill = !showFaceInfo
         ? `<button type="button" class="badge badge-xs badge-outline font-mono pub-badge-link btn-asset-status-open-all-media" data-asset-id="${escapeHtml(a.asset_id)}" data-filename="${escapeHtml(a.original_filename)}" title="Verify &amp; open '${escapeHtml(a.original_filename)}' in All-Media.photoslibrary (Source of Truth)" style="cursor: pointer; border-color: rgba(56, 189, 248, 0.4); color: #bae6fd;">📀 All-Media ↗</button>`
         : '';
+      const badDatePill = a.bad_date_status === 'incorrect_unknown'
+        ? `<span class="badge badge-xs badge-amber font-mono" title="${escapeHtml(a.bad_date_reason || 'Marked as Incorrect Date (hidden from default Top Assets & Timeline)')}">📅⚠️ Bad Date</span>`
+        : '';
       const thirdLineHtml =
-        allMediaThirdLinePill || v5StoryPills || featuredFolderPills || pipelinePill || personalAlbumPill || featuredKindPill || assetFeaturedTagPills || orgFolders
-          ? `<div style="margin-top: 0.12rem; display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">${v5StoryPills}${featuredFolderPills}${pipelinePill}${personalAlbumPill}${featuredKindPill}${assetFeaturedTagPills}${allMediaThirdLinePill}${orgFolders}</div>`
+        allMediaThirdLinePill || badDatePill || v5StoryPills || featuredFolderPills || pipelinePill || personalAlbumPill || featuredKindPill || assetFeaturedTagPills || orgFolders
+          ? `<div style="margin-top: 0.12rem; display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">${badDatePill}${v5StoryPills}${featuredFolderPills}${pipelinePill}${personalAlbumPill}${featuredKindPill}${assetFeaturedTagPills}${allMediaThirdLinePill}${orgFolders}</div>`
           : '';
 
       const defaultPersonalAlbum = a.subevent || a.organizer_moment_name || a.moment_name || 'Unsorted';
@@ -349,12 +356,19 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
             })()
           : `<button type="button" class="btn btn-xs btn-green btn-asset-status-v5-story" data-asset-id="${escapeHtml(a.asset_id)}" title="Bind or edit v5 Timeline Story for this asset (DB-only)" style="padding: 0.18rem 0.45rem; font-size: 0.68rem;">📖 v5</button>`
         : '';
+      const badDateActionBtn = a.bad_date_status === 'incorrect_unknown'
+        ? (onClearBadDate
+            ? `<button type="button" class="btn btn-xs btn-amber btn-asset-status-clear-bad-date" data-asset-id="${escapeHtml(a.asset_id)}" title="Restore this asset back to Top Assets &amp; Timeline" style="padding: 0.18rem 0.42rem; font-size: 0.68rem;">↩️ Restore Date</button>`
+            : '')
+        : (onMarkBadDate
+            ? `<button type="button" class="btn btn-xs btn-outline btn-asset-status-mark-bad-date" data-asset-id="${escapeHtml(a.asset_id)}" title="Mark Incorrect Date (hide from Top Assets &amp; Timeline for later triage)" style="padding: 0.18rem 0.38rem; font-size: 0.68rem; border-color: rgba(251, 191, 36, 0.45); color: #fde68a;">📅⚠️</button>`
+            : '');
       const rightActionHtml =
         a.personal_album
-          ? `${v5ActionBtn}${personalActionBtn}`
+          ? `${v5ActionBtn}${personalActionBtn}${badDateActionBtn}`
           : isInCuratedMoment && targetCuratedMoment
-            ? `${v5ActionBtn}${createMomentBtn}<button type="button" class="badge badge-xs ${isTargetSubevent ? 'badge-purple' : 'badge-blue'} font-mono btn-asset-status-focus-pill" data-moment-name="${escapeHtml(targetCuratedMoment)}" title="Included in Curated assets for '${escapeHtml(targetCuratedMoment)}' — Asset Publishing disabled. Click to jump to this Moment in Moment Picker to Feature the Moment instead." style="cursor: pointer; border: none;">${isTargetSubevent ? '🌿' : '🏷️'} ${escapeHtml(targetCuratedMoment)}</button>${personalActionBtn}`
-            : `${v5ActionBtn}${createMomentBtn}<button type="button" class="btn btn-xs btn-purple btn-asset-status-publish-v4" data-mode="asset" data-asset-id="${escapeHtml(a.asset_id)}" data-moment-name="${escapeHtml(a.organizer_moment_name || a.moment_name || '')}" data-filename="${escapeHtml(a.original_filename)}" title="Open Asset Preview &amp; Tagging to confirm Featured tag and publish to Featured/[Category]" style="padding: 0.18rem 0.48rem; font-size: 0.68rem;">🌟 Asset Publish</button>${personalActionBtn}`;
+            ? `${v5ActionBtn}${createMomentBtn}<button type="button" class="badge badge-xs ${isTargetSubevent ? 'badge-purple' : 'badge-blue'} font-mono btn-asset-status-focus-pill" data-moment-name="${escapeHtml(targetCuratedMoment)}" title="Included in Curated assets for '${escapeHtml(targetCuratedMoment)}' — Asset Publishing disabled. Click to jump to this Moment in Moment Picker to Feature the Moment instead." style="cursor: pointer; border: none;">${isTargetSubevent ? '🌿' : '🏷️'} ${escapeHtml(targetCuratedMoment)}</button>${personalActionBtn}${badDateActionBtn}`
+            : `${v5ActionBtn}${createMomentBtn}<button type="button" class="btn btn-xs btn-purple btn-asset-status-publish-v4" data-mode="asset" data-asset-id="${escapeHtml(a.asset_id)}" data-moment-name="${escapeHtml(a.organizer_moment_name || a.moment_name || '')}" data-filename="${escapeHtml(a.original_filename)}" title="Open Asset Preview &amp; Tagging to confirm Featured tag and publish to Featured/[Category]" style="padding: 0.18rem 0.48rem; font-size: 0.68rem;">🌟 Asset Publish</button>${personalActionBtn}${badDateActionBtn}`;
 
       return `
         <div class="publish-asset-row${hasEvent || hasSub || hasUmb ? ' is-selected' : ' is-unselected-grey'}" data-asset-id="${escapeHtml(a.asset_id)}" style="justify-content: space-between; gap: 0.65rem;">
@@ -561,6 +575,26 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
       void openAssetInAllMediaPhotos(btn.dataset.assetId || '', btn.dataset.filename || '', btn);
     });
   });
+
+  if (onMarkBadDate) {
+    listEl.querySelectorAll<HTMLButtonElement>('.btn-asset-status-mark-bad-date').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const aid = btn.dataset.assetId || '';
+        const item = items.find(x => x.asset_id === aid);
+        if (item) void onMarkBadDate(item, btn);
+      });
+    });
+  }
+
+  if (onClearBadDate) {
+    listEl.querySelectorAll<HTMLButtonElement>('.btn-asset-status-clear-bad-date').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const aid = btn.dataset.assetId || '';
+        const item = items.find(x => x.asset_id === aid);
+        if (item) void onClearBadDate(item, btn);
+      });
+    });
+  }
 
   listEl.querySelectorAll<HTMLButtonElement>('.btn-asset-status-open-personal').forEach(btn => {
     btn.addEventListener('click', () => {

@@ -35,6 +35,7 @@ import {
   stopTimelineVersionPolling,
 } from './modules/timelineSync.ts';
 import { expandAllGroupingsPane, fetchAllUnifiedGroupings, focusUnifiedGroupingByName } from './modules/allGroupings.ts';
+import { openMergedRankedBadDateTriage } from './modules/mergedRankedAssetsPane.ts';
 import { setPublishedMomentsData } from './modules/publishedHistory.ts';
 import { fetchExecutorMonitor, setupExecutorMonitor } from './modules/executorMonitor.ts';
 import { setupV5StoryModal } from './modules/v5StoryModal.ts';
@@ -73,6 +74,13 @@ document.addEventListener('DOMContentLoaded', () => {
     },
     openMomentModal: (momentName: string) => {
       void openResolveDisjointModal(momentName, '', { isHistoricalMoment: true });
+    },
+    onOpenBadDateTriage: () => {
+      const gTab = document.querySelector<HTMLElement>('.planner-mode-tab[data-mode-view="g"]');
+      if (gTab && !gTab.classList.contains('active')) {
+        gTab.click();
+      }
+      openMergedRankedBadDateTriage();
     },
     onRefreshTimeline: () => fetchMediaMetrics()
   });
@@ -555,7 +563,8 @@ async function fetchMediaMetrics(): Promise<void> {
       setMediaTimelineData(
         stats.timeline,
         stats.v5_ongoing_stories || [],
-        stats.v5_timeline_events || []
+        stats.v5_timeline_events || [],
+        typeof stats.bad_date_count === 'number' ? stats.bad_date_count : 0
       );
     }
 

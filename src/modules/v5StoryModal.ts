@@ -4,7 +4,7 @@ import type {
   V5StoryItem,
 } from '../types/api.ts';
 import { renderBindAssetTab } from './v5StoryBindTab.ts';
-import { renderStoryEditorTab } from './v5StoryEditorTab.ts';
+import { cancelRangePreviewFetch, renderStoryEditorTab } from './v5StoryEditorTab.ts';
 import {
   type V5AssetSeedContext,
   type V5BindingRole,
@@ -50,6 +50,16 @@ function setStatus(msg: string, tone: 'muted' | 'ok' | 'err' = 'muted'): void {
   el.style.color = tone === 'ok' ? '#6ee7b7' : tone === 'err' ? '#fca5a5' : '';
 }
 
+function resetStoryEditorState(): void {
+  cancelRangePreviewFetch();
+  editingStoryId = null;
+  editingStoryData = null;
+  editingBoundAssets = [];
+  editingCandidates = null;
+  currentEditorOpts = {};
+  storyFormDraft = createEmptyDraft();
+}
+
 function syncHeaderAndTabs(): void {
   const titleEl = document.getElementById('v5-story-modal-title');
   const tabsEl = document.getElementById('v5-story-modal-mode-tabs');
@@ -66,17 +76,31 @@ function syncHeaderAndTabs(): void {
   if (tabsEl) {
     if (currentAssetSeed) {
       tabsEl.style.display = 'inline-flex';
+      const showSeparateNewBtn = currentMode === 'story' && editingStoryId !== null;
       tabsEl.innerHTML = `
         <button type="button" class="btn btn-xs ${currentMode === 'bind' ? 'btn-purple' : 'btn-outline'}" id="v5-tab-bind">🔗 Bind Asset</button>
         <button type="button" class="btn btn-xs ${currentMode === 'story' ? 'btn-purple' : 'btn-outline'}" id="v5-tab-story">${editingStoryId ? '✏️ Edit Story' : '➕ New Story'}</button>
+        ${showSeparateNewBtn ? '<button type="button" class="btn btn-xs btn-outline" id="v5-tab-new-story">➕ New Story</button>' : ''}
       `;
       document.getElementById('v5-tab-bind')?.addEventListener('click', () => {
         currentMode = 'bind';
+        resetStoryEditorState();
         syncHeaderAndTabs();
         renderModalBody();
       });
       document.getElementById('v5-tab-story')?.addEventListener('click', () => {
+        if (currentMode !== 'story') {
+          resetStoryEditorState();
+          currentMode = 'story';
+          setStatus('Create a new v5 Timeline Event, Umbrella, Ongoing Theme, or Milestone.', 'muted');
+        }
+        syncHeaderAndTabs();
+        renderModalBody();
+      });
+      document.getElementById('v5-tab-new-story')?.addEventListener('click', () => {
+        resetStoryEditorState();
         currentMode = 'story';
+        setStatus('Create a new v5 Timeline Event, Umbrella, Ongoing Theme, or Milestone.', 'muted');
         syncHeaderAndTabs();
         renderModalBody();
       });
@@ -101,6 +125,7 @@ export function setupV5StoryModal(): void {
 }
 
 export function closeV5StoryModal(): void {
+  cancelRangePreviewFetch();
   document.getElementById('modal-v5-story')?.classList.remove('open');
 }
 
@@ -116,9 +141,7 @@ export async function openV5AssetBindModal(
   currentAssetSeed = asset;
   currentOnMutated = onMutated || null;
   currentMode = 'bind';
-  editingStoryId = null;
-  editingStoryData = null;
-  editingCandidates = null;
+  resetStoryEditorState();
   selectedBindStoryId = null;
   editingBindWhen = computeSeasonFromUtc(asset.date_created_utc);
   editingBindDetail = '';

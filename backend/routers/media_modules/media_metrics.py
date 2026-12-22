@@ -89,6 +89,11 @@ def compute_timeline_db_version(db_path: Optional[Path]) -> dict[str, Any]:
             "SELECT COUNT(*), COALESCE(MAX(updated_at_utc), ''), COALESCE(MAX(id), 0) FROM v5_story_assets",
             (0, "", 0),
         )
+        v5_d = _fetch_one(
+            "v5_asset_date_overrides",
+            "SELECT COUNT(*), COALESCE(MAX(updated_at_utc), '') FROM v5_asset_date_overrides",
+            (0, ""),
+        )
         cm = _fetch_one(
             "curated_moments",
             "SELECT COUNT(*), COALESCE(MAX(last_pipeline_sync), '') FROM curated_moments",
@@ -116,7 +121,7 @@ def compute_timeline_db_version(db_path: Optional[Path]) -> dict[str, Any]:
         )
 
         v5_fp = hashlib.sha1(
-            json.dumps({"s": v5_s, "a": v5_a}, sort_keys=True).encode("utf-8")
+            json.dumps({"s": v5_s, "a": v5_a, "d": v5_d}, sort_keys=True).encode("utf-8")
         ).hexdigest()[:16]
         base_fp = hashlib.sha1(
             json.dumps(
@@ -490,6 +495,25 @@ def get_media_metrics():
             """
             face_timeline_join = ""
 
+        has_date_overrides = "v5_asset_date_overrides" in schema_tables
+        bad_date_join = "LEFT JOIN v5_asset_date_overrides ado ON ado.asset_id = a.asset_id" if has_date_overrides else ""
+        bad_date_where = "AND COALESCE(ado.date_status, '') != 'incorrect_unknown'" if has_date_overrides else ""
+        bad_date_count = 0
+        if has_date_overrides:
+            try:
+                bd_row = cur.execute(
+                    """
+                    SELECT COUNT(*)
+                    FROM v5_asset_date_overrides ado
+                    JOIN assets a ON a.asset_id = ado.asset_id
+                    WHERE COALESCE(a.removed_from_source, 0) = 0
+                      AND ado.date_status = 'incorrect_unknown'
+                    """
+                ).fetchone()
+                bad_date_count = int(bd_row[0] or 0) if bd_row else 0
+            except Exception:
+                bad_date_count = 0
+
         cur.execute(
             f"""
             {PUBLISHED_ASSETS_CTE}
@@ -509,8 +533,10 @@ def get_media_metrics():
             LEFT JOIN month_batches mb ON mb.month = a.month
             LEFT JOIN pub_assets pa ON pa.asset_id = a.asset_id
             {face_timeline_join}
+            {bad_date_join}
             WHERE a.month IS NOT NULL AND TRIM(a.month) != ''
               AND COALESCE(a.removed_from_source, 0) = 0
+              {bad_date_where}
             GROUP BY a.month
             ORDER BY a.month ASC
             """
@@ -587,6 +613,7 @@ def get_media_metrics():
                 "timeline": timeline_rows,
                 "v5_ongoing_stories": v5_ongoing_stories,
                 "v5_timeline_events": v5_timeline_events,
+                "bad_date_count": bad_date_count,
                 "timeline_version": compute_timeline_db_version(MEDIA_DB_PATH),
             },
             "recent_executions": recent_executions,

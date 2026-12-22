@@ -6,6 +6,7 @@ export interface V5HoverPopoverCallbacks {
   onEditStory: (storyId: number) => void;
   onZoomDates: (dMin: string, dMax: string) => void;
   onOpenOngoingStory: (story: TimelineOngoingV5Story) => void;
+  onDeleteStory?: (storyId: number, title: string, boundCount: number) => void;
 }
 
 let popoverCallbacks: V5HoverPopoverCallbacks = {
@@ -139,6 +140,7 @@ export function buildHoverV5EventCardHtml(ev: TimelineV5EventSummary, showClose:
         <button type="button" class="btn btn-xs btn-cyan tl-v5-hover-assets" data-sid="${ev.story_id}" data-dmin="${escapeHtml(ev.date_min || '')}" data-dmax="${escapeHtml(ev.date_max || ev.date_min || '')}" title="Expand &amp; preview all assets belonging to this v5 ${escapeHtml(ev.story_kind)}">🖼️ Assets</button>
         <button type="button" class="btn btn-xs btn-green tl-v5-hover-edit" data-sid="${ev.story_id}">✏️ Edit Story</button>
         ${zoomBtn}
+        <button type="button" class="btn btn-xs btn-red tl-v5-hover-delete" data-sid="${ev.story_id}" data-title="${escapeHtml(ev.title)}" data-bound="${ev.bound_assets_count || 0}" title="Delete this v5 Story (DB-only; All-Media untouched)">🗑️ Delete</button>
       </div>
     </div>
   `;
@@ -250,6 +252,19 @@ export function showV5EventHoverCardForList(
       hideV5EventHoverCard();
       if (st) {
         popoverCallbacks.onOpenOngoingStory(st);
+      }
+    });
+  });
+
+  pop.querySelectorAll<HTMLButtonElement>('.tl-v5-hover-delete').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const sid = Number(btn.dataset.sid || '0');
+      const title = btn.dataset.title || `Story #${sid}`;
+      const bound = Number(btn.dataset.bound || '0');
+      hideV5EventHoverCard();
+      if (sid > 0) {
+        popoverCallbacks.onDeleteStory?.(sid, title, bound);
       }
     });
   });

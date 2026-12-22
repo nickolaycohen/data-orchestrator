@@ -12,7 +12,7 @@ let mergedLoaded = false;
 let isFetchingMerged = false;
 let mergedSort: 'score' | 'people' = 'score';
 let mergedFilter: 'all' | 'assigned' | 'subevent' | 'umbrella_only' | 'unassigned' = 'all';
-let mergedPipelineFilter: 'all' | 'v5' | 'non_v5' | 'v4' | 'personal' | 'non_v4' | 'v3' | 'non_v3' = 'all';
+let mergedPipelineFilter: 'all' | 'v5' | 'non_v5' | 'v4' | 'personal' | 'non_v4' | 'v3' | 'non_v3' | 'bad_date' = 'all';
 let mergedStageFilter: 'all' | 'M500' | 'non_M500' = 'all';
 let mergedFaceFilter: 'all' | 'with_faces' | 'named' | 'unnamed' | 'no_faces' | 'scanned' = 'all';
 let mergedPerson = '';
@@ -559,6 +559,19 @@ export async function fetchMergedRankedAssets(refresh = false, offsetOverride?: 
   }
 }
 
+export function openMergedRankedBadDateTriage(): void {
+  mergedExpanded = true;
+  mergedPipelineFilter = 'bad_date';
+  mergedOffset = 0;
+  document.querySelectorAll<HTMLButtonElement>('.merged-ranked-pipeline-btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.mrPipeline === 'bad_date');
+  });
+  syncMergedPaneVisibility();
+  const pane = document.getElementById('merged-ranked-assets-pane') || document.getElementById('merged-ranked-bad-date-btn');
+  pane?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  void fetchMergedRankedAssets(true, 0);
+}
+
 export function refreshMergedRankedAssetsIfActive(): void {
   void refreshMergedPersonalOutboxSummary();
   if (mergedExpanded || mergedLoaded) {
@@ -604,6 +617,11 @@ export function renderMergedRankedAssets(data: TopRatedAssetsResponse): void {
     if (visPill) {
       const items = data.assets || [];
       visPill.textContent = `${items.length} of ${s.filtered_total.toLocaleString()} shown`;
+    }
+    const badDateBtn = document.getElementById('merged-ranked-bad-date-btn');
+    if (badDateBtn) {
+      const bdCnt = s.total_bad_date_count ?? s.bad_date_count ?? 0;
+      badDateBtn.textContent = bdCnt > 0 ? `📅⚠️ Bad Date (${bdCnt.toLocaleString()})` : '📅⚠️ Bad Date';
     }
     nextUnfeaturedLoaded = true;
     renderNextUnfeaturedBadge(s.next_unfeatured_asset ?? null, true);
@@ -652,6 +670,52 @@ export function renderMergedRankedAssets(data: TopRatedAssetsResponse): void {
           void fetchMergedRankedAssets(false);
         }
       );
+    },
+    onMarkBadDate: async (asset, btn) => {
+      btn.disabled = true;
+      try {
+        const res = await fetch('/api/media/v5/date-overrides/mark', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            asset_ids: [asset.asset_id],
+            date_status: 'incorrect_unknown',
+            reason: 'Marked from Top Assets',
+          }),
+        });
+        const d = await res.json().catch(() => null);
+        if (!res.ok || !d?.ok) {
+          alert(`Could not mark bad date: ${d?.error || `HTTP ${res.status}`}`);
+          return;
+        }
+        window.dispatchEvent(new CustomEvent('v5-stories-mutated'));
+        await fetchMergedRankedAssets(true);
+      } catch (err: any) {
+        alert(`Network error: ${err?.message || 'Unknown error'}`);
+      } finally {
+        btn.disabled = false;
+      }
+    },
+    onClearBadDate: async (asset, btn) => {
+      btn.disabled = true;
+      try {
+        const res = await fetch('/api/media/v5/date-overrides/clear', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ asset_ids: [asset.asset_id] }),
+        });
+        const d = await res.json().catch(() => null);
+        if (!res.ok || !d?.ok) {
+          alert(`Could not restore date: ${d?.error || `HTTP ${res.status}`}`);
+          return;
+        }
+        window.dispatchEvent(new CustomEvent('v5-stories-mutated'));
+        await fetchMergedRankedAssets(true);
+      } catch (err: any) {
+        alert(`Network error: ${err?.message || 'Unknown error'}`);
+      } finally {
+        btn.disabled = false;
+      }
     },
     openResolveDisjointModal: mergedOpenResolveDisjointModal,
     focusGroupingByName: mergedFocusGroupingByName,

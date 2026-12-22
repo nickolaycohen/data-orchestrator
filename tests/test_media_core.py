@@ -888,6 +888,125 @@ class TestV5Stories(unittest.TestCase):
             self.assertEqual(v2["v5_fingerprint"], v1["v5_fingerprint"])
             self.assertNotEqual(v2["fingerprint"], v1["fingerprint"])
 
+    def test_load_v5_range_preview_assets(self) -> None:
+        from backend.routers.media_modules.v5_story_queries import load_v5_range_preview_assets
+
+        conn = sqlite3.connect(":memory:")
+        try:
+            ensure_v5_story_tables(conn)
+            conn.execute(
+                """
+                CREATE TABLE assets (
+                    asset_id TEXT PRIMARY KEY,
+                    original_filename TEXT,
+                    date_created_utc TEXT,
+                    resolved_camera_model TEXT,
+                    carrier_device TEXT,
+                    aesthetic_score REAL,
+                    removed_from_source INTEGER DEFAULT 0
+                )
+                """
+            )
+            conn.executemany(
+                "INSERT INTO assets VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [
+                    ("R1", "IMG_0001.JPG", "2014-01-05 08:10:00", "DSC-T300", "", 0.80, 0),
+                    ("R2", "IMG_0002.MOV", "2014-01-05 14:20:00", "DSC-T300", "", 0.70, 0),
+                    ("R3", "IMG_0003.JPG", "2014-01-05 19:30:00", "DSC-T300", "", 0.90, 0),
+                    ("R4", "IMG_0004.JPG", "2014-01-05 20:00:00", "DSC-T300", "", 0.60, 1),
+                    ("R5", "IMG_0005.JPG", "2014-01-06 09:00:00", "DSC-T300", "", 0.75, 0),
+                ],
+            )
+
+            # Empty/invalid timestamps return ok=True with empty list
+            empty = load_v5_range_preview_assets(conn, "", "", "")
+            self.assertTrue(empty["ok"])
+            self.assertEqual(empty["total"], 0)
+            self.assertEqual(empty["assets"], [])
+
+            # Standard range excludes removed asset and respects chronological order + media_type
+            day = load_v5_range_preview_assets(conn, "2014-01-05 00:00:00", "2014-01-05 23:59:59")
+            self.assertTrue(day["ok"])
+            self.assertEqual(day["total"], 3)
+            self.assertEqual(day["shown"], 3)
+            self.assertFalse(day["truncated"])
+            self.assertEqual([a["asset_id"] for a in day["assets"]], ["R1", "R2", "R3"])
+            self.assertEqual(day["assets"][1]["media_type"], "video")
+
+            # Single anchor_utc expands to full UTC day
+            anc = load_v5_range_preview_assets(conn, anchor_utc="2014-01-06 09:00:00")
+            self.assertEqual(anc["total"], 1)
+            self.assertEqual(anc["assets"][0]["asset_id"], "R5")
+
+            # Single start_utc expands to full UTC day & limit truncates accurately
+            trunc = load_v5_range_preview_assets(conn, start_utc="2014-01-05", limit=2)
+            self.assertEqual(trunc["total"], 3)
+            self.assertEqual(trunc["shown"], 2)
+            self.assertTrue(trunc["truncated"])
+            self.assertEqual([a["asset_id"] for a in trunc["assets"]], ["R1", "R2"])
+        finally:
+            conn.close()
+
+    def test_find_duplicate_v5_story(self) -> None:
+        from backend.routers.media_modules.v5_story_queries import find_duplicate_v5_story
+
+        conn = sqlite3.connect(":memory:")
+        try:
+            ensure_v5_story_tables(conn)
+            conn.executemany(
+                """
+                INSERT INTO v5_stories (story_id, title, story_kind, timeline_significance, start_utc, end_utc, anchor_utc)
+                VALUES (?, ?, ?, 'high', ?, ?, ?)
+                """,
+                [
+                    (1, "Sokolovi at Vienna", "event", "2008-12-11 00:00:00", "2008-12-11 23:59:59", None),
+                    (2, "Vacation", "event", "2020-07-03 00:00:00", "2020-08-02 23:59:59", None),
+                    (3, "Roberto Fishing", "theme", None, None, None),
+                ],
+            )
+
+            # Case-insensitive overlapping same-day event is flagged
+            dup = find_duplicate_v5_story(
+                conn, "  sokolovi at vienna  ", "event", "2008-12-11 09:00:00", "2008-12-11 18:00:00"
+            )
+            self.assertIsNotNone(dup)
+            assert dup is not None
+            self.assertEqual(dup["story_id"], 1)
+
+            # exclude_story_id ignores self when updating
+            self.assertIsNone(
+                find_duplicate_v5_story(
+                    conn,
+                    "Sokolovi at Vienna",
+                    "event",
+                    "2008-12-11 00:00:00",
+                    "2008-12-11 23:59:59",
+                    exclude_story_id=1,
+                )
+            )
+
+            # Same title on non-overlapping dates is allowed
+            self.assertIsNone(
+                find_duplicate_v5_story(
+                    conn, "Vacation", "event", "2026-06-17 00:00:00", "2026-07-22 23:59:59"
+                )
+            )
+
+            # Overlapping range with same title is flagged
+            self.assertIsNotNone(
+                find_duplicate_v5_story(
+                    conn, "Vacation", "event", "2020-07-30 00:00:00", "2020-08-10 23:59:59"
+                )
+            )
+
+            # Ongoing theme with same title is always flagged
+            dup_theme = find_duplicate_v5_story(conn, "roberto fishing", "theme")
+            self.assertIsNotNone(dup_theme)
+            assert dup_theme is not None
+            self.assertEqual(dup_theme["story_id"], 3)
+        finally:
+            conn.close()
+
 
 class TestAllMediaLibraryGuard(unittest.TestCase):
     """Verify `_verify_all_media_active_only` library safety checks."""
@@ -1122,6 +1241,94 @@ class TestVisionSimilarityClustering(unittest.TestCase):
             self.assertEqual(s2_mem["asset_id"], "S2")
             self.assertEqual([b["story_id"] for b in s2_mem["v5_stories"]], [2])
             self.assertGreater(s2_mem["similarity_pct"], 95.0)
+        finally:
+            conn.close()
+
+
+class TestBadDateQuarantine(unittest.TestCase):
+    """Verify `v5_asset_date_overrides` quarantine, spike detection, and range/candidate filtering."""
+
+    def test_mark_load_clear_and_spike_detection(self) -> None:
+        from backend.routers.media_modules.v5_story_queries import (
+            clear_assets_date_override,
+            detect_timestamp_spikes_in_range,
+            load_bad_date_overrides_map,
+            load_v5_range_preview_assets,
+            mark_assets_date_override,
+        )
+
+        conn = sqlite3.connect(":memory:")
+        try:
+            ensure_v5_story_tables(conn)
+            conn.execute(
+                """
+                CREATE TABLE assets (
+                    asset_id TEXT PRIMARY KEY,
+                    original_filename TEXT,
+                    date_created_utc TEXT,
+                    resolved_camera_model TEXT,
+                    carrier_device TEXT,
+                    aesthetic_score REAL,
+                    removed_from_source INTEGER DEFAULT 0
+                )
+                """
+            )
+            # 16 assets sharing exact minute 2014-01-05 00:15 + 1 explicit bound + 1 normal asset
+            rows = [
+                (f"SP{i:02d}", f"Scan_{i:02d}.jpg", "2014-01-05 00:15:10", "NIKON 1 J1" if i % 2 else "DSC-T300", "", 0.80, 0)
+                for i in range(16)
+            ]
+            rows.append(("OK1", "Real.jpg", "2014-01-05 12:00:00", "iPhone", "", 0.75, 0))
+            conn.executemany("INSERT INTO assets VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
+            conn.execute(
+                """
+                INSERT INTO v5_stories (story_id, title, story_kind, timeline_significance, start_utc, end_utc)
+                VALUES (1, 'Jan 2014 Test', 'event', 'high', '2014-01-05 00:00:00', '2014-01-05 23:59:59')
+                """
+            )
+            # Explicitly bind SP00 to verify explicit bindings survive bad-date filtering in candidates
+            conn.execute(
+                "INSERT INTO v5_story_assets (story_id, asset_id, binding_role) VALUES (1, 'SP00', 'featured')"
+            )
+
+            spikes = detect_timestamp_spikes_in_range(conn, "2014-01-05 00:00:00", "2014-01-05 23:59:59", min_count=15)
+            self.assertEqual(len(spikes), 1)
+            self.assertEqual(spikes[0]["minute_utc"], "2014-01-05 00:15")
+            self.assertEqual(spikes[0]["asset_count"], 16)
+            self.assertEqual(spikes[0]["camera_count"], 2)
+
+            # Mark all 16 spike assets as incorrect_unknown
+            m_res = mark_assets_date_override(
+                conn,
+                spikes[0]["asset_ids"],
+                date_status="incorrect_unknown",
+                reason="Timestamp spike 2014-01-05 00:15",
+            )
+            self.assertTrue(m_res["ok"])
+            self.assertEqual(m_res["updated_count"], 16)
+            self.assertEqual(len(load_bad_date_overrides_map(conn)), 16)
+
+            # Spike disappears, range preview shows only OK1 + bad_date_in_range_count=16
+            self.assertEqual(
+                detect_timestamp_spikes_in_range(conn, "2014-01-05 00:00:00", "2014-01-05 23:59:59", min_count=15),
+                [],
+            )
+            prev = load_v5_range_preview_assets(conn, "2014-01-05 00:00:00", "2014-01-05 23:59:59")
+            self.assertEqual(prev["total"], 1)
+            self.assertEqual(prev["bad_date_in_range_count"], 16)
+            self.assertEqual([a["asset_id"] for a in prev["assets"]], ["OK1"])
+
+            # v5 event candidates hide SP01..SP15 but keep explicitly bound SP00 + OK1
+            cands = resolve_v5_story_candidates(conn, 1, sort_by="score")
+            self.assertEqual(sorted(c["asset_id"] for c in cands["candidates"]), ["OK1", "SP00"])
+
+            # Clear 1 override restores it
+            c_res = clear_assets_date_override(conn, ["SP01"])
+            self.assertEqual(c_res["cleared_count"], 1)
+            self.assertEqual(len(load_bad_date_overrides_map(conn)), 15)
+            prev2 = load_v5_range_preview_assets(conn, "2014-01-05 00:00:00", "2014-01-05 23:59:59")
+            self.assertEqual(prev2["total"], 2)
+            self.assertEqual(prev2["bad_date_in_range_count"], 15)
         finally:
             conn.close()
 

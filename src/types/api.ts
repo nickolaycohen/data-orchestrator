@@ -1271,6 +1271,8 @@ export interface FaceRankedAssetItem {
   shutterfly_scope?: 'asset' | 'moment' | '';
   shutterfly_label?: string;
   v5_stories?: V5StoryBadge[];
+  bad_date_status?: string | null;
+  bad_date_reason?: string | null;
 }
 
 export interface FaceRankedAssetsResponse {
@@ -1384,6 +1386,8 @@ export interface TopRatedAssetStatusItem {
   shutterfly_scope?: 'asset' | 'moment' | '';
   shutterfly_label?: string;
   v5_stories?: V5StoryBadge[];
+  bad_date_status?: string | null;
+  bad_date_reason?: string | null;
 }
 
 export interface NextUnfeaturedAssetSummary {
@@ -1412,6 +1416,8 @@ export interface TopRatedAssetsResponse {
     subevent_count: number;
     umbrella_only_count: number;
     personal_count?: number;
+    bad_date_count?: number;
+    total_bad_date_count?: number;
     scanned_total?: number;
     with_faces_total?: number;
     named_total?: number;
@@ -1547,6 +1553,37 @@ export interface V5StoryCandidateItem {
   similarity_pct?: number;
   similarity_distance?: number;
   stack_members?: V5StoryCandidateItem[];
+}
+
+export interface V5RangePreviewAssetItem {
+  asset_id: string;
+  original_filename: string;
+  date_created_utc: string;
+  camera_model: string;
+  owner_name: string;
+  score_normalized: number;
+  media_type?: 'photo' | 'video';
+}
+
+export interface V5TimestampSpikeItem {
+  minute_utc: string;
+  asset_count: number;
+  camera_count: number;
+  sample_filenames: string[];
+  asset_ids: string[];
+}
+
+export interface V5RangePreviewResponse {
+  ok: boolean;
+  error?: string;
+  start_utc: string | null;
+  end_utc: string | null;
+  total: number;
+  shown: number;
+  truncated: boolean;
+  bad_date_in_range_count?: number;
+  timestamp_spikes?: V5TimestampSpikeItem[];
+  assets: V5RangePreviewAssetItem[];
 }
 
 export interface V5StoryCandidatesResponse {
