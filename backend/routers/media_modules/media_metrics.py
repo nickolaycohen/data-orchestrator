@@ -12,11 +12,15 @@ from backend.config import get_db_connection
 
 router = APIRouter()
 
-from backend.routers import media as _media_mod
 from backend.routers.media_modules.db_helpers import (
     PUBLISHED_ASSETS_CTE,
     get_schema_capabilities,
 )
+from backend.routers.media_modules.media_core import (
+    MEDIA_DB_PATH,
+    _ensure_published_url_schema,
+)
+from backend.routers.media_modules.tag_helpers import _load_moment_tagging_status_map
 
 _timeline_version_cache: dict[str, Any] = {"path": "", "stat": None, "payload": None}
 
@@ -140,12 +144,12 @@ def compute_timeline_db_version(db_path: Optional[Path]) -> dict[str, Any]:
 
 @router.get("/timeline/version")
 def get_timeline_version():
-    return compute_timeline_db_version(_media_mod.MEDIA_DB_PATH)
+    return compute_timeline_db_version(MEDIA_DB_PATH)
 
 
 @router.get("/timeline/v5-snapshot")
 def get_timeline_v5_snapshot():
-    conn = get_db_connection(_media_mod.MEDIA_DB_PATH)
+    conn = get_db_connection(MEDIA_DB_PATH)
     if not conn:
         return {"ok": False, "error": "Media database unavailable"}
     try:
@@ -158,7 +162,7 @@ def get_timeline_v5_snapshot():
         v5_monthly = load_v5_monthly_event_counts(conn)
         v5_ongoing_stories = load_v5_ongoing_stories(conn)
         v5_timeline_events = load_v5_timeline_events(conn)
-        ver = compute_timeline_db_version(_media_mod.MEDIA_DB_PATH)
+        ver = compute_timeline_db_version(MEDIA_DB_PATH)
         return {
             "ok": True,
             "v5_fingerprint": ver.get("v5_fingerprint", ""),
@@ -175,7 +179,7 @@ def get_timeline_v5_snapshot():
 
 @router.get("/metrics")
 def get_media_metrics():
-    conn = get_db_connection(_media_mod.MEDIA_DB_PATH)
+    conn = get_db_connection(MEDIA_DB_PATH)
     if not conn:
         return {
             "connected": False,
@@ -319,7 +323,7 @@ def get_media_metrics():
         featured_moments = [dict(r) for r in cur.fetchall()]
 
         # Published Moments History (Shutterfly & YouTube) with Normalized Scoring
-        _media_mod._ensure_published_url_schema()
+        _ensure_published_url_schema()
         published_moments = []
         published_summary = {
             "total_moments": 0,
@@ -397,7 +401,7 @@ def get_media_metrics():
                 ORDER BY avg_score DESC NULLS LAST, last_published_utc DESC, p.moment_name ASC
             """)
             pub_rows = cur.fetchall()
-            pub_tag_status_by_lc, _ = _media_mod._load_moment_tagging_status_map(cur)
+            pub_tag_status_by_lc, _ = _load_moment_tagging_status_map(cur)
             for row in pub_rows:
                 r_dict = dict(row)
                 raw_pub = r_dict.get("last_published_utc") or ""
@@ -469,7 +473,7 @@ def get_media_metrics():
         recent_triage = [dict(r) for r in cur.fetchall()]
 
         # Monthly timeline (total assets vs Google AI enriched vs Featured/Published v3/v4 assets vs Face Recognition)
-        schema_tables = get_schema_capabilities(conn, db_path=_media_mod.MEDIA_DB_PATH)["tables"]
+        schema_tables = get_schema_capabilities(conn, db_path=MEDIA_DB_PATH)["tables"]
         has_face_scan_tbl = "asset_face_scan_status" in schema_tables
         if has_face_scan_tbl:
             face_timeline_cols = """
@@ -583,7 +587,7 @@ def get_media_metrics():
                 "timeline": timeline_rows,
                 "v5_ongoing_stories": v5_ongoing_stories,
                 "v5_timeline_events": v5_timeline_events,
-                "timeline_version": compute_timeline_db_version(_media_mod.MEDIA_DB_PATH),
+                "timeline_version": compute_timeline_db_version(MEDIA_DB_PATH),
             },
             "recent_executions": recent_executions,
             "featured_moments": featured_moments,

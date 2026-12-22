@@ -12,7 +12,10 @@ from fastapi.responses import FileResponse, Response
 
 router = APIRouter()
 
-from backend.routers import media as m
+from backend.routers.media_modules.media_core import (
+    MarkRemovedRequest,
+    media_facade as m,
+)
 
 
 @router.post("/cleanup/sync-inventory")
@@ -682,7 +685,7 @@ def get_cleanup_preview(asset_id: str):
     return _placeholder_svg_response("Offline")
 
 @router.post("/cleanup/mark-removed")
-def mark_cleanup_assets_removed(req: m.MarkRemovedRequest):
+def mark_cleanup_assets_removed(req: MarkRemovedRequest):
     if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}
 

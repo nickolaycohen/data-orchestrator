@@ -10,27 +10,26 @@ from typing import Optional
 
 from pydantic import BaseModel
 
-from backend.routers import media as _m
-
-
-def _get_published_lacie_dir():
-    return _m._get_published_lacie_dir()
-
-
-def _safe_is_dir(p):
-    return _m._safe_is_dir(p)
-
-
-def _safe_path_exists(p):
-    return _m._safe_path_exists(p)
+from backend.routers.media_modules.media_core import (
+    CURATED_LACIE_DIR,
+    PUBLISHING_RECOMMENDATION_DIR,
+    VIDEO_EXTENSIONS,
+    _get_published_lacie_dir,
+    _safe_is_dir,
+    _safe_path_exists,
+)
 
 
 def _upsert_organizer_album_in_db(*args, **kwargs):
-    return _m._upsert_organizer_album_in_db(*args, **kwargs)
+    from backend.routers.media_modules.photos_library import _upsert_organizer_album_in_db as _fn
+
+    return _fn(*args, **kwargs)
 
 
 def _ensure_moment_tag_tables(*args, **kwargs):
-    return _m._ensure_moment_tag_tables(*args, **kwargs)
+    from backend.routers.media_modules.moment_tags import _ensure_moment_tag_tables as _fn
+
+    return _fn(*args, **kwargs)
 
 
 class PublishMomentRequest(BaseModel):
@@ -479,11 +478,11 @@ def _sync_publishing_recommendation_for_moment(
     selected_asset_ids: Optional[list[str]] = None,
 ) -> dict:
     """Sync /Volumes/LaCie/Media Organizer/Publishing Recommendation/<moment> from Curated/<moment> matching CLI logic."""
-    src_dir = _m.CURATED_LACIE_DIR / moment_name
+    src_dir = CURATED_LACIE_DIR / moment_name
     pub_src_dir = _get_published_lacie_dir() / moment_name
-    dest_dir = _m.PUBLISHING_RECOMMENDATION_DIR / moment_name
+    dest_dir = PUBLISHING_RECOMMENDATION_DIR / moment_name
 
-    if not _safe_path_exists(_m.PUBLISHING_RECOMMENDATION_DIR.parent):
+    if not _safe_path_exists(PUBLISHING_RECOMMENDATION_DIR.parent):
         return {
             "synced": False,
             "reason": "LaCie volume unavailable",
@@ -557,9 +556,9 @@ def _sync_publishing_recommendation_for_moment(
                 for src_m in (ca, ma):
                     if src_m and src_m.lower() != moment_name.strip().lower():
                         cand_src_dirs.extend([
-                            _m.CURATED_LACIE_DIR / src_m,
+                            CURATED_LACIE_DIR / src_m,
                             _get_published_lacie_dir() / src_m,
-                            _m.PUBLISHING_RECOMMENDATION_DIR / src_m,
+                            PUBLISHING_RECOMMENDATION_DIR / src_m,
                         ])
         except sqlite3.OperationalError:
             pass
@@ -590,8 +589,10 @@ def _sync_publishing_recommendation_for_moment(
         elif aid:
             missing_items.append((aid, fn or ""))
 
-    if missing_items and hasattr(_m, "_resolve_source_originals_map"):
-        orig_map = _m._resolve_source_originals_map(cur, [aid for aid, _ in missing_items])
+    if missing_items:
+        from backend.routers.media_modules.photos_library import _resolve_source_originals_map
+
+        orig_map = _resolve_source_originals_map(cur, [aid for aid, _ in missing_items])
         for aid, fn in missing_items:
             resolved = orig_map.get(aid)
             if not resolved:
@@ -632,7 +633,7 @@ def _sync_publishing_recommendation_for_moment(
             "expected_files": [],
         }
 
-    _m.PUBLISHING_RECOMMENDATION_DIR.mkdir(parents=True, exist_ok=True)
+    PUBLISHING_RECOMMENDATION_DIR.mkdir(parents=True, exist_ok=True)
     dest_dir.mkdir(parents=True, exist_ok=True)
 
     removed_cnt = 0
@@ -753,7 +754,7 @@ def _enrich_publish_queue_assets(
                 "asset_id": aid,
                 "filename": fn,
                 "score": round(sc, 4),
-                "media_type": "video" if ext in _m.VIDEO_EXTENSIONS else "photo",
+                "media_type": "video" if ext in VIDEO_EXTENSIONS else "photo",
                 "local_files": local_by_base.get(base, []),
                 "date_created_utc": m.get("date_created_utc", ""),
                 "file_size_bytes": m.get("file_size_bytes", 0),

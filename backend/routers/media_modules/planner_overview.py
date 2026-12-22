@@ -12,7 +12,11 @@ from backend.config import BASE_DIR
 
 router = APIRouter()
 
-from backend.routers import media as _media_mod
+from backend.routers.media_modules.media_core import (
+    MonthSelectionCreateEmptyRequest,
+    PlannerBatchActionRequest,
+    media_facade as _media_mod,
+)
 from backend.routers.media_modules.mode_m_dedup import (  # noqa: E402,F401
     _allocate_synthetic_album_pk,
     _bulk_insert_album_asset_rows_if_missing,
@@ -845,7 +849,7 @@ def get_planner_month_selection_detail(month: str, live: bool = False):
 
 
 @router.post("/planner/month-selection/create-empty")
-def create_empty_month_selection_album(req: _media_mod.MonthSelectionCreateEmptyRequest):
+def create_empty_month_selection_album(req: MonthSelectionCreateEmptyRequest):
     """Create an empty month album under Media Organizer on LaCie / Apple Photos Month Selection in Apple Photos."""
     if not _media_mod.MEDIA_DB_PATH or not _media_mod.MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}
@@ -973,7 +977,7 @@ def create_empty_month_selection_album(req: _media_mod.MonthSelectionCreateEmpty
 
 
 @router.post("/planner/batch-action")
-def execute_planner_batch_action(req: _media_mod.PlannerBatchActionRequest):
+def execute_planner_batch_action(req: PlannerBatchActionRequest):
     """Perform interactive Mode [B] batch management actions (queue batch, confirm 400->500, bypass 400->500, remove from queue)."""
     if not _media_mod.MEDIA_DB_PATH or not _media_mod.MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}

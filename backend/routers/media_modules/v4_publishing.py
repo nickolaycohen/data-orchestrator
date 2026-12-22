@@ -12,7 +12,9 @@ from fastapi import APIRouter
 
 router = APIRouter()
 
-from backend.routers import media as m
+from pydantic import BaseModel
+
+from backend.routers.media_modules.media_core import media_facade as m
 
 
 def _ensure_v4_pipeline_schema(cur: sqlite3.Cursor) -> None:
@@ -228,7 +230,7 @@ def _record_v4_featured_publishing(
     }
 
 
-class RepublishAssetV4Request(m.BaseModel):
+class RepublishAssetV4Request(BaseModel):
     asset_id: str
     moment_name: Optional[str] = None
     sync_to_photos: bool = True
@@ -526,7 +528,7 @@ def _rename_legacy_moment_in_db(
     }
 
 
-class PublishSingleV4Request(m.BaseModel):
+class PublishSingleV4Request(BaseModel):
     asset_id: str
     mode: str = "asset"  # "asset" | "moment"
     moment_name: Optional[str] = None
@@ -740,7 +742,7 @@ def publish_single_v4(req: PublishSingleV4Request):
         return {"ok": False, "error": str(e)}
 
 
-class SaveV4PublishLinksRequest(m.BaseModel):
+class SaveV4PublishLinksRequest(BaseModel):
     asset_id: str
     moment_name: Optional[str] = None
     shutterfly_url: Optional[str] = None

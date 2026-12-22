@@ -13,7 +13,13 @@ from pydantic import BaseModel
 
 router = APIRouter()
 
-from backend.routers import media as _media_mod
+from pydantic import BaseModel
+
+from backend.routers.media_modules.media_core import (
+    DisjointDetailPostRequest,
+    SaveMomentTagItem,
+    media_facade as _media_mod,
+)
 
 
 @router.get("/asset-tags/{asset_id}")
@@ -125,7 +131,7 @@ def get_single_asset_tags(asset_id: str):
         return {"ok": False, "asset_id": aid, "tags": [], "error": str(e)}
 
 
-class SingleAssetTagUpdateRequest(_media_mod.BaseModel):
+class SingleAssetTagUpdateRequest(BaseModel):
     action: str = "add"  # "add" | "remove"
     category: str = "activity"
     tag_value: str
@@ -399,7 +405,7 @@ def _ensure_moment_tag_tables(cur: sqlite3.Cursor) -> int:
 
 class SaveMomentTagsRequest(BaseModel):
     moment_name: str
-    tags: list[_media_mod.SaveMomentTagItem] = []
+    tags: list[SaveMomentTagItem] = []
     asset_ids: list[str] = []
     apply_to_folder_name: bool = False
     composed_name: Optional[str] = None
@@ -969,7 +975,7 @@ def get_disjoint_moment_detail(moment_name: str, suggested_target: str = ""):
 
 
 @router.post("/memories/disjoint-detail")
-def get_disjoint_moment_detail_post(req: _media_mod.DisjointDetailPostRequest):
+def get_disjoint_moment_detail_post(req: DisjointDetailPostRequest):
     """Return tagging/consolidation metadata for an explicit list of unassigned cluster assets."""
     return _get_disjoint_moment_detail_impl(req.moment_name, req.suggested_target, req.asset_ids)
 

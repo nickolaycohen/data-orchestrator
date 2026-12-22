@@ -23,6 +23,16 @@ import {
   openOngoingStoryDrawer,
   refreshActiveOngoingStoryDrawer,
 } from './v5OngoingStoryDrawer.ts';
+import {
+  cancelHideV5EventHoverCard,
+  configureV5HoverPopover,
+  getActiveV5HoverKey,
+  getV5EventsForBucketLabel,
+  hideV5EventHoverCard,
+  scheduleHideV5EventHoverCard,
+  setV5HoverCatalog,
+  showV5EventHoverCard,
+} from './v5HoverPopover.ts';
 import { openV5StoryEditorModal } from './v5StoryModal.ts';
 
 export { type TimelineChartDeps, type TimelineOngoingV5Story, type TimelineRawRow, type TimelineV5EventSummary };
@@ -38,8 +48,6 @@ let mediaTimelineRaw: TimelineRawRow[] = [];
 let mediaTimelineOngoing: TimelineOngoingV5Story[] = [];
 let mediaTimelineV5Events: TimelineV5EventSummary[] = [];
 let selectedOngoingStoryId: number | null = null;
-let v5HoverHideTimer: number | null = null;
-let v5HoverActiveBucketLabel: string | null = null;
 let pendingV5Snapshot: {
   v5Monthly: Record<string, { v5_events: number; v5_assets: number; v5_titles: string[] }>;
   ongoingStories: TimelineOngoingV5Story[];
@@ -114,38 +122,6 @@ function updateMainDragVisual(): void {
   }
 }
 
-function cancelHideV5EventHoverCard(): void {
-  if (v5HoverHideTimer !== null) {
-    window.clearTimeout(v5HoverHideTimer);
-    v5HoverHideTimer = null;
-  }
-}
-
-function hideV5EventHoverCard(): void {
-  cancelHideV5EventHoverCard();
-  v5HoverActiveBucketLabel = null;
-  const pop = document.getElementById('tl-v5-event-hover-popover');
-  if (pop) {
-    pop.remove();
-  }
-}
-
-function scheduleHideV5EventHoverCard(delayMs = 260): void {
-  cancelHideV5EventHoverCard();
-  v5HoverHideTimer = window.setTimeout(() => {
-    hideV5EventHoverCard();
-  }, delayMs);
-}
-
-function getEventsForBucketLabel(label: string): TimelineV5EventSummary[] {
-  if (!label || !mediaTimelineV5Events.length) return [];
-  if (label.length === 4) {
-    const prefix = `${label}-`;
-    return mediaTimelineV5Events.filter(ev => ev.months.some(m => m.startsWith(prefix)));
-  }
-  return mediaTimelineV5Events.filter(ev => ev.months.includes(label));
-}
-
 function openOngoingStoryFromChart(st: TimelineOngoingV5Story): void {
   selectedOngoingStoryId = st.story_id;
   selectedStart = null;
@@ -164,197 +140,6 @@ function openOngoingStoryFromChart(st: TimelineOngoingV5Story): void {
     onMutated: () => {
       void deps.onRefreshTimeline?.();
     },
-  });
-}
-
-function buildHoverV5EventCardHtml(ev: TimelineV5EventSummary, showClose: boolean): string {
-  const isMilestone = ev.story_kind === 'milestone';
-  const icon = isMilestone ? '🚩' : ev.story_kind === 'umbrella' ? '☂️' : '📅';
-  const badgeCls = isMilestone ? 'badge-amber' : 'badge-green';
-  const cardBorder = isMilestone ? 'rgba(245, 158, 11, 0.72)' : 'rgba(52, 211, 153, 0.65)';
-  const cardBg = isMilestone ? 'rgba(28, 25, 23, 0.98)' : 'rgba(15, 23, 42, 0.98)';
-  const thumbBorder = isMilestone ? 'rgba(251, 191, 36, 0.4)' : 'rgba(52, 211, 153, 0.35)';
-  const thumbHtml = ev.cover_asset_id
-    ? `<img src="/api/media/cleanup/thumbnail/${encodeURIComponent(ev.cover_asset_id)}" alt="" loading="lazy" style="width: 42px; height: 42px; object-fit: cover; border-radius: 4px; flex-shrink: 0; border: 1px solid ${thumbBorder};" />`
-    : '';
-  const dateRange = ev.date_min
-    ? (ev.date_max && ev.date_max !== ev.date_min ? `${ev.date_min}..${ev.date_max}` : ev.date_min)
-    : 'all time';
-  const devBadge = ev.device_filter && ev.device_filter.length
-    ? `<span class="badge badge-xs badge-cyan font-mono" title="Scoped to ${ev.device_filter.length} device/owner filter(s)">📱 ${ev.device_filter.length} dev</span>`
-    : '';
-  const closeBtn = showClose
-    ? '<button type="button" class="btn btn-xs btn-icon" id="tl-v5-hover-close" title="Close v5 Event card" style="flex-shrink: 0;">✕</button>'
-    : '';
-  const zoomBtn = ev.date_min
-    ? `<button type="button" class="btn btn-xs btn-outline tl-v5-hover-zoom" data-dmin="${escapeHtml(ev.date_min)}" data-dmax="${escapeHtml(ev.date_max || ev.date_min)}">🔍 Zoom Dates</button>`
-    : '';
-  const linkedOngoing = isMilestone
-    ? mediaTimelineOngoing.filter(o => o.since_milestone_id === ev.story_id)
-    : [];
-  const ongoingChipsHtml = linkedOngoing.length
-    ? `<div style="display: flex; align-items: center; gap: 0.28rem; flex-wrap: wrap;">${linkedOngoing
-        .map(
-          o =>
-            `<button type="button" class="btn btn-xs btn-outline tl-v5-hover-ongoing" data-ong-sid="${o.story_id}" style="border-color: rgba(45, 212, 191, 0.55); color: #99f6e4; background: rgba(20, 184, 166, 0.12);" title="Open all assets in ongoing story '${escapeHtml(o.title)}'">💫 Ongoing: ${escapeHtml(o.title)} (${o.bound_assets_count})</button>`
-        )
-        .join('')}</div>`
-    : '';
-  const hasChildren =
-    ev.story_kind === 'event' &&
-    mediaTimelineV5Events.some(c => c.parent_story_id === ev.story_id);
-  const parentBadge = hasChildren
-    ? '<span class="badge badge-xs badge-purple font-mono">☂️ parent</span>'
-    : '';
-  const rawSnippet = (ev.rendered_story || '').trim();
-  const snippet = rawSnippet.slice(0, 180);
-  return `
-    <div style="display: flex; flex-direction: column; gap: 0.4rem; padding: 0.65rem 0.72rem; border-radius: 8px; background: ${cardBg}; border: 1px solid ${cardBorder}; box-shadow: 0 12px 32px rgba(2, 6, 23, 0.85);">
-      <div style="display: flex; align-items: center; gap: 0.5rem; min-width: 0;">
-        ${thumbHtml}
-        <div style="min-width: 0; flex: 1;">
-          <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.35rem;">
-            <div style="font-size: 0.76rem; font-weight: 600; color: #f8fafc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(ev.title)}">${icon} ${escapeHtml(ev.title)}</div>
-            ${closeBtn}
-          </div>
-          <div style="display: flex; align-items: center; gap: 0.28rem; flex-wrap: wrap; margin-top: 0.16rem;">
-            <span class="badge badge-xs ${badgeCls} font-mono">v5 · ${escapeHtml(ev.story_kind)}</span>
-            ${parentBadge}
-            <span class="badge badge-xs badge-outline font-mono">${escapeHtml(dateRange)}</span>
-            <span class="font-mono text-muted" style="font-size: 0.62rem;">🔗 ${ev.bound_assets_count || 0} bound</span>
-            ${devBadge}
-          </div>
-        </div>
-      </div>
-      ${snippet ? `<div class="text-muted" style="font-size: 0.68rem; line-height: 1.38;">${escapeHtml(snippet)}${rawSnippet.length > 180 ? '…' : ''}</div>` : ''}
-      ${ongoingChipsHtml}
-      <div style="display: flex; align-items: center; gap: 0.3rem; flex-wrap: wrap;">
-        <button type="button" class="btn btn-xs btn-cyan tl-v5-hover-assets" data-sid="${ev.story_id}" data-dmin="${escapeHtml(ev.date_min || '')}" data-dmax="${escapeHtml(ev.date_max || ev.date_min || '')}" title="Expand &amp; preview all assets belonging to this v5 ${escapeHtml(ev.story_kind)}">🖼️ Assets</button>
-        <button type="button" class="btn btn-xs btn-green tl-v5-hover-edit" data-sid="${ev.story_id}">✏️ Edit Story</button>
-        ${zoomBtn}
-      </div>
-    </div>
-  `;
-}
-
-function showV5EventHoverCard(bucketLabel: string, anchorRect: DOMRect): void {
-  const rawEvents = getEventsForBucketLabel(bucketLabel);
-  if (!rawEvents.length) return;
-  showV5EventHoverCardForList(bucketLabel, rawEvents, bucketLabel, anchorRect);
-}
-
-function showV5EventHoverCardForList(
-  hoverKey: string,
-  rawEvents: TimelineV5EventSummary[],
-  fallbackBucketLabel: string,
-  anchorRect: DOMRect
-): void {
-  if (!rawEvents.length) return;
-  cancelHideV5EventHoverCard();
-
-  const parentIds = new Set<number>();
-  mediaTimelineV5Events.forEach(ev => {
-    if (ev.parent_story_id !== null && ev.parent_story_id > 0) parentIds.add(ev.parent_story_id);
-  });
-  const rankEvent = (ev: TimelineV5EventSummary): number => {
-    if (ev.story_kind === 'milestone') return 0;
-    const isParent = ev.story_kind === 'umbrella' || parentIds.has(ev.story_id);
-    if (!isParent && (ev.bound_assets_count || 0) > 0) return 1;
-    return 2;
-  };
-  const events = [...rawEvents].sort((a, b) => rankEvent(a) - rankEvent(b));
-
-  let pop = document.getElementById('tl-v5-event-hover-popover');
-  if (pop && v5HoverActiveBucketLabel === hoverKey) {
-    return;
-  }
-  if (!pop) {
-    pop = document.createElement('div');
-    pop.id = 'tl-v5-event-hover-popover';
-    pop.style.cssText = 'position: fixed; z-index: 1200; width: min(380px, calc(100vw - 24px)); max-height: 70vh; overflow-y: auto; display: flex; flex-direction: column; gap: 0.45rem; pointer-events: auto;';
-    document.body.appendChild(pop);
-    pop.addEventListener('mouseenter', cancelHideV5EventHoverCard);
-    pop.addEventListener('mouseleave', () => scheduleHideV5EventHoverCard(220));
-  }
-
-  v5HoverActiveBucketLabel = hoverKey;
-  pop.innerHTML = events.map((ev, i) => buildHoverV5EventCardHtml(ev, i === 0)).join('');
-
-  // Position below bar (or above if near bottom viewport edge), clamped horizontally
-  pop.style.left = '12px';
-  pop.style.top = '12px';
-  const popRect = pop.getBoundingClientRect();
-  const popW = Math.max(240, popRect.width || 360);
-  const popH = popRect.height || 160;
-  const preferredTop = anchorRect.bottom + 8;
-  const top = preferredTop + popH <= window.innerHeight - 12
-    ? preferredTop
-    : Math.max(12, anchorRect.top - popH - 8);
-  const centeredLeft = anchorRect.left + anchorRect.width / 2 - popW / 2;
-  const left = Math.max(12, Math.min(window.innerWidth - popW - 12, centeredLeft));
-  pop.style.left = `${Math.round(left)}px`;
-  pop.style.top = `${Math.round(top)}px`;
-
-  pop.querySelector('#tl-v5-hover-close')?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    hideV5EventHoverCard();
-  });
-
-  pop.querySelectorAll<HTMLButtonElement>('.tl-v5-hover-assets').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const sid = Number(btn.dataset.sid || '0');
-      const dMin = btn.dataset.dmin || '';
-      const dMax = btn.dataset.dmax || dMin;
-      hideV5EventHoverCard();
-      if (sid <= 0) return;
-      selectV5EventForPreview(sid, true);
-      if (dMin) {
-        applyExactDateRange(dMin, dMax, false);
-      } else {
-        selectPeriodAndZoom(fallbackBucketLabel);
-      }
-      window.setTimeout(() => {
-        document.getElementById('tl-v5-event-preview-host')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      }, 160);
-    });
-  });
-
-  pop.querySelectorAll<HTMLButtonElement>('.tl-v5-hover-edit').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const sid = Number(btn.dataset.sid || '0');
-      hideV5EventHoverCard();
-      if (sid > 0) {
-        void openV5StoryEditorModal({ storyId: sid }, () => {
-          void deps.onRefreshTimeline?.();
-        });
-      }
-    });
-  });
-
-  pop.querySelectorAll<HTMLButtonElement>('.tl-v5-hover-zoom').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const dMin = btn.dataset.dmin || '';
-      const dMax = btn.dataset.dmax || dMin;
-      hideV5EventHoverCard();
-      if (dMin) {
-        applyExactDateRange(dMin, dMax, false);
-      }
-    });
-  });
-
-  pop.querySelectorAll<HTMLButtonElement>('.tl-v5-hover-ongoing').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const ongSid = Number(btn.dataset.ongSid || '0');
-      const st = mediaTimelineOngoing.find(o => o.story_id === ongSid);
-      hideV5EventHoverCard();
-      if (st) {
-        openOngoingStoryFromChart(st);
-      }
-    });
   });
 }
 
@@ -417,18 +202,37 @@ function selectPeriodAndZoom(label: string): void {
 
 export function setupTimelineChart(initDeps: TimelineChartDeps): void {
   deps = initDeps;
+  configureV5HoverPopover({
+    onSelectEventAssets: (sid, dMin, dMax, fallbackPeriod) => {
+      selectV5EventForPreview(sid, true);
+      if (dMin) {
+        applyExactDateRange(dMin, dMax, false);
+      } else {
+        selectPeriodAndZoom(fallbackPeriod);
+      }
+      window.setTimeout(() => {
+        document.getElementById('tl-v5-event-preview-host')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 160);
+    },
+    onEditStory: (sid) => {
+      void openV5StoryEditorModal({ storyId: sid }, () => {
+        void deps.onRefreshTimeline?.();
+      });
+    },
+    onZoomDates: (dMin, dMax) => {
+      applyExactDateRange(dMin, dMax, false);
+    },
+    onOpenOngoingStory: (st) => {
+      openOngoingStoryFromChart(st);
+    },
+  });
+
   configureTimelineDetailDrawer({
     getDeps: () => deps,
     getSelectedPeriodKey,
     getZoomYear: () => zoomYear,
     onApplyExactDateRange: applyExactDateRange,
     onSelectRangeAndUpdate: selectRangeAndUpdate,
-    getV5TimelineEvents: () => mediaTimelineV5Events,
-    showV5HoverCardForEvents: (hoverKey, events, fallbackPeriod, anchorRect) => {
-      showV5EventHoverCardForList(hoverKey, events, fallbackPeriod, anchorRect);
-    },
-    scheduleHideV5HoverCard: (delayMs) => scheduleHideV5EventHoverCard(delayMs),
-    hideV5HoverCard: () => hideV5EventHoverCard(),
   });
 
   document.querySelectorAll<HTMLButtonElement>('.media-timeline-gran-btn').forEach(btn => {
@@ -482,11 +286,11 @@ export function setupTimelineChart(initDeps: TimelineChartDeps): void {
   });
 
   window.addEventListener('scroll', () => {
-    if (v5HoverActiveBucketLabel !== null) hideV5EventHoverCard();
+    if (getActiveV5HoverKey() !== null) hideV5EventHoverCard();
   }, { passive: true });
 
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && v5HoverActiveBucketLabel !== null) {
+    if (e.key === 'Escape' && getActiveV5HoverKey() !== null) {
       hideV5EventHoverCard();
     }
   });
@@ -511,6 +315,7 @@ export function setMediaTimelineData(
   if (v5Events !== undefined) {
     mediaTimelineV5Events = Array.isArray(v5Events) ? v5Events : [];
   }
+  setV5HoverCatalog(mediaTimelineV5Events, mediaTimelineOngoing);
   clearTimelineDetailCache();
   clearV5EventPreviewCache();
   renderMediaTimelineChart();
@@ -574,6 +379,7 @@ export function applyV5TimelineSnapshot(
     closeOngoingStoryDrawer();
   }
 
+  setV5HoverCatalog(mediaTimelineV5Events, mediaTimelineOngoing);
   clearTimelineDetailCache();
   clearV5EventPreviewCache();
   hideV5EventHoverCard();
@@ -793,7 +599,7 @@ export function renderMediaTimelineChart(): void {
 
   const distinctV5Titles = new Set<string>();
   const bucketV5Stats = buckets.map(b => {
-    const bucketV5 = getEventsForBucketLabel(b.label);
+    const bucketV5 = getV5EventsForBucketLabel(b.label);
     const milestones = bucketV5.filter(e => e.story_kind === 'milestone');
     const regularEvents = bucketV5.filter(e => e.story_kind !== 'milestone');
     const boundEvents = regularEvents.filter(

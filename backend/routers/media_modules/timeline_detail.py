@@ -15,6 +15,7 @@ from backend.routers.media_modules.db_helpers import (
     get_schema_capabilities,
     load_shutterfly_url_maps,
 )
+from backend.routers.media_modules.media_core import MEDIA_DB_PATH
 
 router = APIRouter()
 
@@ -328,9 +329,7 @@ def get_media_timeline_detail(
         else:
             eff_gap_hours = 24.0
 
-    from backend.routers import media as _media_mod
-
-    conn = get_db_connection(_media_mod.MEDIA_DB_PATH)
+    conn = get_db_connection(MEDIA_DB_PATH)
     if not conn:
         return {"ok": False, "error": "Media database unavailable"}
 
@@ -345,7 +344,7 @@ def get_media_timeline_detail(
             END
         """
 
-        schema_tables = get_schema_capabilities(conn, db_path=_media_mod.MEDIA_DB_PATH)["tables"]
+        schema_tables = get_schema_capabilities(conn, db_path=MEDIA_DB_PATH)["tables"]
         has_ranked_view = "ranked_assets_view" in schema_tables
         score_expr = "COALESCE(v.score_normalized, 0.0)" if has_ranked_view else "COALESCE(a.aesthetic_score, 0.0)"
         score_join = "LEFT JOIN ranked_assets_view v ON v.asset_id = a.asset_id" if has_ranked_view else ""
@@ -542,7 +541,7 @@ def get_media_timeline_detail(
                         fl.append(alb_name)
 
         # Load publications Shutterfly URLs by moment_name (best-effort)
-        moment_sf_url_by_lc, _ = load_shutterfly_url_maps(conn, db_path=_media_mod.MEDIA_DB_PATH)
+        moment_sf_url_by_lc, _ = load_shutterfly_url_maps(conn, db_path=MEDIA_DB_PATH)
         pub_urls_by_moment_lc: dict[str, str] = {
             mk: val[0] for mk, val in moment_sf_url_by_lc.items() if val and val[0]
         }

@@ -16,11 +16,16 @@ from fastapi import APIRouter
 
 router = APIRouter()
 
-from backend.routers import media as _media_mod
+from backend.routers.media_modules.media_core import (
+    CurateMomentRequest,
+    ResolveDisjointRequest,
+    media_facade as _media_mod,
+)
+from backend.routers.media_modules.publish_helpers import RemoveMomentAssetsRequest
 
 
 @router.post("/memories/resolve-disjoint")
-def resolve_disjoint_moment(req: _media_mod.ResolveDisjointRequest):
+def resolve_disjoint_moment(req: ResolveDisjointRequest):
     """Resolve a disjoint (<2 qualified assets) Moment via Merge, SkipPublishing, or Ignore."""
     if not _media_mod.MEDIA_DB_PATH or not _media_mod.MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}
@@ -922,7 +927,7 @@ def _upsert_album_and_assets_in_db(
 
 
 @router.post("/memories/remove-moment-assets")
-def remove_moment_assets_action(req: _media_mod.RemoveMomentAssetsRequest):
+def remove_moment_assets_action(req: RemoveMomentAssetsRequest):
     """Remove wrongly included asset(s) from a Media Organizer Moment / Umbrella Event, rebuilding its Media Organizer album
     with the remaining assets and restoring evicted assets to their other active All-Media Moment (or Unassigned).
     """
@@ -1155,7 +1160,7 @@ def remove_moment_assets_action(req: _media_mod.RemoveMomentAssetsRequest):
 
 
 @router.post("/memories/curate-moment")
-def curate_moment_action(req: _media_mod.CurateMomentRequest):
+def curate_moment_action(req: CurateMomentRequest):
     """Manually curate any Moment or Unassigned Grouping into Media Organizer.photoslibrary / Curated / <target_moment>
     (and optionally export to LaCie -> M400 Ready to Publish), keeping All-Media 100% read-only.
     """

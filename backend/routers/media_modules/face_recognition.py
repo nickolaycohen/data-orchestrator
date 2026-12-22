@@ -24,7 +24,7 @@ from backend.routers.media_modules.db_helpers import (
 )
 from pydantic import BaseModel
 
-from backend.routers import media as m
+from backend.routers.media_modules.media_core import MEDIA_DB_PATH, REPOS
 
 router = APIRouter()
 
@@ -51,7 +51,7 @@ def _resolve_pipeline_repo() -> Path:
     sibling = Path("/Users/nickolaycohen/dev/media-organizer-pipeline")
     if (sibling / "scripts" / "extract_faces.py").exists():
         return sibling
-    return m.REPOS["media-organizer-pipeline"]
+    return REPOS["media-organizer-pipeline"]
 
 
 def _resolve_face_paths() -> tuple[Path, Path, Path, Path]:
@@ -252,12 +252,12 @@ def _load_known_people_list(conn: sqlite3.Connection, tables: set[str]) -> list[
 
 @router.get("/faces/asset/{asset_id}")
 def get_asset_faces(asset_id: str):
-    if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
+    if not MEDIA_DB_PATH or not MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable", "faces": [], "known_people": []}
     aid = (asset_id or "").strip()
     if not aid:
         return {"ok": False, "error": "asset_id is required", "faces": [], "known_people": []}
-    conn = sqlite3.connect(f"file:{m.MEDIA_DB_PATH}?mode=ro", uri=True, timeout=10)
+    conn = sqlite3.connect(f"file:{MEDIA_DB_PATH}?mode=ro", uri=True, timeout=10)
     try:
         tables = _ensure_tables_readonly_safe(conn)
         known_people = _load_known_people_list(conn, tables)
@@ -327,14 +327,14 @@ def get_asset_faces(asset_id: str):
 
 @router.post("/faces/assign")
 def assign_face_person(req: FaceAssignRequest):
-    if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
+    if not MEDIA_DB_PATH or not MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}
     aid = (req.asset_id or "").strip()
     pname = re.sub(r"\s+", " ", (req.person_name or "").strip())
     if not aid:
         return {"ok": False, "error": "asset_id is required"}
 
-    conn = sqlite3.connect(str(m.MEDIA_DB_PATH), timeout=20)
+    conn = sqlite3.connect(str(MEDIA_DB_PATH), timeout=20)
     conn.execute("PRAGMA busy_timeout = 20000")
     try:
         tables = _ensure_tables_readonly_safe(conn)
@@ -448,8 +448,8 @@ def get_face_engine_status():
         "prototypes_count": 0,
         "unique_people_count": 0,
     }
-    if m.MEDIA_DB_PATH and m.MEDIA_DB_PATH.exists():
-        conn = sqlite3.connect(f"file:{m.MEDIA_DB_PATH}?mode=ro", uri=True, timeout=10)
+    if MEDIA_DB_PATH and MEDIA_DB_PATH.exists():
+        conn = sqlite3.connect(f"file:{MEDIA_DB_PATH}?mode=ro", uri=True, timeout=10)
         try:
             tables = _ensure_tables_readonly_safe(conn)
             try:
@@ -647,7 +647,7 @@ def get_face_ranked_assets(
     q: str = "",
 ):
     """Return InsightFace-processed photos ordered by People Rank score."""
-    if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
+    if not MEDIA_DB_PATH or not MEDIA_DB_PATH.exists():
         return {
             "ok": False,
             "error": "Media database unavailable",
@@ -675,9 +675,9 @@ def get_face_ranked_assets(
 
     from .tag_helpers import _compute_people_rank_score
 
-    conn = sqlite3.connect(f"file:{m.MEDIA_DB_PATH}?mode=ro", uri=True, timeout=15)
+    conn = sqlite3.connect(f"file:{MEDIA_DB_PATH}?mode=ro", uri=True, timeout=15)
     try:
-        tables = get_schema_capabilities(conn, db_path=m.MEDIA_DB_PATH)["tables"]
+        tables = get_schema_capabilities(conn, db_path=MEDIA_DB_PATH)["tables"]
         if "asset_face_scan_status" not in tables or "asset_faces" not in tables:
             return {
                 "ok": True,
@@ -773,7 +773,7 @@ def get_face_ranked_assets(
 
         # Load Shutterfly publication URLs (asset-level & moment-level)
         moment_sf_url_by_lc, asset_sf_url_by_aid = load_shutterfly_url_maps(
-            conn, db_path=m.MEDIA_DB_PATH
+            conn, db_path=MEDIA_DB_PATH
         )
 
         rows = conn.execute(

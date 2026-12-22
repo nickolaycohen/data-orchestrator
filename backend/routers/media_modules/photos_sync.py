@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from backend.routers import media as _media_mod
+from backend.routers.media_modules.media_core import media_facade as _media_mod
 
 _ORGANIZER_SYNC_APPLESCRIPT = r'''
 on run argv

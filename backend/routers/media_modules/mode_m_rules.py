@@ -5,11 +5,7 @@ import sqlite3
 from datetime import datetime
 from typing import Optional
 
-from backend.routers import media as _m
-
-
-def _haversine_meters(*args, **kwargs):
-    return _m._haversine_meters(*args, **kwargs)
+from backend.routers.media_modules.media_core import _haversine_meters
 
 
 DEFAULT_GROUPING_RULES = [

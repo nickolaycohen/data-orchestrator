@@ -8,6 +8,12 @@ import {
 import { openCleanupPreviewModal } from './cleanup.ts';
 import { openV5StoryEditorModal } from './v5StoryModal.ts';
 import {
+  getV5TimelineEvents,
+  hideV5EventHoverCard,
+  scheduleHideV5EventHoverCard,
+  showV5EventHoverCardForList,
+} from './v5HoverPopover.ts';
+import {
   clearV5EventPreviewCache,
   renderV5EventPreviewSectionHtml,
   selectV5EventForPreview,
@@ -35,15 +41,6 @@ export interface TimelineDrawerCallbacks {
   getZoomYear: () => string | null;
   onApplyExactDateRange: (d1: string, d2: string, keepParentDaily: boolean) => void;
   onSelectRangeAndUpdate: (startLabel: string, endLabel: string, keepZoom: boolean) => void;
-  getV5TimelineEvents?: () => TimelineV5EventSummary[];
-  showV5HoverCardForEvents?: (
-    hoverKey: string,
-    events: TimelineV5EventSummary[],
-    fallbackPeriod: string,
-    anchorRect: DOMRect
-  ) => void;
-  scheduleHideV5HoverCard?: (delayMs?: number) => void;
-  hideV5HoverCard?: () => void;
 }
 
 const MOMENT_PIPE_COLORS: Record<string, { bg: string; border: string; text: string }> = {
@@ -233,7 +230,7 @@ export async function loadAndRenderTimelineDetail(period: string): Promise<void>
 }
 
 export function closeTimelineDrawer(): void {
-  callbacks?.hideV5HoverCard?.();
+  hideV5EventHoverCard();
   isDetailOpen = false;
   resetTimelineDrawerSelection();
   const detailEl = document.getElementById('media-stats-timeline-detail');
@@ -252,7 +249,7 @@ function renderDailyMiniSvg(daily: TimelineDailyBucket[]): {
   const dayV5Map = new Map<string, TimelineV5EventSummary[]>();
   if (!daily.length) return { html: '', step: 18, svgH: 62, dayV5Map };
 
-  const v5Events = callbacks.getV5TimelineEvents?.() || [];
+  const v5Events = getV5TimelineEvents();
   const parentStoryIds = new Set<number>();
   v5Events.forEach(ev => {
     if (ev.parent_story_id !== null && ev.parent_story_id > 0) parentStoryIds.add(ev.parent_story_id);
@@ -1060,7 +1057,7 @@ function wireDrawerEvents(
     dayEl.addEventListener('mousedown', (e) => {
       if (e.button !== 0) return;
       e.preventDefault();
-      callbacks.hideV5HoverCard?.();
+      hideV5EventHoverCard();
       const idx = Number(dayEl.dataset.dayIdx || '0');
       dayDragState = { startIdx: idx, curIdx: idx, daily: dailyForBars, step: dailyRendered.step, svgH: dailyRendered.svgH };
       updateDayDragVisual();
@@ -1073,7 +1070,7 @@ function wireDrawerEvents(
       }
       const evList = dailyRendered.dayV5Map.get(dayIso);
       if (evList && evList.length > 0) {
-        callbacks.showV5HoverCardForEvents?.(
+        showV5EventHoverCardForList(
           `day:${dayIso}`,
           evList,
           dayIso,
@@ -1083,7 +1080,7 @@ function wireDrawerEvents(
     });
     dayEl.addEventListener('mouseleave', () => {
       if (dayEl.dataset.hasV5 === '1') {
-        callbacks.scheduleHideV5HoverCard?.(260);
+        scheduleHideV5EventHoverCard(260);
       }
     });
   });

@@ -7,7 +7,7 @@ import sqlite3
 from datetime import datetime
 from typing import Optional
 
-from backend.routers import media as _m
+from backend.routers.media_modules.media_core import media_facade as _m
 
 
 def _get_intake_duplicate_ids(*args, **kwargs):

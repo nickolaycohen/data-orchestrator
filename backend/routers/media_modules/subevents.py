@@ -13,11 +13,15 @@ from pydantic import BaseModel
 
 router = APIRouter()
 
-from backend.routers import media as m
+from backend.routers.media_modules.media_core import (
+    CreateSubeventRequest,
+    MarkMomentSubeventsRequest,
+    media_facade as m,
+)
 
 
 @router.post("/memories/mark-subevents")
-def mark_moment_subevents(req: m.MarkMomentSubeventsRequest):
+def mark_moment_subevents(req: MarkMomentSubeventsRequest):
     """Mark or unmark an existing Moment as containing Subevents (Umbrella Event)."""
     if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}
@@ -451,7 +455,7 @@ def get_subevent_suggestions(moment_name: str, granularity: str = "auto"):
 
 
 @router.post("/memories/create-subevent")
-def create_subevent_from_parent(req: m.CreateSubeventRequest):
+def create_subevent_from_parent(req: CreateSubeventRequest):
     """Create a sibling Subevent Moment in Media Organizer.photoslibrary/Moments/<subevent_name> linked to parent_moment."""
     if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}

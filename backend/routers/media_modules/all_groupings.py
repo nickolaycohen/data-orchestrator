@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 
 router = APIRouter()
 
-from backend.routers import media as m
+from backend.routers.media_modules.media_core import media_facade as m
 
 _perf_indexes_ensured_dbs: set[str] = set()
 _all_groupings_cache: dict = {"fp": None, "etag": None, "payload": None}

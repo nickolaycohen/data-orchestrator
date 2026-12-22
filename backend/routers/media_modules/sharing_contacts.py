@@ -13,11 +13,18 @@ from fastapi import APIRouter
 
 router = APIRouter()
 
-from backend.routers import media as m
+from pydantic import BaseModel
+
+from backend.routers.media_modules.media_core import (
+    MEDIA_DB_PATH,
+    _commit_with_retry,
+    _open_rw_media_db,
+    _planner_db_lock,
+)
 from backend.routers.media_modules.v4_publishing import _ensure_v4_pipeline_schema
 
 
-class SaveMomentShareRequest(m.BaseModel):
+class SaveMomentShareRequest(BaseModel):
     moment_name: str
     shared_with: list[str] = []
     send_notification: bool = False
@@ -82,14 +89,14 @@ def _check_recent_moment_share(cur: sqlite3.Cursor, m_name: str, album_url: str 
 @router.get("/memories/share-suggestions")
 def get_moment_share_suggestions(moment_name: str):
     """Return primary participant suggestions from the Moment and optional other subjects to share with."""
-    if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
+    if not MEDIA_DB_PATH or not MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}
     m_name = (moment_name or "").strip()
     if not m_name:
         return {"ok": False, "error": "moment_name is required"}
 
     try:
-        with contextlib.closing(m._open_ro_media_db(15.0) if hasattr(m, "_open_ro_media_db") else sqlite3.connect(str(m.MEDIA_DB_PATH), timeout=15)) as conn:
+        with contextlib.closing(sqlite3.connect(str(MEDIA_DB_PATH), timeout=15)) as conn:
             cur = conn.cursor()
             participants: list[str] = []
             seen_p_lc: set[str] = set()
@@ -209,7 +216,7 @@ def get_moment_share_suggestions(moment_name: str):
 @router.post("/memories/share")
 def save_moment_share(req: SaveMomentShareRequest):
     """Save shared recipients for a Moment."""
-    if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
+    if not MEDIA_DB_PATH or not MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}
     m_name = (req.moment_name or "").strip()
     if not m_name:
@@ -224,8 +231,8 @@ def save_moment_share(req: SaveMomentShareRequest):
             clean_recips.append(s)
 
     try:
-        with m._planner_db_lock(f"Share Moment: {m_name}"), contextlib.closing(
-            m._open_rw_media_db(30.0)
+        with _planner_db_lock(f"Share Moment: {m_name}"), contextlib.closing(
+            _open_rw_media_db(30.0)
         ) as conn:
             cur = conn.cursor()
             _ensure_v4_pipeline_schema(cur)
@@ -322,7 +329,7 @@ def save_moment_share(req: SaveMomentShareRequest):
                     except Exception as me:
                         mail_error = str(me)
 
-            m._commit_with_retry(conn)
+            _commit_with_retry(conn)
             return {
                 "ok": True,
                 "moment_name": m_name,
@@ -335,7 +342,7 @@ def save_moment_share(req: SaveMomentShareRequest):
         return {"ok": False, "error": str(e)}
 
 
-class SavePersonChannelRequest(m.BaseModel):
+class SavePersonChannelRequest(BaseModel):
     person_name: str
     email: str = ""
     phone: str = ""
@@ -367,10 +374,10 @@ def _ensure_people_channels_table(cur: sqlite3.Cursor) -> None:
 @router.get("/people/directory")
 def get_people_directory():
     """List all People/Family Member tags matched with their communication channels (email first)."""
-    if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
+    if not MEDIA_DB_PATH or not MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}
     try:
-        with contextlib.closing(m._open_rw_media_db(30.0)) as conn:
+        with contextlib.closing(_open_rw_media_db(30.0)) as conn:
             cur = conn.cursor()
             _ensure_people_channels_table(cur)
             conn.commit()
@@ -475,7 +482,7 @@ def get_people_directory():
 @router.post("/people/channel")
 def save_person_channel(req: SavePersonChannelRequest):
     """Create or update communication channels (email first) for a Person."""
-    if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
+    if not MEDIA_DB_PATH or not MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}
     p_name = re.sub(r"\s+", " ", (req.person_name or "").strip())
     if not p_name:
@@ -488,8 +495,8 @@ def save_person_channel(req: SavePersonChannelRequest):
     nts = (req.notes or "").strip()
 
     try:
-        with m._planner_db_lock(f"Save Person Channel: {p_name}"), contextlib.closing(
-            m._open_rw_media_db(30.0)
+        with _planner_db_lock(f"Save Person Channel: {p_name}"), contextlib.closing(
+            _open_rw_media_db(30.0)
         ) as conn:
             cur = conn.cursor()
             _ensure_people_channels_table(cur)
@@ -514,7 +521,7 @@ def save_person_channel(req: SavePersonChannelRequest):
                     """,
                     (p_name, em, ph, wa, oth, nts),
                 )
-            m._commit_with_retry(conn)
+            _commit_with_retry(conn)
             return {
                 "ok": True,
                 "person": {

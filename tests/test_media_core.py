@@ -13,7 +13,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import backend.routers.media  # noqa: F401 — initialize router graph before submodule imports
 from backend.routers.media_modules.db_helpers import (
     get_schema_capabilities,
     load_asset_face_maps,
@@ -905,6 +904,31 @@ class TestAllMediaLibraryGuard(unittest.TestCase):
         self.assertEqual(_verify_all_media_active_only([str(org)], src, org), (False, True))
         self.assertEqual(_verify_all_media_active_only([str(src), str(org)], src, org), (True, True))
         self.assertEqual(_verify_all_media_active_only([], src, org), (False, False))
+
+
+class TestStandaloneModuleImports(unittest.TestCase):
+    """Verify cycle-free `media_core` helpers work standalone without importing `backend.routers.media`."""
+
+    def test_media_core_pure_helpers(self) -> None:
+        from backend.routers.media_modules.media_core import (
+            _extract_file_num,
+            _haversine_meters,
+            _is_dated_moment_album,
+            _iter_id_chunks,
+            _parse_utc_dt,
+        )
+
+        self.assertEqual(list(_iter_id_chunks(["a", "b", "c", "d", "e"], size=2)), [["a", "b"], ["c", "d"], ["e"]])
+        dt = _parse_utc_dt("2026-07-15 14:30:00")
+        self.assertIsNotNone(dt)
+        assert dt is not None
+        self.assertEqual((dt.year, dt.month, dt.day, dt.hour, dt.minute), (2026, 7, 15, 14, 30))
+        self.assertAlmostEqual(_haversine_meters(40.0, -74.0, 40.0, -74.0), 0.0, places=5)
+        self.assertGreater(_haversine_meters(40.0, -74.0, 41.0, -74.0), 100_000.0)
+        self.assertEqual(_extract_file_num("IMG_7327.HEIC"), 7327)
+        self.assertIsNone(_extract_file_num("no_digits.jpg"))
+        self.assertTrue(_is_dated_moment_album("Vacation - Summer 2026"))
+        self.assertFalse(_is_dated_moment_album("Unassigned"))
 
 
 if __name__ == "__main__":

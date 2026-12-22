@@ -16,7 +16,16 @@ from fastapi import APIRouter
 
 router = APIRouter()
 
-from backend.routers import media as m
+from pydantic import BaseModel
+
+from backend.routers.media_modules.media_core import media_facade as m
+from backend.routers.media_modules.publish_helpers import (
+    ArchiveLegacyShutterflyRequest,
+    CuratePublishBatchRequest,
+    OpenCuratedFolderRequest,
+    PublishMomentRequest,
+    SyncPublishingRecRequest,
+)
 
 
 def _moment_bypasses_log_rule(cur: sqlite3.Cursor, moment_name: str) -> bool:
@@ -187,7 +196,7 @@ def get_moment_publish_info(moment_name: str):
 
 
 @router.post("/memories/curate-publish-batch")
-def curate_publish_batch_action(req: m.CuratePublishBatchRequest):
+def curate_publish_batch_action(req: CuratePublishBatchRequest):
     """Move unselected publish candidates to Moments/SkipPublishing and sync selected batch to Publishing Recommendation folder."""
     if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}
@@ -301,7 +310,7 @@ def curate_publish_batch_action(req: m.CuratePublishBatchRequest):
 
 
 @router.post("/memories/open-curated-folder")
-def open_curated_moment_folder(req: m.OpenCuratedFolderRequest):
+def open_curated_moment_folder(req: OpenCuratedFolderRequest):
     """Open Publishing Recommendation, Curated, Featured, or Published Moment folder on LaCie in macOS Finder."""
     m_name = (req.moment_name or "").strip()
     kind = (req.folder_kind or "pub_rec").strip().lower()
@@ -349,7 +358,7 @@ def open_curated_moment_folder(req: m.OpenCuratedFolderRequest):
 
 
 @router.post("/memories/sync-publishing-recommendations")
-def sync_publishing_recommendations(req: m.SyncPublishingRecRequest):
+def sync_publishing_recommendations(req: SyncPublishingRecRequest):
     """Sync Publishing Recommendation folder(s) on LaCie from Curated exports (matching CLI behavior)."""
     if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}
@@ -421,7 +430,7 @@ from backend.routers.media_modules.sharing_contacts import (  # noqa: E402, F401
 )
 
 
-class DeleteOrganizerMomentRequest(m.BaseModel):
+class DeleteOrganizerMomentRequest(BaseModel):
     moment_name: str
     sync_to_photos: bool = True
 
@@ -795,7 +804,7 @@ def _move_published_moment_to_published_folder(
 
 
 @router.post("/memories/archive-legacy-shutterfly")
-def archive_legacy_shutterfly_album(req: m.ArchiveLegacyShutterflyRequest):
+def archive_legacy_shutterfly_album(req: ArchiveLegacyShutterflyRequest):
     """Archive an existing All-Media Shutterfly link & legacy publications onto `<moment_name> [All-Media]` so `<moment_name>` can be used for the new Album."""
     if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}
@@ -899,7 +908,7 @@ def archive_legacy_shutterfly_album(req: m.ArchiveLegacyShutterflyRequest):
 
 
 @router.post("/memories/publish")
-def publish_moment_assets(req: m.PublishMomentRequest):
+def publish_moment_assets(req: PublishMomentRequest):
     """Record publication/republication of Moment assets in media_organizer.db (Shutterfly/YouTube + URLs)."""
     if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}

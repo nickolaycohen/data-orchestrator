@@ -11,6 +11,8 @@ from fastapi import APIRouter
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
+from backend.routers.media_modules.media_core import media_facade as m
+
 router = APIRouter()
 
 PRUNE_QUEUE_ALBUM_NAME = "🗑️ Prune Queue"
@@ -167,7 +169,6 @@ def _query_organizer_unalbumed_non_favorites(org_path: Path) -> dict:
 @router.get("/organizer/thumbnail/{organizer_uuid}")
 def get_organizer_thumbnail(organizer_uuid: str):
     """Serve thumbnail derivative directly from Media Organizer.photoslibrary."""
-    from backend.routers import media as m
 
     clean_uuid = (organizer_uuid or "").strip().split("/")[0]
     if not clean_uuid:
@@ -221,7 +222,6 @@ def get_organizer_thumbnail(organizer_uuid: str):
 @router.get("/organizer/prune-unalbumed/preview")
 def preview_prune_unalbumed_organizer():
     """Return all active non-favorite assets in Media Organizer.photoslibrary that do not belong to any user album."""
-    from backend.routers import media as m
 
     org_path = m._resolve_organizer_library_path()
     if not m._is_valid_photos_library(org_path):
@@ -369,7 +369,6 @@ class PruneUnalbumedExecuteRequest(BaseModel):
 @router.post("/organizer/prune-unalbumed/execute")
 def execute_prune_unalbumed_organizer(req: PruneUnalbumedExecuteRequest):
     """Stage selected unalbumed non-favorite media items into '🗑️ Prune Queue' in Media Organizer.photoslibrary."""
-    from backend.routers import media as m
 
     requested_uuids: list[str] = []
     seen: set[str] = set()

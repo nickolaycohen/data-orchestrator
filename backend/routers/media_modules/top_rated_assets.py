@@ -8,7 +8,7 @@ from fastapi import APIRouter
 
 router = APIRouter()
 
-from backend.routers import media as m
+from backend.routers.media_modules.media_core import MEDIA_DB_PATH
 
 
 _TOP_RATED_CACHE_TTL = 300.0
@@ -64,7 +64,7 @@ def _find_next_unpublished_hfp_from_rows(hfp_rows: list[dict]) -> dict | None:
 @router.get("/planner/top-rated-next-unfeatured")
 def get_top_rated_next_unfeatured(refresh: bool = False, sort_by: str = "score"):
     """Lightweight check for the first ranked asset not yet Featured (v4) or Personal."""
-    if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
+    if not MEDIA_DB_PATH or not MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}
 
     sort_mode = "people" if (sort_by or "").strip().lower() == "people" else "score"
@@ -93,10 +93,12 @@ def get_top_rated_next_unfeatured(refresh: bool = False, sort_by: str = "score")
         }
 
     try:
-        conn = sqlite3.connect(str(m.MEDIA_DB_PATH), timeout=30)
+        conn = sqlite3.connect(str(MEDIA_DB_PATH), timeout=30)
         try:
             cur = conn.cursor()
-            m._ensure_organizer_library_tables(cur)
+            from backend.routers.media_modules.photos_library import _ensure_organizer_library_tables
+
+            _ensure_organizer_library_tables(cur)
             has_zasset = bool(
                 cur.execute("SELECT 1 FROM sqlite_master WHERE name = 'ZASSET' LIMIT 1").fetchone()
             )
@@ -195,7 +197,7 @@ def get_top_rated_assets_status(
     refresh: bool = False,
 ):
     """Return top-rated assets ordered by score_normalized or People Rank with Event, Face, and Shutterfly status."""
-    if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
+    if not MEDIA_DB_PATH or not MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}
 
     now_ts = time.time()
@@ -208,11 +210,14 @@ def get_top_rated_assets_status(
         or (now_ts - float(_top_rated_assets_cache.get("ts") or 0.0) > _TOP_RATED_CACHE_TTL)
     ):
         try:
-            conn = sqlite3.connect(str(m.MEDIA_DB_PATH), timeout=30)
+            conn = sqlite3.connect(str(MEDIA_DB_PATH), timeout=30)
             try:
                 cur = conn.cursor()
-                m._ensure_organizer_library_tables(cur)
-                m._ensure_subevent_schema(cur)
+                from backend.routers.media_modules.moment_tags import _ensure_subevent_schema
+                from backend.routers.media_modules.photos_library import _ensure_organizer_library_tables
+
+                _ensure_organizer_library_tables(cur)
+                _ensure_subevent_schema(cur)
                 cm_cols_tr = {r[1] for r in cur.execute("PRAGMA table_info(curated_moments)").fetchall()}
                 cm_pv_expr = "COALESCE(cm.pipeline_version, '')" if "pipeline_version" in cm_cols_tr else "''"
                 cm_a_pv_expr = "COALESCE(cm_a.pipeline_version, '')" if "pipeline_version" in cm_cols_tr else "''"
@@ -465,9 +470,9 @@ def get_top_rated_assets_status(
                 from .db_helpers import load_asset_face_maps, load_shutterfly_url_maps
                 from .tag_helpers import _compute_people_rank_score
 
-                scanned_map, faces_by_aid = load_asset_face_maps(conn, db_path=m.MEDIA_DB_PATH)
+                scanned_map, faces_by_aid = load_asset_face_maps(conn, db_path=MEDIA_DB_PATH)
                 moment_sf_url_by_lc, asset_sf_url_by_aid = load_shutterfly_url_maps(
-                    conn, db_path=m.MEDIA_DB_PATH
+                    conn, db_path=MEDIA_DB_PATH
                 )
 
                 scanned_total = 0
@@ -713,7 +718,7 @@ def get_top_rated_assets_status(
         try:
             from .v5_stories import load_v5_bound_asset_ids
 
-            v5_fconn = sqlite3.connect(f"file:{m.MEDIA_DB_PATH}?mode=ro", uri=True, timeout=10)
+            v5_fconn = sqlite3.connect(f"file:{MEDIA_DB_PATH}?mode=ro", uri=True, timeout=10)
             try:
                 v5_bound_aids = load_v5_bound_asset_ids(v5_fconn)
             finally:
@@ -797,7 +802,7 @@ def get_top_rated_assets_status(
         try:
             from .v5_stories import load_v5_story_badges_for_assets
 
-            v5_conn = sqlite3.connect(f"file:{m.MEDIA_DB_PATH}?mode=ro", uri=True, timeout=10)
+            v5_conn = sqlite3.connect(f"file:{MEDIA_DB_PATH}?mode=ro", uri=True, timeout=10)
             try:
                 v5_map = load_v5_story_badges_for_assets(
                     v5_conn, [it["asset_id"] for it in page_slice if it.get("asset_id")]
@@ -840,16 +845,14 @@ def get_top_rated_assets_status(
 @router.get("/planner/unassigned-nearby")
 def get_unassigned_nearby_assets(asset_id: str, hours: int = 24):
     """Find unassigned assets captured within +/- `hours` of a seed asset so they can be tagged together as a Moment."""
-    from backend.routers import media as m
-
     seed_id = (asset_id or "").strip()
     if not seed_id:
         return {"ok": False, "error": "asset_id is required"}
-    if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
+    if not MEDIA_DB_PATH or not MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}
 
     safe_hours = max(1, min(168, int(hours or 24)))
-    conn = sqlite3.connect(f"file:{m.MEDIA_DB_PATH}?mode=ro", uri=True, timeout=15)
+    conn = sqlite3.connect(f"file:{MEDIA_DB_PATH}?mode=ro", uri=True, timeout=15)
     try:
         cur = conn.cursor()
         seed_row = cur.execute(
@@ -919,12 +922,10 @@ def get_historical_featured_assets(
     refresh: bool = False,
 ):
     """Return assets in 'Historical Featured Photos' and 'People Selection' with unified scoring and Event/Moment status."""
-    from backend.routers import media as m
-
-    if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
+    if not MEDIA_DB_PATH or not MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}
 
-    conn = sqlite3.connect(f"file:{m.MEDIA_DB_PATH}?mode=ro", uri=True, timeout=20)
+    conn = sqlite3.connect(f"file:{MEDIA_DB_PATH}?mode=ro", uri=True, timeout=20)
     try:
         folders_by_aid: dict[str, set[str]] = {}
         for aid, alb_nm in conn.execute(
@@ -1044,13 +1045,13 @@ def get_historical_featured_assets(
 @router.get("/planner/historical-featured-next-unpublished")
 def get_historical_featured_next_unpublished(refresh: bool = False):
     """Lightweight check for the first unpublished asset in Historical Featured Photos or People Selection."""
-    if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
+    if not MEDIA_DB_PATH or not MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}
 
     now_ts = time.time()
     cached_rows = _top_rated_assets_cache.get("rows")
 
-    conn = sqlite3.connect(f"file:{m.MEDIA_DB_PATH}?mode=ro", uri=True, timeout=20)
+    conn = sqlite3.connect(f"file:{MEDIA_DB_PATH}?mode=ro", uri=True, timeout=20)
     try:
         cur = conn.cursor()
         folders_by_aid: dict[str, set[str]] = {}

@@ -8,20 +8,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from backend.routers import media as _m
 from backend.routers.media_modules.db_helpers import connect_all_media_photos_ro
-
-
-def _execute_with_retry(*args, **kwargs):
-    return _m._execute_with_retry(*args, **kwargs)
-
-
-def _iter_id_chunks(*args, **kwargs):
-    return _m._iter_id_chunks(*args, **kwargs)
-
-
-def _parse_utc_dt(*args, **kwargs):
-    return _m._parse_utc_dt(*args, **kwargs)
+from backend.routers.media_modules.media_core import (
+    _execute_with_retry,
+    _iter_id_chunks,
+    _parse_utc_dt,
+)
+from backend.routers.media_modules.ranking_helpers import (
+    compute_people_rank_score as _compute_people_rank_score,
+)
 
 
 def _load_photos_moment_metadata(asset_ids: list[str]) -> dict:
@@ -99,26 +94,6 @@ def _load_photos_moment_metadata(asset_ids: list[str]) -> dict:
         p["short_name"] = fn if first_names.get(fn.lower(), 0) == 1 else p["name"]
     info["people"] = raw_people
     return info
-
-
-def _compute_people_rank_score(score_normalized: float, fm: Optional[dict]) -> float:
-    """Boost AI score using human face recognition metrics (named people, face count, quality, smiles)."""
-    base = float(score_normalized or 0.0)
-    if not fm:
-        return round(base, 4)
-    face_cnt = max(int(fm.get("face_count", 0) or 0), int(fm.get("named_face_count", 0) or 0))
-    named_cnt = int(fm.get("named_face_count", 0) or 0)
-    if face_cnt <= 0 and named_cnt <= 0:
-        return round(base, 4)
-    avg_qual = float(fm.get("avg_face_quality", 0.0) or 0.0)
-    smile_cnt = int(fm.get("smiling_face_count", 0) or 0)
-    closed_cnt = int(fm.get("closed_eyes_count", 0) or 0)
-    named_bonus = 0.12 * min(1.0, math.log1p(named_cnt) / math.log1p(4))
-    face_bonus = 0.08 * min(1.0, math.log1p(face_cnt) / math.log1p(6))
-    qual_bonus = 0.05 * max(0.0, min(1.0, avg_qual))
-    smile_bonus = 0.03 * (smile_cnt / max(1, face_cnt))
-    closed_penalty = 0.04 * (closed_cnt / max(1, face_cnt))
-    return round(base + named_bonus + face_bonus + qual_bonus + smile_bonus - closed_penalty, 4)
 
 
 def _load_per_asset_face_metrics(cur: sqlite3.Cursor, asset_ids: list[str]) -> dict[str, dict]:

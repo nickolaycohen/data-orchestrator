@@ -1,13 +1,12 @@
 import type { V5StoryCandidatesResponse } from '../types/api.ts';
-import {
-  computePeopleRankBreakdown,
-  escapeHtml,
-  formatPeopleRankTooltip,
-  upsertCandidateAssetMeta,
-} from '../utils/formatters.ts';
-import { openCleanupPreviewModal } from './cleanup.ts';
+import { escapeHtml } from '../utils/formatters.ts';
 import { openAssetInAllMediaPhotos } from './assetStatusList.ts';
 import type { TimelineV5Story } from './timelineSwimlane.ts';
+import {
+  renderV5CandidateCardHtml,
+  renderV5CandidatePaginationHtml,
+  wireV5CandidateThumbLightbox,
+} from './v5AssetCard.ts';
 import { openV5AssetBindModal } from './v5StoryModal.ts';
 
 let selectedStoryId: number | null = null;
@@ -127,31 +126,6 @@ async function fetchAndRenderPreview(force = false): Promise<void> {
   }
 }
 
-function buildRoleBadge(role: string | null): string {
-  if (!role) return '';
-  const cls =
-    role === 'featured'
-      ? 'badge-amber'
-      : role === 'example'
-        ? 'badge-purple'
-        : role === 'curated'
-          ? 'badge-green'
-          : role === 'exclude'
-            ? 'badge-red'
-            : 'badge-cyan';
-  const ic =
-    role === 'featured'
-      ? '🌟'
-      : role === 'example'
-        ? '💫'
-        : role === 'curated'
-          ? '✅'
-          : role === 'exclude'
-            ? '🚫'
-            : '➕';
-  return `<span class="badge badge-xs ${cls} font-mono" style="font-size: 0.58rem;">${ic} ${escapeHtml(role)}</span>`;
-}
-
 function buildPreviewInnerHtml(storiesInPeriod: TimelineV5Story[]): string {
   const activeStory =
     (selectedStoryId !== null ? storiesInPeriod.find(s => s.story_id === selectedStoryId) : undefined) ||
@@ -217,25 +191,13 @@ function buildPreviewInnerHtml(storiesInPeriod: TimelineV5Story[]): string {
       `
       : '';
 
-  const pageStart = filteredTotal > 0 ? pageOffset + 1 : 0;
-  const pageEnd = Math.min(filteredTotal, pageOffset + (data?.candidates?.length || 0));
-  const curPage = Math.floor(pageOffset / pageLimit) + 1;
-  const totalPages = Math.max(1, Math.ceil(filteredTotal / pageLimit));
-  const paginationHtml =
-    filteredTotal > pageLimit
-      ? `
-        <div class="font-mono" style="display: flex; align-items: center; justify-content: space-between; gap: 0.45rem; flex-wrap: wrap; padding: 0.26rem 0.5rem; border-radius: 5px; background: rgba(2, 6, 23, 0.35); border: 1px solid rgba(148, 163, 184, 0.16); font-size: 0.67rem;">
-          <span class="text-muted">Showing <strong>${pageStart}–${pageEnd}</strong> of <strong>${filteredTotal.toLocaleString()}</strong></span>
-          <div style="display: inline-flex; align-items: center; gap: 0.3rem;">
-            <button type="button" class="btn btn-xs btn-outline tl-v5-prev-page" data-offset="0" ${curPage <= 1 ? 'disabled' : ''}>« First</button>
-            <button type="button" class="btn btn-xs btn-outline tl-v5-prev-page" data-offset="${Math.max(0, pageOffset - pageLimit)}" ${curPage <= 1 ? 'disabled' : ''}>‹ Prev</button>
-            <span>Page <strong>${curPage}</strong> / ${totalPages}</span>
-            <button type="button" class="btn btn-xs btn-outline tl-v5-prev-page" data-offset="${pageOffset + pageLimit}" ${curPage >= totalPages ? 'disabled' : ''}>Next ›</button>
-            <button type="button" class="btn btn-xs btn-outline tl-v5-prev-page" data-offset="${(totalPages - 1) * pageLimit}" ${curPage >= totalPages ? 'disabled' : ''}>Last »</button>
-          </div>
-        </div>
-      `
-      : '';
+  const paginationHtml = renderV5CandidatePaginationHtml({
+    filteredTotal,
+    pageOffset,
+    pageLimit,
+    shownCount: data?.candidates?.length || 0,
+    btnClass: 'tl-v5-prev-page',
+  });
 
   let gridHtml = '';
   if (isLoading && !data) {
@@ -247,82 +209,21 @@ function buildPreviewInnerHtml(storiesInPeriod: TimelineV5Story[]): string {
   } else {
     gridHtml = `<div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); gap: 0.45rem;${isLoading ? ' opacity: 0.5; pointer-events: none;' : ''}">${data.candidates
       .map(a => {
-        const bd = computePeopleRankBreakdown(a);
-        const rankTip = formatPeopleRankTooltip(a);
-        const people = a.recognized_people || [];
-        const fc = Math.max(a.face_count || 0, a.named_face_count || 0);
         const isFeatured = a.binding_role === 'featured' || a.binding_role === 'example';
         const isExcluded = a.binding_role === 'exclude';
-        const isBoundHere = Boolean(a.binding_role && !isExcluded);
-        const otherStories = (a.v5_stories || []).filter(s => s.story_id !== data.story.story_id);
-        const borderCol = isFeatured
-          ? 'rgba(251, 191, 36, 0.72)'
-          : isExcluded
-            ? 'rgba(248, 113, 113, 0.45)'
-            : isBoundHere
-              ? 'rgba(52, 211, 153, 0.65)'
-              : otherStories.length > 0
-                ? 'rgba(192, 132, 252, 0.5)'
-                : 'rgba(148, 163, 184, 0.18)';
-        const faceBadge =
-          bd.hasFaces
-            ? `<span class="font-mono" style="position: absolute; bottom: 4px; left: 4px; padding: 0.06rem 0.25rem; border-radius: 3px; background: rgba(2,6,23,0.82); color: #38bdf8; font-size: 0.62rem; font-weight: 700;" title="${escapeHtml(rankTip)}">👥 ${bd.peopleRankScore.toFixed(3)}</span>`
-            : '';
-        const vidBadge =
-          a.media_type === 'video'
-            ? '<span class="font-mono" style="position: absolute; top: 4px; left: 4px; padding: 0.05rem 0.22rem; border-radius: 3px; background: rgba(2,6,23,0.8); color: #cbd5e1; font-size: 0.58rem;">🎬</span>'
-            : '';
-        let roleCorner = '';
-        if (isBoundHere) {
-          const extraIc = a.binding_role === 'featured' ? ' 🌟' : a.binding_role === 'example' ? ' 💫' : '';
-          roleCorner = `<span class="font-mono" style="position: absolute; top: 4px; right: 4px; padding: 0.08rem 0.3rem; border-radius: 4px; background: rgba(6, 78, 59, 0.92); border: 1px solid #34d399; color: #6ee7b7; font-size: 0.58rem; font-weight: 700; box-shadow: 0 2px 6px rgba(2,6,23,0.65);" title="Bound to '${escapeHtml(data.story.title)}' (${escapeHtml(a.binding_role || '')})">🔗 Bound${extraIc}</span>`;
-        } else if (isExcluded) {
-          roleCorner = `<span class="font-mono" style="position: absolute; top: 4px; right: 4px; padding: 0.08rem 0.3rem; border-radius: 4px; background: rgba(127, 29, 29, 0.92); border: 1px solid #f87171; color: #fecaca; font-size: 0.58rem; font-weight: 700; box-shadow: 0 2px 6px rgba(2,6,23,0.65);">🚫 Excl</span>`;
-        } else if (otherStories.length > 0) {
-          const otherTip = `Bound to: ${otherStories.map(os => os.title).join(', ')}`;
-          roleCorner = `<span class="font-mono" style="position: absolute; top: 4px; right: 4px; padding: 0.08rem 0.3rem; border-radius: 4px; background: rgba(88, 28, 135, 0.92); border: 1px solid #c084fc; color: #e9d5ff; font-size: 0.57rem; font-weight: 700; box-shadow: 0 2px 6px rgba(2,6,23,0.65);" title="${escapeHtml(otherTip)}">🔗 Bound (other)</span>`;
-        }
-        const boundChips: string[] = [];
-        if (isBoundHere) {
-          boundChips.push(`<span class="badge badge-xs badge-green font-mono" style="font-size: 0.57rem;">🔗 Bound · ${escapeHtml(a.binding_role || '')}</span>`);
-        }
-        otherStories.slice(0, 2).forEach(os => {
-          boundChips.push(
-            `<span class="badge badge-xs badge-purple font-mono" style="font-size: 0.57rem; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="Also bound to v5 ${escapeHtml(os.story_kind)}: ${escapeHtml(os.title)}">${os.story_kind === 'theme' ? '💫' : '📖'} ${escapeHtml(os.title)}</span>`
-          );
+        return renderV5CandidateCardHtml(a, {
+          currentStoryId: data.story.story_id,
+          currentStoryTitle: data.story.title,
+          thumbClass: 'tl-v5-prev-thumb',
+          defaultBoundBorderColor: 'rgba(52, 211, 153, 0.65)',
+          showBoundHereChip: true,
+          actionButtonsHtml: `
+            <button type="button" class="btn btn-xs ${isFeatured ? 'btn-amber' : 'btn-outline'} tl-v5-prev-feature" data-aid="${escapeHtml(a.asset_id)}" data-role="${escapeHtml(a.binding_role || '')}" style="flex: 1; padding: 0.1rem 0.28rem; font-size: 0.6rem;" title="${isFeatured ? 'Remove featured binding' : 'Bind as featured in this v5 Event'}">${isFeatured ? '✓ Feat' : '🌟 Feat'}</button>
+            <button type="button" class="btn btn-xs btn-outline tl-v5-prev-story" data-aid="${escapeHtml(a.asset_id)}" style="padding: 0.1rem 0.3rem; font-size: 0.6rem;" title="Edit v5 story details &amp; narrative">📖</button>
+            <button type="button" class="btn btn-xs btn-outline tl-v5-prev-all-media" data-aid="${escapeHtml(a.asset_id)}" data-fn="${escapeHtml(a.original_filename)}" style="padding: 0.1rem 0.28rem; font-size: 0.6rem; border-color: rgba(56, 189, 248, 0.4); color: #bae6fd;" title="Verify &amp; open '${escapeHtml(a.original_filename)}' in All-Media.photoslibrary">📀</button>
+            <button type="button" class="btn btn-xs ${isExcluded ? 'btn-red' : 'btn-outline'} tl-v5-prev-exclude" data-aid="${escapeHtml(a.asset_id)}" data-role="${escapeHtml(a.binding_role || '')}" style="padding: 0.1rem 0.28rem; font-size: 0.6rem;" title="${isExcluded ? 'Restore to event candidates' : 'Exclude from this event'}">${isExcluded ? '↩' : '🚫'}</button>
+          `,
         });
-        if (otherStories.length > 2) {
-          boundChips.push(`<span class="badge badge-xs badge-outline font-mono" style="font-size: 0.55rem;">+${otherStories.length - 2}</span>`);
-        }
-        const boundLine = boundChips.length
-          ? `<div style="display: flex; align-items: center; gap: 0.2rem; flex-wrap: wrap;">${boundChips.join('')}</div>`
-          : '';
-        const peopleLine = people.length
-          ? `<div class="font-mono" style="font-size: 0.59rem; color: #38bdf8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(people.join(', '))}">👥 ${escapeHtml(people.join(', '))}</div>`
-          : fc > 0
-            ? `<div class="font-mono" style="font-size: 0.59rem; color: #7dd3fc;">👤 ${fc} unnamed</div>`
-            : '';
-        return `
-          <div style="display: flex; flex-direction: column; gap: 0.26rem; padding: 0.36rem; border-radius: var(--radius-sm); background: rgba(30, 41, 59, 0.55); border: 1px solid ${borderCol};">
-            <div class="tl-v5-prev-thumb" data-aid="${escapeHtml(a.asset_id)}" style="position: relative; cursor: pointer; border-radius: 4px; overflow: hidden; aspect-ratio: 4/3; background: rgba(15,23,42,0.8);" title="Preview ${escapeHtml(a.original_filename)}">
-              <img src="/api/media/cleanup/thumbnail/${encodeURIComponent(a.asset_id)}" alt="${escapeHtml(a.original_filename)}" loading="lazy" style="width: 100%; height: 100%; object-fit: cover; display: block;" />
-              ${vidBadge}
-              ${roleCorner}
-              ${faceBadge}
-              <span class="font-mono" style="position: absolute; bottom: 4px; right: 4px; padding: 0.06rem 0.25rem; border-radius: 3px; background: rgba(2,6,23,0.8); color: #fbbf24; font-size: 0.62rem; font-weight: 700;">★ ${a.score_normalized.toFixed(3)}</span>
-            </div>
-            <div class="font-mono" style="font-size: 0.64rem; font-weight: 600; color: #f8fafc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(a.original_filename)}">${escapeHtml(a.original_filename)}</div>
-            <div class="font-mono text-muted" style="font-size: 0.58rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml((a.date_created_utc || '').slice(0, 16))} · ${escapeHtml(a.owner_name)}</div>
-            ${peopleLine}
-            ${boundLine}
-            <div style="display: flex; align-items: center; gap: 0.22rem; margin-top: auto;">
-              <button type="button" class="btn btn-xs ${isFeatured ? 'btn-amber' : 'btn-outline'} tl-v5-prev-feature" data-aid="${escapeHtml(a.asset_id)}" data-role="${escapeHtml(a.binding_role || '')}" style="flex: 1; padding: 0.1rem 0.28rem; font-size: 0.6rem;" title="${isFeatured ? 'Remove featured binding' : 'Bind as featured in this v5 Event'}">${isFeatured ? '✓ Feat' : '🌟 Feat'}</button>
-              <button type="button" class="btn btn-xs btn-outline tl-v5-prev-story" data-aid="${escapeHtml(a.asset_id)}" style="padding: 0.1rem 0.3rem; font-size: 0.6rem;" title="Edit v5 story details &amp; narrative">📖</button>
-              <button type="button" class="btn btn-xs btn-outline tl-v5-prev-all-media" data-aid="${escapeHtml(a.asset_id)}" data-fn="${escapeHtml(a.original_filename)}" style="padding: 0.1rem 0.28rem; font-size: 0.6rem; border-color: rgba(56, 189, 248, 0.4); color: #bae6fd;" title="Verify &amp; open '${escapeHtml(a.original_filename)}' in All-Media.photoslibrary">📀</button>
-              <button type="button" class="btn btn-xs ${isExcluded ? 'btn-red' : 'btn-outline'} tl-v5-prev-exclude" data-aid="${escapeHtml(a.asset_id)}" data-role="${escapeHtml(a.binding_role || '')}" style="padding: 0.1rem 0.28rem; font-size: 0.6rem;" title="${isExcluded ? 'Restore to event candidates' : 'Exclude from this event'}">${isExcluded ? '↩' : '🚫'}</button>
-            </div>
-          </div>
-        `;
       })
       .join('')}</div>`;
   }
@@ -464,35 +365,12 @@ function bindPreviewHostEvents(host: HTMLElement): void {
   const data = cachedResponse;
   if (!data || !data.candidates.length) return;
 
-  const visibleIds = data.candidates.map(c => c.asset_id);
-  host.querySelectorAll<HTMLElement>('.tl-v5-prev-thumb').forEach(el => {
-    el.addEventListener('click', () => {
-      const aid = el.dataset.aid || '';
-      if (!aid) return;
-      data.candidates.forEach(a => {
-        upsertCandidateAssetMeta({
-          asset_id: a.asset_id,
-          original_filename: a.original_filename,
-          camera_model: a.camera_model || 'Library',
-          month: (a.date_created_utc || '').slice(0, 7),
-          date_created_utc: a.date_created_utc || '',
-          score_normalized: a.score_normalized,
-          score_quartile: '',
-          media_type: a.media_type || 'photo',
-          face_count: a.face_count,
-          named_face_count: a.named_face_count,
-          recognized_people: a.recognized_people,
-          avg_face_quality: a.avg_face_quality,
-          people_rank_score: a.people_rank_score,
-        });
-      });
-      openCleanupPreviewModal(aid, {
-        assetIds: visibleIds,
-        groupLabel: `v5 Event · ${data.story.title}`,
-        hideMarkRemoved: true,
-      });
-    });
-  });
+  wireV5CandidateThumbLightbox(
+    host,
+    data.candidates,
+    '.tl-v5-prev-thumb',
+    `v5 Event · ${data.story.title}`
+  );
 
   host.querySelectorAll<HTMLButtonElement>('.tl-v5-prev-story').forEach(btn => {
     btn.addEventListener('click', () => {

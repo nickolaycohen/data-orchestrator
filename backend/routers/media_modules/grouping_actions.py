@@ -12,11 +12,15 @@ from pydantic import BaseModel
 
 router = APIRouter()
 
-from backend.routers import media as m
+from backend.routers.media_modules.media_core import (
+    DedupMomentGroupingRequest,
+    DismissDedupedGroupingRequest,
+    media_facade as m,
+)
 
 
 @router.post("/memories/dismiss-deduped-grouping")
-def dismiss_deduped_moment_grouping(req: m.DismissDedupedGroupingRequest):
+def dismiss_deduped_moment_grouping(req: DismissDedupedGroupingRequest):
     """Hide an already-deduplicated legacy Moment row once the user confirms it was deleted from All-Media."""
     if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}
@@ -41,7 +45,7 @@ def dismiss_deduped_moment_grouping(req: m.DismissDedupedGroupingRequest):
 
 
 @router.post("/memories/dedup-grouping")
-def dedup_moment_grouping(req: m.DedupMomentGroupingRequest):
+def dedup_moment_grouping(req: DedupMomentGroupingRequest):
     """Mark a duplicate All-Media Moment group as deduplicated into its canonical Moment in SQLite,
     merging its DB tags and publications onto the canonical Moment while leaving All-Media.photoslibrary 100% read-only
     so the UI switches the duplicate row's button to 'Remove' (linking to All-Media in Photos).

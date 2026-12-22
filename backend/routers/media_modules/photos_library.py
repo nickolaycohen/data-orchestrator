@@ -18,7 +18,10 @@ from pydantic import BaseModel
 
 router = APIRouter()
 
-from backend.routers import media as _media_mod
+from backend.routers.media_modules.media_core import (
+    CreateMomentRequest,
+    media_facade as _media_mod,
+)
 
 
 @router.get("/memories/folders")
@@ -513,7 +516,7 @@ def activate_or_create_organizer_library():
 
 
 @router.post("/memories/create-moment")
-def create_moment_via_applescript(req: _media_mod.CreateMomentRequest):
+def create_moment_via_applescript(req: CreateMomentRequest):
     """Import/add assets into a Moment album inside Media Organizer.photoslibrary (leaving All-Media 100% untouched)."""
     if not _media_mod.MEDIA_DB_PATH or not _media_mod.MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}

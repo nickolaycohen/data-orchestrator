@@ -15,7 +15,13 @@ from pydantic import BaseModel
 
 router = APIRouter()
 
-from backend.routers import media as m
+from backend.routers.media_modules.media_core import (
+    MEDIA_DB_PATH,
+    _commit_with_retry,
+    _iter_id_chunks,
+    _open_rw_media_db,
+    _planner_db_lock,
+)
 from backend.routers.media_modules import photos_sync
 from backend.routers.media_modules.db_helpers import (
     ALL_MEDIA_PHOTOS_DB_PATH as AM_PHOTOS_DB_PATH,
@@ -131,7 +137,7 @@ def _resolve_originals_with_fallback(
             am_orig_root = resolved_am_db.parent.parent / "originals"
             try:
                 try:
-                    for batch in m._iter_id_chunks(missing, 500):
+                    for batch in _iter_id_chunks(missing, 500):
                         ph = ",".join("?" for _ in batch)
                         for zu, zdir, zfn, zofn in c_am.execute(
                             f"""
@@ -786,10 +792,10 @@ def _count_pending_receipt_items(cur: sqlite3.Cursor, outbox_root: Path) -> int:
 @router.get("/personal/summary")
 def get_personal_summary():
     """Return Personal Library Branch (MBP Outbox) summary & album breakdown."""
-    if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
+    if not MEDIA_DB_PATH or not MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}
 
-    conn = sqlite3.connect(str(m.MEDIA_DB_PATH), timeout=20)
+    conn = sqlite3.connect(str(MEDIA_DB_PATH), timeout=20)
     try:
         cur = conn.cursor()
         _ensure_personal_routing_schema(cur)
@@ -862,15 +868,15 @@ def get_personal_summary():
 @router.post("/personal/route-asset")
 def route_asset_to_personal(req: RoutePersonalAssetRequest):
     """Route a single asset off v4 into Personal/[Album] (MBP Outbox)."""
-    if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
+    if not MEDIA_DB_PATH or not MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}
     aid = (req.asset_id or "").strip()
     if not aid:
         return {"ok": False, "error": "asset_id is required"}
 
     try:
-        with m._planner_db_lock(f"Route Asset to Personal: {aid}"), contextlib.closing(
-            m._open_rw_media_db(60.0)
+        with _planner_db_lock(f"Route Asset to Personal: {aid}"), contextlib.closing(
+            _open_rw_media_db(60.0)
         ) as conn:
             cur = conn.cursor()
             _ensure_personal_routing_schema(cur)
@@ -922,7 +928,7 @@ def route_asset_to_personal(req: RoutePersonalAssetRequest):
                 """,
                 (aid, target_album, src_moment, status, staged_path),
             )
-            m._commit_with_retry(conn)
+            _commit_with_retry(conn)
             _write_outbox_manifest_and_importer(cur, outbox_root)
             _invalidate_caches()
             return {
@@ -942,7 +948,7 @@ def route_asset_to_personal(req: RoutePersonalAssetRequest):
 @router.post("/personal/route-moment")
 def route_moment_to_personal(req: RoutePersonalMomentRequest):
     """Route an entire Moment (or its Curated subset) into Personal/[Album] (MBP Outbox)."""
-    if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
+    if not MEDIA_DB_PATH or not MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}
     m_name = (req.moment_name or "").strip()
     if not m_name:
@@ -952,8 +958,8 @@ def route_moment_to_personal(req: RoutePersonalMomentRequest):
     scope_mode = "curated" if (req.scope or "").strip().lower() == "curated" else "all"
 
     try:
-        with m._planner_db_lock(f"Route Moment to Personal: {m_name}"), contextlib.closing(
-            m._open_rw_media_db(60.0)
+        with _planner_db_lock(f"Route Moment to Personal: {m_name}"), contextlib.closing(
+            _open_rw_media_db(60.0)
         ) as conn:
             cur = conn.cursor()
             _ensure_personal_routing_schema(cur)
@@ -1008,7 +1014,7 @@ def route_moment_to_personal(req: RoutePersonalMomentRequest):
             # Filter out assets marked Ignore
             all_ids = [aid for aid, _ in asset_pairs]
             ignored_ids: set[str] = set()
-            for batch in m._iter_id_chunks(all_ids, 800):
+            for batch in _iter_id_chunks(all_ids, 800):
                 ph = ",".join("?" for _ in batch)
                 for (ig_id,) in cur.execute(
                     f"""
@@ -1027,7 +1033,7 @@ def route_moment_to_personal(req: RoutePersonalMomentRequest):
             all_ids = [aid for aid, _ in asset_pairs]
 
             already_imported: set[str] = set()
-            for batch in m._iter_id_chunks(all_ids, 800):
+            for batch in _iter_id_chunks(all_ids, 800):
                 ph = ",".join("?" for _ in batch)
                 for (imp_id,) in cur.execute(
                     f"SELECT asset_id FROM personal_library_routing WHERE asset_id IN ({ph}) AND status = 'imported'",
@@ -1084,7 +1090,7 @@ def route_moment_to_personal(req: RoutePersonalMomentRequest):
                 )
                 routed_count += 1
 
-            m._commit_with_retry(conn)
+            _commit_with_retry(conn)
             _write_outbox_manifest_and_importer(cur, outbox_root)
             _invalidate_caches()
 
@@ -1107,7 +1113,7 @@ def route_moment_to_personal(req: RoutePersonalMomentRequest):
 @router.post("/personal/unroute")
 def unroute_personal_assets(req: UnroutePersonalRequest):
     """Remove assets (or an entire Personal album) from personal_library_routing and optionally delete staged files."""
-    if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
+    if not MEDIA_DB_PATH or not MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}
     clean_ids = [x.strip() for x in (req.asset_ids or []) if x and x.strip()]
     alb_name = (req.album_name or "").strip()
@@ -1115,8 +1121,8 @@ def unroute_personal_assets(req: UnroutePersonalRequest):
         return {"ok": False, "error": "asset_ids or album_name is required"}
 
     try:
-        with m._planner_db_lock("Unroute Personal Assets"), contextlib.closing(
-            m._open_rw_media_db(60.0)
+        with _planner_db_lock("Unroute Personal Assets"), contextlib.closing(
+            _open_rw_media_db(60.0)
         ) as conn:
             cur = conn.cursor()
             _ensure_personal_routing_schema(cur)
@@ -1161,7 +1167,7 @@ def unroute_personal_assets(req: UnroutePersonalRequest):
                     except OSError:
                         pass
 
-            m._commit_with_retry(conn)
+            _commit_with_retry(conn)
             _write_outbox_manifest_and_importer(cur, outbox_root)
             _invalidate_caches()
             return {
@@ -1176,12 +1182,12 @@ def unroute_personal_assets(req: UnroutePersonalRequest):
 @router.post("/personal/reconcile-imported")
 def reconcile_personal_imported(req: ReconcilePersonalRequest):
     """Mark Personal assets as imported using <OUTBOX>/imported_receipt.json or explicit mark_all_exported."""
-    if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
+    if not MEDIA_DB_PATH or not MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}
 
     try:
-        with m._planner_db_lock("Reconcile Personal Imported Receipt"), contextlib.closing(
-            m._open_rw_media_db(60.0)
+        with _planner_db_lock("Reconcile Personal Imported Receipt"), contextlib.closing(
+            _open_rw_media_db(60.0)
         ) as conn:
             cur = conn.cursor()
             _ensure_personal_routing_schema(cur)
@@ -1202,7 +1208,7 @@ def reconcile_personal_imported(req: ReconcilePersonalRequest):
                         if isinstance(it, dict) and it.get("asset_id")
                     }
                     if by_id:
-                        for batch in m._iter_id_chunks(list(by_id.keys()), 500):
+                        for batch in _iter_id_chunks(list(by_id.keys()), 500):
                             for aid in batch:
                                 p_uuid = by_id[aid]
                                 cur.execute(
@@ -1308,7 +1314,7 @@ def reconcile_personal_imported(req: ReconcilePersonalRequest):
                 reconciled += cur.rowcount
                 updated_existing += cur.rowcount
 
-            m._commit_with_retry(conn)
+            _commit_with_retry(conn)
             _write_outbox_manifest_and_importer(cur, outbox_root)
             _invalidate_caches()
             return {
@@ -1326,7 +1332,7 @@ def reconcile_personal_imported(req: ReconcilePersonalRequest):
 @router.post("/personal/push-mbp")
 def push_personal_to_mbp(req: PushPersonalMbpRequest):
     """Ensure Outbox on mounted MBP is up to date, run import_to_personal_photos.py over SSH, and auto-reconcile."""
-    if not m.MEDIA_DB_PATH or not m.MEDIA_DB_PATH.exists():
+    if not MEDIA_DB_PATH or not MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}
 
     outbox_root = _resolve_outbox_root()
@@ -1338,7 +1344,7 @@ def push_personal_to_mbp(req: PushPersonalMbpRequest):
 
     # Ensure manifest.json & import_to_personal_photos.py are refreshed on MBP before SSH call
     try:
-        conn = sqlite3.connect(str(m.MEDIA_DB_PATH), timeout=20)
+        conn = sqlite3.connect(str(MEDIA_DB_PATH), timeout=20)
         try:
             cur = conn.cursor()
             _ensure_personal_routing_schema(cur)

@@ -19,13 +19,18 @@ from backend.routers.media_modules.db_helpers import ALL_MEDIA_PHOTOS_DB_PATH
 
 router = APIRouter()
 
-from backend.routers import media as _media_mod
+from backend.routers.media_modules.media_core import (
+    MEDIA_DB_PATH,
+    REPOS,
+    BgServiceControlRequest,
+    ExecutorControlRequest,
+)
 
 
 @router.get("/executor-monitor")
 def get_executor_monitor():
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    pipe_repo = _media_mod.REPOS["media-organizer-pipeline"]
+    pipe_repo = REPOS["media-organizer-pipeline"]
     sibling_repo = Path("/Users/nickolaycohen/dev/media-organizer-pipeline")
 
     # 1. Check Executor Status via lock files
@@ -57,7 +62,7 @@ def get_executor_monitor():
 
     # 3. Query Execution Queue from database
     queue = []
-    conn = get_db_connection(_media_mod.MEDIA_DB_PATH)
+    conn = get_db_connection(MEDIA_DB_PATH)
     if conn:
         try:
             cur = conn.cursor()
@@ -412,11 +417,11 @@ def get_executor_monitor():
         except Exception:
             pass
 
-    if _media_mod.MEDIA_DB_PATH and _media_mod.MEDIA_DB_PATH.exists():
+    if MEDIA_DB_PATH and MEDIA_DB_PATH.exists():
         try:
-            db_targets = [str(_media_mod.MEDIA_DB_PATH)]
+            db_targets = [str(MEDIA_DB_PATH)]
             for sfx in ("-wal", "-shm"):
-                cand_w = Path(str(_media_mod.MEDIA_DB_PATH) + sfx)
+                cand_w = Path(str(MEDIA_DB_PATH) + sfx)
                 if cand_w.exists():
                     db_targets.append(str(cand_w))
             lsof_p = subprocess.run(["lsof", "-t", *db_targets], capture_output=True, text=True, timeout=2)
@@ -566,9 +571,9 @@ def _release_executor_locks(stopped_pid: Optional[int], lock_paths: list[Path]) 
 
 
 @router.post("/executor/control")
-def control_executor(req: _media_mod.ExecutorControlRequest):
+def control_executor(req: ExecutorControlRequest):
     action = (req.action or "").strip().lower()
-    pipe_repo = _media_mod.REPOS["media-organizer-pipeline"]
+    pipe_repo = REPOS["media-organizer-pipeline"]
     sibling_repo = Path("/Users/nickolaycohen/dev/media-organizer-pipeline")
     target_repo = sibling_repo if (sibling_repo / "scripts" / "pipeline_executor.py").exists() else pipe_repo
 
@@ -779,9 +784,9 @@ def control_executor(req: _media_mod.ExecutorControlRequest):
         return {"ok": True, "status": "ACTIVE" if active_pid else "IDLE", "paused": False, "message": "Auto-cron pause cleared."}
 
     if action == "dequeue_pending":
-        if not _media_mod.MEDIA_DB_PATH or not _media_mod.MEDIA_DB_PATH.exists():
+        if not MEDIA_DB_PATH or not MEDIA_DB_PATH.exists():
             return {"ok": False, "status": "ERROR", "message": "Media database unavailable."}
-        conn = get_db_connection(_media_mod.MEDIA_DB_PATH)
+        conn = get_db_connection(MEDIA_DB_PATH)
         if not conn:
             return {"ok": False, "status": "ERROR", "message": "Could not open Media database."}
         try:
@@ -821,8 +826,8 @@ def control_executor(req: _media_mod.ExecutorControlRequest):
 
 
 @router.post("/bg-service/control")
-def control_bg_service(req: _media_mod.BgServiceControlRequest):
-    pipe_repo = _media_mod.REPOS["media-organizer-pipeline"]
+def control_bg_service(req: BgServiceControlRequest):
+    pipe_repo = REPOS["media-organizer-pipeline"]
     sibling_repo = Path("/Users/nickolaycohen/dev/media-organizer-pipeline")
     bg_pid_candidates = [
         Path("/Users/nickolaycohen/Photos Library DB/All-Media-Extreme/database/Photos.sqlite.service.pid"),

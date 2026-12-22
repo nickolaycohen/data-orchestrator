@@ -16,7 +16,10 @@ from pydantic import BaseModel
 
 router = APIRouter()
 
-from backend.routers import media as _media_mod
+from backend.routers.media_modules.media_core import (
+    ModeMDedupApplyRequest,
+    media_facade as _media_mod,
+)
 
 
 _intake_dedup_cache = {
@@ -400,7 +403,7 @@ def preview_mode_m_intake_dedup():
 
 
 @router.post("/mode-m/dedup-apply")
-def apply_mode_m_intake_dedup(req: _media_mod.ModeMDedupApplyRequest):
+def apply_mode_m_intake_dedup(req: ModeMDedupApplyRequest):
     """Adds identified duplicate assets to Apple Photos 'Ignore' album & local DB so they leave Proposed Moment groups."""
     clean_ids = [aid.strip() for aid in (req.asset_ids or []) if aid and aid.strip()]
     if not clean_ids:

@@ -9,7 +9,7 @@ from fastapi import APIRouter
 
 router = APIRouter()
 
-from backend.routers import media as _media_mod
+from backend.routers.media_modules.media_core import media_facade as _media_mod
 
 
 @router.get("/memories/tags/by-tag")
