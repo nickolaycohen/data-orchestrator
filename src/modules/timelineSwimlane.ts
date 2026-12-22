@@ -112,6 +112,44 @@ import type { V5StoryItem } from '../types/api.ts';
 
 export type TimelineV5Story = V5StoryItem;
 
+export interface TimelineOngoingV5Story {
+  story_id: number;
+  title: string;
+  story_kind: 'theme' | 'milestone' | 'umbrella' | 'event';
+  timeline_significance: 'low' | 'medium' | 'high';
+  since_milestone_id: number | null;
+  since_milestone_title: string;
+  start_utc: string | null;
+  start_month: string;
+  end_utc: string | null;
+  end_month: string;
+  bound_assets_count: number;
+  featured_count: number;
+  asset_months: string[];
+  rendered_story?: string;
+  rendered_story_marked?: string;
+}
+
+export interface TimelineV5EventSummary {
+  story_id: number;
+  title: string;
+  story_kind: 'theme' | 'milestone' | 'umbrella' | 'event';
+  timeline_significance: 'low' | 'medium' | 'high';
+  parent_story_id: number | null;
+  parent_title?: string;
+  start_utc: string | null;
+  end_utc: string | null;
+  anchor_utc: string | null;
+  date_min: string;
+  date_max: string;
+  months: string[];
+  bound_assets_count: number;
+  featured_count: number;
+  cover_asset_id: string;
+  device_filter: Array<{ owner_name: string; camera_model: string }>;
+  rendered_story?: string;
+}
+
 export interface TimelineDetailResponse {
   ok: boolean;
   error?: string;

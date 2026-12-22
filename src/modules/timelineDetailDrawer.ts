@@ -56,6 +56,7 @@ let activePopupMomentName: string | null = null;
 let activePopupAnchorPct = 50;
 let clusterGapHours = 0; // 0 = Auto
 let clusterFilter: 'all' | 'unassigned' | 'assigned' = 'all';
+let clustersSectionExpanded = false;
 let clustersCardsExpanded = false;
 let activePopupClusterId: string | null = null;
 let activePopupClusterAnchorPct = 50;
@@ -766,12 +767,55 @@ export function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
     ? `<div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 0.45rem; margin-top: 0.5rem;">${moments.map(m => renderMomentCardHtml(m, false)).join('')}</div>`
     : '';
 
-  const clustersPlotHtml = visibleClusters.length
-    ? buildClustersSwimlaneHtml(visibleClusters, dStart, dEnd)
-    : '<div class="text-muted font-mono" style="font-size: 0.7rem; padding: 0.25rem 0;">No asset clusters match the current filter in this period.</div>';
-  const clustersCardsHtml = visibleClusters.length && clustersCardsExpanded
-    ? `<div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 0.45rem; margin-top: 0.5rem;">${visibleClusters.map(c => renderClusterCardHtml(c, false)).join('')}</div>`
-    : '';
+  const clustersSectionHtml = !clustersSectionExpanded
+    ? `
+      <div style="margin-bottom: 0.7rem; padding: 0.44rem 0.65rem; border-radius: var(--radius-sm); background: rgba(15, 23, 42, 0.45); border: 1px solid rgba(148, 163, 184, 0.2); display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;">
+        <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
+          <span class="font-mono text-muted" style="font-size: 0.7rem; font-weight: 600;">🗂️ Asset Clusters in ${escapeHtml(s.period)} (${visibleClusters.length}${totalClustersCount > allClusters.length ? ` of ${totalClustersCount}` : ''})</span>
+          <span class="font-mono text-muted" style="font-size: 0.62rem;">🟠 ${unassClustersCnt} unassigned · 🟢 ${assClustersCnt} in moment · Gap: ${effGapH}h</span>
+        </div>
+        <button type="button" class="btn btn-xs btn-outline" id="tl-toggle-clusters-section">▾ Expand Clusters</button>
+      </div>
+    `
+    : (() => {
+        const clustersPlotHtml = visibleClusters.length
+          ? buildClustersSwimlaneHtml(visibleClusters, dStart, dEnd)
+          : '<div class="text-muted font-mono" style="font-size: 0.7rem; padding: 0.25rem 0;">No asset clusters match the current filter in this period.</div>';
+        const clustersCardsHtml = visibleClusters.length && clustersCardsExpanded
+          ? `<div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 0.45rem; margin-top: 0.5rem;">${visibleClusters.map(c => renderClusterCardHtml(c, false)).join('')}</div>`
+          : '';
+        return `
+      <div style="margin-bottom: 0.7rem;">
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.35rem;">
+          <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
+            <span class="font-mono text-muted" style="font-size: 0.7rem; font-weight: 600;">🗂️ Asset Clusters in ${escapeHtml(s.period)} (${visibleClusters.length}${totalClustersCount > allClusters.length ? ` of ${totalClustersCount}` : ''})</span>
+            <span class="font-mono text-muted" style="font-size: 0.61rem; display: inline-flex; align-items: center; gap: 0.35rem;">
+              <span style="color: #fde68a;">● Unassigned</span>
+              <span style="color: #a7f3d0;">● In Moment</span>
+              <span style="color: #c7d2fe;">● Partial</span>
+              <span style="color: #94a3b8;">· Gap: ${effGapH}h</span>
+            </span>
+          </div>
+          <div style="display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">
+            <div class="cleanup-filter-group" style="padding: 0.08rem 0.2rem;">
+              <button type="button" class="cleanup-preview-sort-btn tl-cluster-filter-btn ${clusterFilter === 'all' ? 'active' : ''}" data-cl-filter="all">All (${allClusters.length})</button>
+              <button type="button" class="cleanup-preview-sort-btn tl-cluster-filter-btn ${clusterFilter === 'unassigned' ? 'active' : ''}" data-cl-filter="unassigned">🟠 Unassigned (${unassClustersCnt})</button>
+              <button type="button" class="cleanup-preview-sort-btn tl-cluster-filter-btn ${clusterFilter === 'assigned' ? 'active' : ''}" data-cl-filter="assigned">🟢 In Moment (${assClustersCnt})</button>
+            </div>
+            <div class="cleanup-filter-group" style="padding: 0.08rem 0.2rem;" title="Time gap separating consecutive assets into clusters">
+              ${[0, 2, 6, 12, 24, 48].map(gVal => `<button type="button" class="cleanup-preview-sort-btn tl-cluster-gap-btn ${clusterGapHours === gVal ? 'active' : ''}" data-cl-gap="${gVal}">${gVal === 0 ? 'Auto' : `${gVal}h`}</button>`).join('')}
+            </div>
+            ${visibleClusters.length
+              ? `<button type="button" class="btn btn-xs btn-outline" id="tl-toggle-clusters-cards">${clustersCardsExpanded ? '▴ Collapse Cards' : `▾ Expand Cards (${visibleClusters.length})`}</button>`
+              : ''}
+            <button type="button" class="btn btn-xs btn-outline" id="tl-toggle-clusters-section">▴ Collapse</button>
+          </div>
+        </div>
+        ${clustersPlotHtml}
+        ${clustersCardsHtml}
+      </div>
+        `;
+      })();
 
   const dailyRendered = renderDailyMiniSvg(dailyForBars);
   detailEl.style.display = 'block';
@@ -837,34 +881,7 @@ export function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
 
       ${renderV5EventPreviewSectionHtml(v5Stories)}
 
-      <div style="margin-bottom: 0.7rem;">
-        <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.35rem;">
-          <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
-            <span class="font-mono text-muted" style="font-size: 0.7rem; font-weight: 600;">🗂️ Asset Clusters in ${escapeHtml(s.period)} (${visibleClusters.length}${totalClustersCount > allClusters.length ? ` of ${totalClustersCount}` : ''})</span>
-            <span class="font-mono text-muted" style="font-size: 0.61rem; display: inline-flex; align-items: center; gap: 0.35rem;">
-              <span style="color: #fde68a;">● Unassigned</span>
-              <span style="color: #a7f3d0;">● In Moment</span>
-              <span style="color: #c7d2fe;">● Partial</span>
-              <span style="color: #94a3b8;">· Gap: ${effGapH}h</span>
-            </span>
-          </div>
-          <div style="display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">
-            <div class="cleanup-filter-group" style="padding: 0.08rem 0.2rem;">
-              <button type="button" class="cleanup-preview-sort-btn tl-cluster-filter-btn ${clusterFilter === 'all' ? 'active' : ''}" data-cl-filter="all">All (${allClusters.length})</button>
-              <button type="button" class="cleanup-preview-sort-btn tl-cluster-filter-btn ${clusterFilter === 'unassigned' ? 'active' : ''}" data-cl-filter="unassigned">🟠 Unassigned (${unassClustersCnt})</button>
-              <button type="button" class="cleanup-preview-sort-btn tl-cluster-filter-btn ${clusterFilter === 'assigned' ? 'active' : ''}" data-cl-filter="assigned">🟢 In Moment (${assClustersCnt})</button>
-            </div>
-            <div class="cleanup-filter-group" style="padding: 0.08rem 0.2rem;" title="Time gap separating consecutive assets into clusters">
-              ${[0, 2, 6, 12, 24, 48].map(gVal => `<button type="button" class="cleanup-preview-sort-btn tl-cluster-gap-btn ${clusterGapHours === gVal ? 'active' : ''}" data-cl-gap="${gVal}">${gVal === 0 ? 'Auto' : `${gVal}h`}</button>`).join('')}
-            </div>
-            ${visibleClusters.length
-              ? `<button type="button" class="btn btn-xs btn-outline" id="tl-toggle-clusters-cards">${clustersCardsExpanded ? '▴ Collapse Cards' : `▾ Expand Cards (${visibleClusters.length})`}</button>`
-              : ''}
-          </div>
-        </div>
-        ${clustersPlotHtml}
-        ${clustersCardsHtml}
-      </div>
+      ${clustersSectionHtml}
 
       <div>
         <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.4rem;">
@@ -974,6 +991,11 @@ function wireDrawerEvents(
       detailSort = (btn.dataset.tlSort || 'score') as 'score' | 'people';
       renderTimelineDetailDrawer(data);
     });
+  });
+  document.getElementById('tl-toggle-clusters-section')?.addEventListener('click', () => {
+    clustersSectionExpanded = !clustersSectionExpanded;
+    if (!clustersSectionExpanded) activePopupClusterId = null;
+    renderTimelineDetailDrawer(data);
   });
   document.getElementById('tl-toggle-clusters-cards')?.addEventListener('click', () => {
     clustersCardsExpanded = !clustersCardsExpanded;

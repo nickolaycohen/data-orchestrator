@@ -1,6 +1,11 @@
 """Media Metrics dashboard endpoint (timeline detail lives in timeline_detail.py)."""
 
+import hashlib
+import json
+import os
 from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Optional
 
 from fastapi import APIRouter
 from backend.config import get_db_connection
@@ -12,6 +17,160 @@ from backend.routers.media_modules.db_helpers import (
     PUBLISHED_ASSETS_CTE,
     get_schema_capabilities,
 )
+
+_timeline_version_cache: dict[str, Any] = {"path": "", "stat": None, "payload": None}
+
+
+def _stat_sqlite_pair(db_path: Path) -> Optional[tuple[int, int, int, int]]:
+    try:
+        st = os.stat(db_path)
+    except OSError:
+        return None
+    wal_mtime = 0
+    wal_size = 0
+    wal_path = Path(f"{db_path}-wal")
+    try:
+        wst = os.stat(wal_path)
+        wal_mtime = int(wst.st_mtime_ns)
+        wal_size = int(wst.st_size)
+    except OSError:
+        pass
+    return (int(st.st_mtime_ns), int(st.st_size), wal_mtime, wal_size)
+
+
+def compute_timeline_db_version(db_path: Optional[Path]) -> dict[str, Any]:
+    """Return a cheap change-sensing fingerprint for timeline data (stat-cached, ~2.6ms cold)."""
+    if not db_path or not db_path.exists():
+        return {"ok": False, "error": "Media database unavailable"}
+
+    stat_key = _stat_sqlite_pair(db_path)
+    path_str = str(db_path)
+    if (
+        stat_key is not None
+        and _timeline_version_cache["path"] == path_str
+        and _timeline_version_cache["stat"] == stat_key
+        and _timeline_version_cache["payload"] is not None
+    ):
+        return _timeline_version_cache["payload"]
+
+    conn = get_db_connection(db_path)
+    if not conn:
+        return {"ok": False, "error": "Media database unavailable"}
+
+    try:
+        cur = conn.cursor()
+        tables = {
+            str(r[0])
+            for r in cur.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+
+        def _fetch_one(table: str, sql: str, default: tuple[Any, ...]) -> tuple[Any, ...]:
+            if table not in tables:
+                return default
+            try:
+                row = cur.execute(sql).fetchone()
+                return tuple(row) if row is not None else default
+            except Exception:
+                return default
+
+        v5_s = _fetch_one(
+            "v5_stories",
+            "SELECT COUNT(*), COALESCE(MAX(updated_at_utc), ''), COALESCE(MAX(story_id), 0) FROM v5_stories",
+            (0, "", 0),
+        )
+        v5_a = _fetch_one(
+            "v5_story_assets",
+            "SELECT COUNT(*), COALESCE(MAX(updated_at_utc), ''), COALESCE(MAX(id), 0) FROM v5_story_assets",
+            (0, "", 0),
+        )
+        cm = _fetch_one(
+            "curated_moments",
+            "SELECT COUNT(*), COALESCE(MAX(last_pipeline_sync), '') FROM curated_moments",
+            (0, ""),
+        )
+        pub = _fetch_one(
+            "publications",
+            "SELECT COUNT(*), COALESCE(MAX(published_at_utc), '') FROM publications",
+            (0, ""),
+        )
+        mb = _fetch_one(
+            "month_batches",
+            "SELECT COUNT(*), COALESCE(GROUP_CONCAT(status_code), '') FROM month_batches",
+            (0, ""),
+        )
+        fr = _fetch_one(
+            "asset_face_scan_status",
+            "SELECT COUNT(*) FROM asset_face_scan_status",
+            (0,),
+        )
+        assets_cnt = _fetch_one(
+            "assets",
+            "SELECT COUNT(*) FROM assets",
+            (0,),
+        )
+
+        v5_fp = hashlib.sha1(
+            json.dumps({"s": v5_s, "a": v5_a}, sort_keys=True).encode("utf-8")
+        ).hexdigest()[:16]
+        base_fp = hashlib.sha1(
+            json.dumps(
+                {"cm": cm, "pub": pub, "mb": mb, "fr": fr, "as": assets_cnt},
+                sort_keys=True,
+            ).encode("utf-8")
+        ).hexdigest()[:16]
+        payload = {
+            "ok": True,
+            "fingerprint": f"{base_fp}:{v5_fp}",
+            "v5_fingerprint": v5_fp,
+            "base_fingerprint": base_fp,
+            "v5_stories_count": int(v5_s[0] or 0),
+            "v5_bindings_count": int(v5_a[0] or 0),
+        }
+        _timeline_version_cache["path"] = path_str
+        _timeline_version_cache["stat"] = stat_key
+        _timeline_version_cache["payload"] = payload
+        return payload
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    finally:
+        conn.close()
+
+
+@router.get("/timeline/version")
+def get_timeline_version():
+    return compute_timeline_db_version(_media_mod.MEDIA_DB_PATH)
+
+
+@router.get("/timeline/v5-snapshot")
+def get_timeline_v5_snapshot():
+    conn = get_db_connection(_media_mod.MEDIA_DB_PATH)
+    if not conn:
+        return {"ok": False, "error": "Media database unavailable"}
+    try:
+        from .v5_stories import (
+            load_v5_monthly_event_counts,
+            load_v5_ongoing_stories,
+            load_v5_timeline_events,
+        )
+
+        v5_monthly = load_v5_monthly_event_counts(conn)
+        v5_ongoing_stories = load_v5_ongoing_stories(conn)
+        v5_timeline_events = load_v5_timeline_events(conn)
+        ver = compute_timeline_db_version(_media_mod.MEDIA_DB_PATH)
+        return {
+            "ok": True,
+            "v5_fingerprint": ver.get("v5_fingerprint", ""),
+            "fingerprint": ver.get("fingerprint", ""),
+            "v5_monthly": v5_monthly,
+            "v5_ongoing_stories": v5_ongoing_stories,
+            "v5_timeline_events": v5_timeline_events,
+        }
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    finally:
+        conn.close()
 
 
 @router.get("/metrics")
@@ -353,11 +512,19 @@ def get_media_metrics():
             """
         )
         try:
-            from .v5_stories import load_v5_monthly_event_counts
+            from .v5_stories import (
+                load_v5_monthly_event_counts,
+                load_v5_ongoing_stories,
+                load_v5_timeline_events,
+            )
 
             v5_monthly = load_v5_monthly_event_counts(conn)
+            v5_ongoing_stories = load_v5_ongoing_stories(conn)
+            v5_timeline_events = load_v5_timeline_events(conn)
         except Exception:
             v5_monthly = {}
+            v5_ongoing_stories = []
+            v5_timeline_events = []
 
         seen_months: set[str] = set()
         timeline_rows = []
@@ -413,7 +580,10 @@ def get_media_metrics():
                 "triage_saved_gb": round(triage_bytes / (1024**3), 2),
                 "phase_breakdown": phase_summary,
                 "moment_stages": moment_stages,
-                "timeline": timeline_rows
+                "timeline": timeline_rows,
+                "v5_ongoing_stories": v5_ongoing_stories,
+                "v5_timeline_events": v5_timeline_events,
+                "timeline_version": compute_timeline_db_version(_media_mod.MEDIA_DB_PATH),
             },
             "recent_executions": recent_executions,
             "featured_moments": featured_moments,

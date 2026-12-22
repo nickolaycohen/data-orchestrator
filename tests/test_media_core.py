@@ -19,6 +19,7 @@ from backend.routers.media_modules.db_helpers import (
     load_asset_face_maps,
     load_shutterfly_url_maps,
 )
+from backend.routers.media_modules.media_metrics import compute_timeline_db_version
 from backend.routers.media_modules.photos_library import _verify_all_media_active_only
 from backend.routers.media_modules.photos_sync import _compute_expected_curated_stats
 from backend.routers.media_modules.publishing import _moment_bypasses_log_rule
@@ -33,8 +34,10 @@ from backend.routers.media_modules.v5_stories import (
     ensure_v5_story_tables,
     load_v5_bound_asset_ids,
     load_v5_monthly_event_counts,
+    load_v5_ongoing_stories,
     load_v5_stories_for_period,
     load_v5_story_badges_for_assets,
+    load_v5_timeline_events,
     normalize_utc_timestamp,
     render_v5_story_text,
     resolve_v5_story_candidates,
@@ -664,6 +667,22 @@ class TestV5Stories(unittest.TestCase):
         self.assertEqual(counts["2026-07"]["v5_assets"], 0)
         self.assertEqual(counts["2026-09"]["v5_titles"], ["Bought the House"])
 
+        events = load_v5_timeline_events(conn)
+        self.assertEqual([e["title"] for e in events], ["Summer Trip", "Bought the House"])
+        trip = events[0]
+        self.assertEqual(trip["months"], ["2026-06", "2026-07"])
+        self.assertEqual(trip["date_min"], "2026-06-28")
+        self.assertEqual(trip["date_max"], "2026-07-05")
+        self.assertEqual(trip["bound_assets_count"], 1)
+        self.assertEqual(trip["featured_count"], 1)
+        self.assertEqual(trip["cover_asset_id"], "a1")
+        self.assertEqual(trip["rendered_story"], "Summer Trip")
+        house = events[1]
+        self.assertEqual(house["story_kind"], "milestone")
+        self.assertEqual(house["months"], ["2026-09"])
+        self.assertEqual(house["bound_assets_count"], 0)
+        self.assertEqual(house["cover_asset_id"], "")
+
     def test_v5_candidates_sorting_faces_and_pagination(self) -> None:
         conn = sqlite3.connect(":memory:")
         self.addCleanup(conn.close)
@@ -724,6 +743,150 @@ class TestV5Stories(unittest.TestCase):
         self.assertEqual([c["asset_id"] for c in resolve_v5_story_candidates(conn, sid, filter_mode="excluded")["candidates"]], ["a_excl"])
         res_dev = resolve_v5_story_candidates(conn, sid, device_key="Milena||iPhone 14")
         self.assertEqual([c["asset_id"] for c in res_dev["candidates"]], ["a_face"])
+
+    def test_load_v5_ongoing_stories(self) -> None:
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        conn.execute(
+            "CREATE TABLE assets (asset_id TEXT PRIMARY KEY, original_filename TEXT, date_created_utc TEXT, month TEXT, resolved_camera_model TEXT, carrier_device TEXT, aesthetic_score REAL, removed_from_source INTEGER DEFAULT 0)"
+        )
+        conn.executemany(
+            "INSERT INTO assets VALUES (?, ?, ?, ?, 'iPhone 15', '', ?, 0)",
+            [
+                ("g1", "GARDEN1.HEIC", "2026-06-15 20:19:57", "2026-06", 0.88),
+                ("g_excl", "GARDEN_BAD.HEIC", "2026-07-01 10:00:00", "2026-07", 0.20),
+                ("f1", "FISH1.HEIC", "2023-09-01 23:22:21", "2023-09", 0.82),
+                ("f2", "FISH2.HEIC", "2025-05-10 12:00:00", "2025-05", 0.79),
+                ("other", "OTHER.HEIC", "2024-01-01 00:00:00", "2024-01", 0.90),
+            ],
+        )
+        ensure_v5_story_tables(conn)
+
+        # Milestone anchor
+        m_id = int(
+            conn.execute(
+                """
+                INSERT INTO v5_stories (story_kind, timeline_significance, title, anchor_utc)
+                VALUES ('milestone', 'high', 'Bought House', '2009-09-30 00:00:00')
+                """
+            ).lastrowid
+        )
+        # Theme anchored to milestone
+        t1_id = int(
+            conn.execute(
+                """
+                INSERT INTO v5_stories (story_kind, timeline_significance, title, since_milestone_id, narrative_template)
+                VALUES ('theme', 'low', 'Home Garden', ?, 'Since {since}, we plant flowers.')
+                """,
+                (m_id,),
+            ).lastrowid
+        )
+        # Standalone theme with no milestone (falls back to earliest bound asset)
+        t2_id = int(
+            conn.execute(
+                """
+                INSERT INTO v5_stories (story_kind, timeline_significance, title)
+                VALUES ('theme', 'low', 'Fishing')
+                """
+            ).lastrowid
+        )
+        # Bounded high-significance event (must NOT appear in ongoing stories)
+        conn.execute(
+            """
+            INSERT INTO v5_stories (story_kind, timeline_significance, title, start_utc, end_utc)
+            VALUES ('event', 'high', 'Vacation', '2026-06-17 00:00:00', '2026-07-22 23:59:59')
+            """
+        )
+        conn.executemany(
+            "INSERT INTO v5_story_assets (story_id, asset_id, binding_role) VALUES (?, ?, ?)",
+            [
+                (t1_id, "g1", "featured"),
+                (t1_id, "g_excl", "exclude"),
+                (t2_id, "f1", "example"),
+                (t2_id, "f2", "curated"),
+            ],
+        )
+
+        ongoing = load_v5_ongoing_stories(conn)
+        self.assertEqual([s["story_id"] for s in ongoing], [t1_id, t2_id])
+
+        garden = ongoing[0]
+        self.assertEqual(garden["start_month"], "2009-09")
+        self.assertEqual(garden["since_milestone_title"], "Bought House")
+        self.assertEqual(garden["bound_assets_count"], 1)
+        self.assertEqual(garden["featured_count"], 1)
+        self.assertEqual(garden["asset_months"], ["2026-06"])
+        self.assertIn("Bought House", garden["rendered_story"])
+
+        fishing = ongoing[1]
+        self.assertEqual(fishing["start_month"], "2023-09")
+        self.assertEqual(fishing["bound_assets_count"], 2)
+        self.assertEqual(fishing["featured_count"], 1)
+        self.assertEqual(fishing["asset_months"], ["2023-09", "2025-05"])
+
+        # Candidate resolver for ongoing theme returns ONLY bound assets (not 'other')
+        cands = resolve_v5_story_candidates(conn, t1_id)
+        self.assertTrue(cands["ok"])
+        self.assertEqual([c["asset_id"] for c in cands["candidates"]], ["g1"])
+        self.assertEqual(cands["candidates"][0]["asset_id"], "g1")
+        self.assertIn("GARDEN1.HEIC", cands["candidates"][0]["rendered_story"])
+
+    def test_compute_timeline_db_version_detects_v5_and_base_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "media_test.db"
+            conn = sqlite3.connect(str(db_path))
+            try:
+                conn.execute("CREATE TABLE assets (asset_id TEXT PRIMARY KEY)")
+                conn.execute("CREATE TABLE curated_moments (moment_name TEXT PRIMARY KEY, last_pipeline_sync TEXT)")
+                ensure_v5_story_tables(conn)
+                conn.commit()
+            finally:
+                conn.close()
+
+            v0 = compute_timeline_db_version(db_path)
+            self.assertTrue(v0["ok"])
+            self.assertEqual(v0["v5_stories_count"], 0)
+            self.assertEqual(v0["v5_bindings_count"], 0)
+
+            # Untouched DB returns identical cached fingerprint
+            v0_cached = compute_timeline_db_version(db_path)
+            self.assertEqual(v0_cached["fingerprint"], v0["fingerprint"])
+
+            # Mutating v5_stories updates v5_fingerprint while keeping base_fingerprint stable
+            conn = sqlite3.connect(str(db_path))
+            try:
+                conn.execute(
+                    "INSERT INTO v5_stories (story_kind, timeline_significance, title, start_utc) VALUES ('event', 'high', 'Trip', '2026-07-01 00:00:00')"
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            # Ensure mtime_ns differs on fast filesystems
+            st_ns = db_path.stat().st_mtime_ns + 10_000_000
+            os.utime(db_path, ns=(st_ns, st_ns))
+
+            v1 = compute_timeline_db_version(db_path)
+            self.assertTrue(v1["ok"])
+            self.assertEqual(v1["v5_stories_count"], 1)
+            self.assertNotEqual(v1["v5_fingerprint"], v0["v5_fingerprint"])
+            self.assertEqual(v1["base_fingerprint"], v0["base_fingerprint"])
+            self.assertNotEqual(v1["fingerprint"], v0["fingerprint"])
+
+            # Mutating base table updates base_fingerprint while keeping v5_fingerprint stable
+            conn = sqlite3.connect(str(db_path))
+            try:
+                conn.execute("INSERT INTO assets VALUES ('a1')")
+                conn.commit()
+            finally:
+                conn.close()
+            st_ns2 = db_path.stat().st_mtime_ns + 10_000_000
+            os.utime(db_path, ns=(st_ns2, st_ns2))
+
+            v2 = compute_timeline_db_version(db_path)
+            self.assertTrue(v2["ok"])
+            self.assertNotEqual(v2["base_fingerprint"], v1["base_fingerprint"])
+            self.assertEqual(v2["v5_fingerprint"], v1["v5_fingerprint"])
+            self.assertNotEqual(v2["fingerprint"], v1["fingerprint"])
 
 
 class TestAllMediaLibraryGuard(unittest.TestCase):

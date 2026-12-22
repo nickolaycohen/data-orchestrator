@@ -528,6 +528,7 @@ function bindPreviewHostEvents(host: HTMLElement): void {
           });
         }
         clearV5EventPreviewCache();
+        window.dispatchEvent(new CustomEvent('v5-stories-mutated'));
         await fetchAndRenderPreview(true);
       } finally {
         btn.disabled = false;
@@ -563,6 +564,7 @@ function bindPreviewHostEvents(host: HTMLElement): void {
           });
         }
         clearV5EventPreviewCache();
+        window.dispatchEvent(new CustomEvent('v5-stories-mutated'));
         await fetchAndRenderPreview(true);
       } finally {
         btn.disabled = false;

@@ -1558,6 +1558,7 @@ export interface V5StoryCandidatesResponse {
     binding_role: string | null;
     asset_when_label: string;
     asset_detail: string;
+    rendered_story?: string;
     face_count?: number;
     named_face_count?: number;
     recognized_people?: string[];

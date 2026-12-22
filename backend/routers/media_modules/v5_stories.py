@@ -653,6 +653,262 @@ def load_v5_monthly_event_counts(conn: sqlite3.Connection) -> dict[str, dict]:
     }
 
 
+def load_v5_ongoing_stories(conn: sqlite3.Connection) -> list[dict]:
+    """Return ongoing v5 stories (themes, low-sig stories, or open-ended milestone-bound events)."""
+    if not _table_exists(conn, "v5_stories"):
+        return []
+
+    rows = conn.execute(
+        f"""
+        SELECT {_STORY_SELECT_COLS}
+        FROM v5_stories
+        WHERE story_kind = 'theme'
+           OR timeline_significance = 'low'
+           OR (story_kind IN ('event', 'umbrella') AND since_milestone_id IS NOT NULL AND end_utc IS NULL)
+        ORDER BY story_id ASC
+        """
+    ).fetchall()
+    if not rows:
+        return []
+
+    ref_ids: set[int] = set()
+    story_ids: list[int] = []
+    for r in rows:
+        story_ids.append(int(r[0]))
+        if r[1] is not None:
+            ref_ids.add(int(r[1]))
+        if r[2] is not None:
+            ref_ids.add(int(r[2]))
+
+    ref_map: dict[int, dict] = {}
+    if ref_ids:
+        ph = ",".join("?" for _ in ref_ids)
+        for rid, r_title, r_anchor, r_start in conn.execute(
+            f"SELECT story_id, title, anchor_utc, start_utc FROM v5_stories WHERE story_id IN ({ph})",
+            list(ref_ids),
+        ).fetchall():
+            ref_map[int(rid)] = {
+                "story_id": int(rid),
+                "title": str(r_title or ""),
+                "anchor_utc": r_anchor or None,
+                "start_utc": r_start or None,
+            }
+
+    stats_by_sid: dict[int, dict] = {}
+    has_sa = _table_exists(conn, "v5_story_assets")
+    has_assets = _table_exists(conn, "assets")
+    if has_sa and story_ids:
+        ph = ",".join("?" for _ in story_ids)
+        if has_assets:
+            sa_rows = conn.execute(
+                f"""
+                SELECT sa.story_id, sa.binding_role, COALESCE(a.date_created_utc, ''), COALESCE(a.month, ''),
+                       COALESCE(a.removed_from_source, 0)
+                FROM v5_story_assets sa
+                LEFT JOIN assets a ON a.asset_id = sa.asset_id
+                WHERE sa.story_id IN ({ph})
+                  AND sa.binding_role != 'exclude'
+                """,
+                story_ids,
+            ).fetchall()
+            for sid, role, dt_u, mo, removed in sa_rows:
+                if int(removed or 0) != 0:
+                    continue
+                st = stats_by_sid.setdefault(
+                    int(sid),
+                    {"bound": 0, "featured": 0, "earliest": None, "months": set()},
+                )
+                st["bound"] += 1
+                if str(role or "").lower() in ("featured", "example"):
+                    st["featured"] += 1
+                dt_s = str(dt_u or "").strip()[:19]
+                if dt_s and (st["earliest"] is None or dt_s < st["earliest"]):
+                    st["earliest"] = dt_s
+                mo_s = str(mo or "").strip()
+                if not mo_s and len(dt_s) >= 7:
+                    mo_s = dt_s[:7]
+                if len(mo_s) == 7 and mo_s[4] == "-":
+                    st["months"].add(mo_s)
+        else:
+            for sid, role in conn.execute(
+                f"""
+                SELECT story_id, binding_role
+                FROM v5_story_assets
+                WHERE story_id IN ({ph})
+                  AND binding_role != 'exclude'
+                """,
+                story_ids,
+            ).fetchall():
+                st = stats_by_sid.setdefault(
+                    int(sid),
+                    {"bound": 0, "featured": 0, "earliest": None, "months": set()},
+                )
+                st["bound"] += 1
+                if str(role or "").lower() in ("featured", "example"):
+                    st["featured"] += 1
+
+    out: list[dict] = []
+    for r in rows:
+        d = _story_row_to_dict(r)
+        sid = d["story_id"]
+        st = stats_by_sid.get(sid, {"bound": 0, "featured": 0, "earliest": None, "months": set()})
+        parent_s = ref_map.get(d["parent_story_id"]) if d["parent_story_id"] else None
+        since_s = ref_map.get(d["since_milestone_id"]) if d["since_milestone_id"] else None
+
+        eff_start = (
+            (since_s.get("anchor_utc") or since_s.get("start_utc") if since_s else None)
+            or d.get("start_utc")
+            or d.get("anchor_utc")
+            or st["earliest"]
+            or None
+        )
+        start_month = str(eff_start)[:7] if eff_start and len(str(eff_start)) >= 7 and str(eff_start)[4] == "-" else ""
+        eff_end = d.get("end_utc") or None
+        end_month = str(eff_end)[:7] if eff_end and len(str(eff_end)) >= 7 and str(eff_end)[4] == "-" else ""
+        plain, marked = render_v5_story_text(d, parent_story=parent_s, since_milestone=since_s)
+
+        out.append(
+            {
+                "story_id": sid,
+                "title": d["title"],
+                "story_kind": d["story_kind"],
+                "timeline_significance": d["timeline_significance"],
+                "since_milestone_id": d["since_milestone_id"],
+                "since_milestone_title": str(since_s["title"]) if since_s else "",
+                "start_utc": eff_start,
+                "start_month": start_month,
+                "end_utc": eff_end,
+                "end_month": end_month,
+                "bound_assets_count": int(st["bound"]),
+                "featured_count": int(st["featured"]),
+                "asset_months": sorted(st["months"]),
+                "rendered_story": plain,
+                "rendered_story_marked": marked,
+            }
+        )
+
+    out.sort(key=lambda x: (x["start_utc"] or "0000", x["story_id"]))
+    return out
+
+
+def load_v5_timeline_events(conn: sqlite3.Connection) -> list[dict]:
+    """Return temporal v5 Events/Milestones/Umbrellas with cover thumbnail, narrative, and spanned months."""
+    if not _table_exists(conn, "v5_stories"):
+        return []
+
+    rows = conn.execute(
+        f"""
+        SELECT {_STORY_SELECT_COLS}
+        FROM v5_stories
+        WHERE story_kind != 'theme'
+          AND timeline_significance != 'low'
+          AND (start_utc IS NOT NULL OR anchor_utc IS NOT NULL)
+        ORDER BY COALESCE(start_utc, anchor_utc) ASC, story_id ASC
+        """
+    ).fetchall()
+    if not rows:
+        return []
+
+    story_ids: list[int] = []
+    ref_ids: set[int] = set()
+    for r in rows:
+        story_ids.append(int(r[0]))
+        if r[1] is not None:
+            ref_ids.add(int(r[1]))
+        if r[2] is not None:
+            ref_ids.add(int(r[2]))
+
+    ref_map: dict[int, dict] = {}
+    if ref_ids:
+        ph = ",".join("?" for _ in ref_ids)
+        for rid, r_title, r_anchor, r_start in conn.execute(
+            f"SELECT story_id, title, anchor_utc, start_utc FROM v5_stories WHERE story_id IN ({ph})",
+            list(ref_ids),
+        ).fetchall():
+            ref_map[int(rid)] = {
+                "story_id": int(rid),
+                "title": str(r_title or ""),
+                "anchor_utc": r_anchor or None,
+                "start_utc": r_start or None,
+            }
+
+    bound_stats: dict[int, dict] = {}
+    if _table_exists(conn, "v5_story_assets") and story_ids:
+        ph = ",".join("?" for _ in story_ids)
+        for sid, aid, role in conn.execute(
+            f"""
+            SELECT story_id, asset_id, binding_role
+            FROM v5_story_assets
+            WHERE story_id IN ({ph}) AND binding_role != 'exclude'
+            ORDER BY CASE binding_role WHEN 'featured' THEN 0 WHEN 'curated' THEN 1 WHEN 'example' THEN 2 ELSE 3 END, id ASC
+            """,
+            story_ids,
+        ).fetchall():
+            st = bound_stats.setdefault(int(sid), {"total": 0, "featured": 0, "cover_asset_id": ""})
+            st["total"] += 1
+            if str(role or "").lower() in ("featured", "example"):
+                st["featured"] += 1
+            if not st["cover_asset_id"] and aid:
+                st["cover_asset_id"] = str(aid)
+
+    out: list[dict] = []
+    for r in rows:
+        d = _story_row_to_dict(r)
+        sid = d["story_id"]
+        parent_s = ref_map.get(d["parent_story_id"]) if d["parent_story_id"] else None
+        since_s = ref_map.get(d["since_milestone_id"]) if d["since_milestone_id"] else None
+        st = bound_stats.get(sid, {"total": 0, "featured": 0, "cover_asset_id": ""})
+
+        date_min = str(d.get("start_utc") or d.get("anchor_utc") or "")[:10]
+        date_max = str(d.get("end_utc") or d.get("start_utc") or d.get("anchor_utc") or "")[:10] or date_min
+
+        months: list[str] = []
+        s_ym = date_min[:7]
+        e_ym = date_max[:7] if len(date_max) >= 7 else s_ym
+        if len(s_ym) == 7 and s_ym[4] == "-":
+            if len(e_ym) != 7 or e_ym[4] != "-" or e_ym < s_ym:
+                e_ym = s_ym
+            try:
+                sy, sm = int(s_ym[:4]), int(s_ym[5:7])
+                ey, em = int(e_ym[:4]), int(e_ym[5:7])
+                if 1 <= sm <= 12 and 1 <= em <= 12:
+                    y, m_num, steps = sy, sm, 0
+                    while (y < ey or (y == ey and m_num <= em)) and steps < 120:
+                        months.append(f"{y:04d}-{m_num:02d}")
+                        m_num += 1
+                        if m_num > 12:
+                            m_num = 1
+                            y += 1
+                        steps += 1
+            except ValueError:
+                pass
+
+        plain, _ = render_v5_story_text(d, parent_story=parent_s, since_milestone=since_s)
+        out.append(
+            {
+                "story_id": sid,
+                "title": d["title"],
+                "story_kind": d["story_kind"],
+                "timeline_significance": d["timeline_significance"],
+                "parent_story_id": d["parent_story_id"],
+                "parent_title": str(parent_s["title"]) if parent_s else "",
+                "start_utc": d["start_utc"],
+                "end_utc": d["end_utc"],
+                "anchor_utc": d["anchor_utc"],
+                "date_min": date_min,
+                "date_max": date_max,
+                "months": months,
+                "bound_assets_count": int(st["total"]),
+                "featured_count": int(st["featured"]),
+                "cover_asset_id": st["cover_asset_id"],
+                "device_filter": d["device_filter"],
+                "rendered_story": plain,
+            }
+        )
+
+    return out
+
+
 _VIDEO_EXTS = (".mov", ".mp4", ".m4v", ".avi", ".mkv", ".3gp")
 
 
@@ -830,7 +1086,8 @@ def resolve_v5_story_candidates(
     window_rows_by_aid: dict[str, dict] = {}
     start_ts = story["start_utc"]
     end_ts = story["end_utc"] or story["start_utc"]
-    if has_assets and start_ts and end_ts:
+    use_time_window = (story["story_kind"] != "theme") or bool(story["start_utc"] and story["end_utc"])
+    if has_assets and use_time_window and start_ts and end_ts:
         for aid, fn, dt_u, cam, score in conn.execute(
             f"""
             SELECT asset_id, COALESCE(original_filename, ''), COALESCE(date_created_utc, ''),
@@ -938,6 +1195,7 @@ def resolve_v5_story_candidates(
     effective_candidates: list[dict] = []
     excluded_assets: list[dict] = []
     filtered_out_by_device = 0
+    parent_s, since_s = _load_parent_and_since(conn, story)
 
     for aid, b in bindings_by_aid.items():
         base = dict(window_rows_by_aid.get(aid) or extra_rows_by_aid.get(aid) or {
@@ -954,6 +1212,9 @@ def resolve_v5_story_candidates(
         base["asset_when_label"] = b["asset_when_label"]
         base["asset_detail"] = b["asset_detail"]
         base["selection_provenance"] = b["selection_provenance"]
+        base["rendered_story"] = render_v5_story_text(
+            story, b, base["original_filename"], parent_s, since_s
+        )[0]
         _attach_face_fields(base)
         if b["binding_role"] == "exclude":
             excluded_assets.append(base)

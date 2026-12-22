@@ -26,7 +26,7 @@ import {
   startMergeLogPolling,
   stopMergeLogPolling
 } from './modules/utilities.ts';
-import { setMediaTimelineData, setupTimelineChart } from './modules/timelineChart.ts';
+import { applyV5TimelineSnapshot, setMediaTimelineData, setupTimelineChart } from './modules/timelineChart.ts';
 import { expandAllGroupingsPane, fetchAllUnifiedGroupings, focusUnifiedGroupingByName } from './modules/allGroupings.ts';
 import { setPublishedMomentsData } from './modules/publishedHistory.ts';
 import { fetchExecutorMonitor, setupExecutorMonitor } from './modules/executorMonitor.ts';
@@ -35,6 +35,12 @@ import { setupV5StoryModal } from './modules/v5StoryModal.ts';
 let activeExecutionId: string | null = null;
 let activeWebSocket: WebSocket | null = null;
 let mediaMonitorInterval: ReturnType<typeof setInterval> | null = null;
+let timelinePollInterval: ReturnType<typeof setInterval> | null = null;
+let timelinePollInFlight = false;
+let v5SnapshotInFlight = false;
+let lastTimelineBaseFp: string | null = null;
+let lastTimelineV5Fp: string | null = null;
+let timelinePulseTimer: ReturnType<typeof setTimeout> | null = null;
 
 const ACTIVE_NAV_TAB_STORAGE_KEY = 'agy_active_nav_tab';
 
@@ -88,7 +94,108 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Initial data loading
   fetchAllMetrics();
+
+  window.addEventListener('v5-stories-mutated', () => {
+    void refreshTimelineV5Snapshot('v5 updated');
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && isMediaTabActive()) {
+      void pollTimelineDbVersion();
+    }
+  });
+
+  if (isMediaTabActive()) {
+    startTimelineVersionPolling();
+  }
 });
+
+function isMediaTabActive(): boolean {
+  return document.querySelector<HTMLElement>('.nav-tab.active')?.dataset.tab === 'media';
+}
+
+function flashTimelineSyncIndicator(reason: string): void {
+  const btn = document.getElementById('media-timeline-refresh-btn');
+  if (!btn) return;
+  const ts = new Date().toLocaleTimeString();
+  btn.title = `Last synced ${ts} (${reason}) · Auto-polling DB every 5s · Click to refresh now`;
+  btn.style.borderColor = 'rgba(52, 211, 153, 0.78)';
+  btn.style.color = '#6ee7b7';
+  if (timelinePulseTimer) clearTimeout(timelinePulseTimer);
+  timelinePulseTimer = setTimeout(() => {
+    btn.style.borderColor = '';
+    btn.style.color = '';
+    timelinePulseTimer = null;
+  }, 1500);
+}
+
+async function refreshTimelineV5Snapshot(reason = 'v5 updated'): Promise<void> {
+  if (v5SnapshotInFlight) return;
+  v5SnapshotInFlight = true;
+  try {
+    const res = await fetch('/api/media/timeline/v5-snapshot');
+    const data = await res.json();
+    if (!res.ok || !data?.ok) return;
+    if (data.v5_fingerprint) lastTimelineV5Fp = String(data.v5_fingerprint);
+    applyV5TimelineSnapshot(
+      data.v5_monthly || {},
+      data.v5_ongoing_stories || [],
+      data.v5_timeline_events || []
+    );
+    flashTimelineSyncIndicator(reason);
+  } catch {
+    // non-fatal background sync error
+  } finally {
+    v5SnapshotInFlight = false;
+  }
+}
+
+async function pollTimelineDbVersion(): Promise<void> {
+  if (document.hidden || timelinePollInFlight || !isMediaTabActive()) return;
+  timelinePollInFlight = true;
+  try {
+    const res = await fetch('/api/media/timeline/version');
+    const ver = await res.json();
+    if (!res.ok || !ver?.ok) return;
+    const baseFp = String(ver.base_fingerprint || '');
+    const v5Fp = String(ver.v5_fingerprint || '');
+    if (!baseFp && !v5Fp) return;
+
+    if (lastTimelineBaseFp === null || lastTimelineV5Fp === null) {
+      lastTimelineBaseFp = baseFp;
+      lastTimelineV5Fp = v5Fp;
+      return;
+    }
+
+    if (baseFp !== lastTimelineBaseFp) {
+      lastTimelineBaseFp = baseFp;
+      lastTimelineV5Fp = v5Fp;
+      await fetchMediaMetrics();
+      flashTimelineSyncIndicator('DB updated');
+    } else if (v5Fp !== lastTimelineV5Fp) {
+      lastTimelineV5Fp = v5Fp;
+      await refreshTimelineV5Snapshot('DB change sensed');
+    }
+  } catch {
+    // non-fatal polling error
+  } finally {
+    timelinePollInFlight = false;
+  }
+}
+
+function startTimelineVersionPolling(): void {
+  if (timelinePollInterval) return;
+  timelinePollInterval = setInterval(() => {
+    void pollTimelineDbVersion();
+  }, 5000);
+}
+
+function stopTimelineVersionPolling(): void {
+  if (timelinePollInterval) {
+    clearInterval(timelinePollInterval);
+    timelinePollInterval = null;
+  }
+}
 
 function setMediaStatsVisibility(isMediaTab: boolean, forceCollapsed = false): void {
   const wrap = document.getElementById('media-stats-collapsible');
@@ -160,6 +267,10 @@ function setupTabs(): void {
         if (!hasCleanupDevicesLoaded()) {
           fetchCleanupDevices();
         }
+        startTimelineVersionPolling();
+        void pollTimelineDbVersion();
+      } else {
+        stopTimelineVersionPolling();
       }
 
       if (tab.dataset.tab === 'reports') {
@@ -183,6 +294,9 @@ function setupRefresh(): void {
   });
   document.getElementById('btn-refresh-all')?.addEventListener('click', () => {
     fetchAllMetrics();
+  });
+  document.getElementById('media-timeline-refresh-btn')?.addEventListener('click', () => {
+    void fetchMediaMetrics().then(() => flashTimelineSyncIndicator('manual refresh'));
   });
 }
 
@@ -532,8 +646,17 @@ async function fetchMediaMetrics(): Promise<void> {
       `;
     }
 
+    if (stats.timeline_version?.ok) {
+      lastTimelineBaseFp = String(stats.timeline_version.base_fingerprint || '');
+      lastTimelineV5Fp = String(stats.timeline_version.v5_fingerprint || '');
+    }
+
     if (stats.timeline && Array.isArray(stats.timeline)) {
-      setMediaTimelineData(stats.timeline);
+      setMediaTimelineData(
+        stats.timeline,
+        stats.v5_ongoing_stories || [],
+        stats.v5_timeline_events || []
+      );
     }
 
     // Published Moments History (Shutterfly & YouTube)

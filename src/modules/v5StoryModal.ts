@@ -48,6 +48,11 @@ let editingCandidates: V5StoryCandidatesResponse | null = null;
 let allStoriesCache: V5StoryItem[] = [];
 let allMilestonesCache: V5StoryItem[] = [];
 let currentOnMutated: (() => void) | null = null;
+
+function notifyV5Mutated(): void {
+  if (currentOnMutated) currentOnMutated();
+  window.dispatchEvent(new CustomEvent('v5-stories-mutated'));
+}
 let selectedBindStoryId: number | null = null;
 let editingBindRole: 'example' | 'featured' | 'curated' | 'include' | 'exclude' = 'featured';
 let editingBindWhen = '';
@@ -661,7 +666,7 @@ function renderBindAssetBody(bodyEl: HTMLElement): void {
         setStatus(`Unbind failed: ${d?.error || `HTTP ${res.status}`}`, 'err');
         return;
       }
-      if (currentOnMutated) currentOnMutated();
+      notifyV5Mutated();
       await reloadAssetBindData(a.asset_id);
       setStatus('Unbound asset from Story.', 'ok');
     });
@@ -768,7 +773,7 @@ function renderBindAssetBody(bodyEl: HTMLElement): void {
       setStatus(`Failed saving binding: ${d?.error || `HTTP ${res.status}`}`, 'err');
       return;
     }
-    if (currentOnMutated) currentOnMutated();
+    notifyV5Mutated();
     editingBindDetail = '';
     editingBindOverride = '';
     await reloadAssetBindData(a.asset_id);
@@ -1105,7 +1110,7 @@ function renderStoryEditorBody(bodyEl: HTMLElement): void {
         setStatus(`Unbind failed: ${d?.error || `HTTP ${res.status}`}`, 'err');
         return;
       }
-      if (currentOnMutated) currentOnMutated();
+      notifyV5Mutated();
       await loadStoryForEdit(editingStoryId);
     });
   });
@@ -1142,7 +1147,7 @@ function renderStoryEditorBody(bodyEl: HTMLElement): void {
         setStatus(`Save failed: ${d?.error || `HTTP ${res.status}`}`, 'err');
         return;
       }
-      if (currentOnMutated) currentOnMutated();
+      notifyV5Mutated();
       await loadStoryForEdit(editingStoryId);
       setStatus('✅ v5 Story updated!', 'ok');
     } else {
@@ -1164,7 +1169,7 @@ function renderStoryEditorBody(bodyEl: HTMLElement): void {
         return;
       }
       const createdId = d.story?.story_id;
-      if (currentOnMutated) currentOnMutated();
+      notifyV5Mutated();
       if (currentAssetSeed) {
         selectedBindStoryId = createdId;
         currentMode = 'bind';
@@ -1187,7 +1192,7 @@ function renderStoryEditorBody(bodyEl: HTMLElement): void {
       setStatus(`Delete failed: ${d?.error || `HTTP ${res.status}`}`, 'err');
       return;
     }
-    if (currentOnMutated) currentOnMutated();
+    notifyV5Mutated();
     if (currentAssetSeed) {
       selectedBindStoryId = null;
       editingStoryId = null;
