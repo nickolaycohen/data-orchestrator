@@ -1285,6 +1285,12 @@ def resolve_v5_story_candidates(
     safe_offset = max(0, int(offset or 0))
     page_items = filtered_pool[safe_offset : safe_offset + safe_limit]
 
+    page_badges = load_v5_story_badges_for_assets(conn, [p["asset_id"] for p in page_items])
+    for p_item in page_items:
+        p_item["v5_stories"] = [
+            b for b in page_badges.get(p_item["asset_id"], []) if b.get("binding_role") != "exclude"
+        ]
+
     return {
         "ok": True,
         "story": story,

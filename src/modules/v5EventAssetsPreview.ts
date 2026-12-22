@@ -253,13 +253,17 @@ function buildPreviewInnerHtml(storiesInPeriod: TimelineV5Story[]): string {
         const fc = Math.max(a.face_count || 0, a.named_face_count || 0);
         const isFeatured = a.binding_role === 'featured' || a.binding_role === 'example';
         const isExcluded = a.binding_role === 'exclude';
+        const isBoundHere = Boolean(a.binding_role && !isExcluded);
+        const otherStories = (a.v5_stories || []).filter(s => s.story_id !== data.story.story_id);
         const borderCol = isFeatured
-          ? 'rgba(251, 191, 36, 0.55)'
+          ? 'rgba(251, 191, 36, 0.72)'
           : isExcluded
             ? 'rgba(248, 113, 113, 0.45)'
-            : a.binding_role
-              ? 'rgba(52, 211, 153, 0.45)'
-              : 'rgba(148, 163, 184, 0.18)';
+            : isBoundHere
+              ? 'rgba(52, 211, 153, 0.65)'
+              : otherStories.length > 0
+                ? 'rgba(192, 132, 252, 0.5)'
+                : 'rgba(148, 163, 184, 0.18)';
         const faceBadge =
           bd.hasFaces
             ? `<span class="font-mono" style="position: absolute; bottom: 4px; left: 4px; padding: 0.06rem 0.25rem; border-radius: 3px; background: rgba(2,6,23,0.82); color: #38bdf8; font-size: 0.62rem; font-weight: 700;" title="${escapeHtml(rankTip)}">👥 ${bd.peopleRankScore.toFixed(3)}</span>`
@@ -268,8 +272,30 @@ function buildPreviewInnerHtml(storiesInPeriod: TimelineV5Story[]): string {
           a.media_type === 'video'
             ? '<span class="font-mono" style="position: absolute; top: 4px; left: 4px; padding: 0.05rem 0.22rem; border-radius: 3px; background: rgba(2,6,23,0.8); color: #cbd5e1; font-size: 0.58rem;">🎬</span>'
             : '';
-        const roleCorner = a.binding_role
-          ? `<div style="position: absolute; top: 4px; right: 4px;">${buildRoleBadge(a.binding_role)}</div>`
+        let roleCorner = '';
+        if (isBoundHere) {
+          const extraIc = a.binding_role === 'featured' ? ' 🌟' : a.binding_role === 'example' ? ' 💫' : '';
+          roleCorner = `<span class="font-mono" style="position: absolute; top: 4px; right: 4px; padding: 0.08rem 0.3rem; border-radius: 4px; background: rgba(6, 78, 59, 0.92); border: 1px solid #34d399; color: #6ee7b7; font-size: 0.58rem; font-weight: 700; box-shadow: 0 2px 6px rgba(2,6,23,0.65);" title="Bound to '${escapeHtml(data.story.title)}' (${escapeHtml(a.binding_role || '')})">🔗 Bound${extraIc}</span>`;
+        } else if (isExcluded) {
+          roleCorner = `<span class="font-mono" style="position: absolute; top: 4px; right: 4px; padding: 0.08rem 0.3rem; border-radius: 4px; background: rgba(127, 29, 29, 0.92); border: 1px solid #f87171; color: #fecaca; font-size: 0.58rem; font-weight: 700; box-shadow: 0 2px 6px rgba(2,6,23,0.65);">🚫 Excl</span>`;
+        } else if (otherStories.length > 0) {
+          const otherTip = `Bound to: ${otherStories.map(os => os.title).join(', ')}`;
+          roleCorner = `<span class="font-mono" style="position: absolute; top: 4px; right: 4px; padding: 0.08rem 0.3rem; border-radius: 4px; background: rgba(88, 28, 135, 0.92); border: 1px solid #c084fc; color: #e9d5ff; font-size: 0.57rem; font-weight: 700; box-shadow: 0 2px 6px rgba(2,6,23,0.65);" title="${escapeHtml(otherTip)}">🔗 Bound (other)</span>`;
+        }
+        const boundChips: string[] = [];
+        if (isBoundHere) {
+          boundChips.push(`<span class="badge badge-xs badge-green font-mono" style="font-size: 0.57rem;">🔗 Bound · ${escapeHtml(a.binding_role || '')}</span>`);
+        }
+        otherStories.slice(0, 2).forEach(os => {
+          boundChips.push(
+            `<span class="badge badge-xs badge-purple font-mono" style="font-size: 0.57rem; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="Also bound to v5 ${escapeHtml(os.story_kind)}: ${escapeHtml(os.title)}">${os.story_kind === 'theme' ? '💫' : '📖'} ${escapeHtml(os.title)}</span>`
+          );
+        });
+        if (otherStories.length > 2) {
+          boundChips.push(`<span class="badge badge-xs badge-outline font-mono" style="font-size: 0.55rem;">+${otherStories.length - 2}</span>`);
+        }
+        const boundLine = boundChips.length
+          ? `<div style="display: flex; align-items: center; gap: 0.2rem; flex-wrap: wrap;">${boundChips.join('')}</div>`
           : '';
         const peopleLine = people.length
           ? `<div class="font-mono" style="font-size: 0.59rem; color: #38bdf8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(people.join(', '))}">👥 ${escapeHtml(people.join(', '))}</div>`
@@ -288,6 +314,7 @@ function buildPreviewInnerHtml(storiesInPeriod: TimelineV5Story[]): string {
             <div class="font-mono" style="font-size: 0.64rem; font-weight: 600; color: #f8fafc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(a.original_filename)}">${escapeHtml(a.original_filename)}</div>
             <div class="font-mono text-muted" style="font-size: 0.58rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml((a.date_created_utc || '').slice(0, 16))} · ${escapeHtml(a.owner_name)}</div>
             ${peopleLine}
+            ${boundLine}
             <div style="display: flex; align-items: center; gap: 0.22rem; margin-top: auto;">
               <button type="button" class="btn btn-xs ${isFeatured ? 'btn-amber' : 'btn-outline'} tl-v5-prev-feature" data-aid="${escapeHtml(a.asset_id)}" data-role="${escapeHtml(a.binding_role || '')}" style="flex: 1; padding: 0.1rem 0.28rem; font-size: 0.6rem;" title="${isFeatured ? 'Remove featured binding' : 'Bind as featured in this v5 Event'}">${isFeatured ? '✓ Feat' : '🌟 Feat'}</button>
               <button type="button" class="btn btn-xs btn-outline tl-v5-prev-story" data-aid="${escapeHtml(a.asset_id)}" style="padding: 0.1rem 0.3rem; font-size: 0.6rem;" title="Edit v5 story details &amp; narrative">📖</button>

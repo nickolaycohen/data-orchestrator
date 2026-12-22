@@ -240,6 +240,16 @@ function buildHoverV5EventCardHtml(ev: TimelineV5EventSummary, showClose: boolea
 function showV5EventHoverCard(bucketLabel: string, anchorRect: DOMRect): void {
   const rawEvents = getEventsForBucketLabel(bucketLabel);
   if (!rawEvents.length) return;
+  showV5EventHoverCardForList(bucketLabel, rawEvents, bucketLabel, anchorRect);
+}
+
+function showV5EventHoverCardForList(
+  hoverKey: string,
+  rawEvents: TimelineV5EventSummary[],
+  fallbackBucketLabel: string,
+  anchorRect: DOMRect
+): void {
+  if (!rawEvents.length) return;
   cancelHideV5EventHoverCard();
 
   const parentIds = new Set<number>();
@@ -255,7 +265,7 @@ function showV5EventHoverCard(bucketLabel: string, anchorRect: DOMRect): void {
   const events = [...rawEvents].sort((a, b) => rankEvent(a) - rankEvent(b));
 
   let pop = document.getElementById('tl-v5-event-hover-popover');
-  if (pop && v5HoverActiveBucketLabel === bucketLabel) {
+  if (pop && v5HoverActiveBucketLabel === hoverKey) {
     return;
   }
   if (!pop) {
@@ -267,7 +277,7 @@ function showV5EventHoverCard(bucketLabel: string, anchorRect: DOMRect): void {
     pop.addEventListener('mouseleave', () => scheduleHideV5EventHoverCard(220));
   }
 
-  v5HoverActiveBucketLabel = bucketLabel;
+  v5HoverActiveBucketLabel = hoverKey;
   pop.innerHTML = events.map((ev, i) => buildHoverV5EventCardHtml(ev, i === 0)).join('');
 
   // Position below bar (or above if near bottom viewport edge), clamped horizontally
@@ -302,7 +312,7 @@ function showV5EventHoverCard(bucketLabel: string, anchorRect: DOMRect): void {
       if (dMin) {
         applyExactDateRange(dMin, dMax, false);
       } else {
-        selectPeriodAndZoom(bucketLabel);
+        selectPeriodAndZoom(fallbackBucketLabel);
       }
       window.setTimeout(() => {
         document.getElementById('tl-v5-event-preview-host')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -413,6 +423,12 @@ export function setupTimelineChart(initDeps: TimelineChartDeps): void {
     getZoomYear: () => zoomYear,
     onApplyExactDateRange: applyExactDateRange,
     onSelectRangeAndUpdate: selectRangeAndUpdate,
+    getV5TimelineEvents: () => mediaTimelineV5Events,
+    showV5HoverCardForEvents: (hoverKey, events, fallbackPeriod, anchorRect) => {
+      showV5EventHoverCardForList(hoverKey, events, fallbackPeriod, anchorRect);
+    },
+    scheduleHideV5HoverCard: (delayMs) => scheduleHideV5EventHoverCard(delayMs),
+    hideV5HoverCard: () => hideV5EventHoverCard(),
   });
 
   document.querySelectorAll<HTMLButtonElement>('.media-timeline-gran-btn').forEach(btn => {

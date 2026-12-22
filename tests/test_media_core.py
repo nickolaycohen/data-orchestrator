@@ -830,6 +830,7 @@ class TestV5Stories(unittest.TestCase):
         self.assertEqual([c["asset_id"] for c in cands["candidates"]], ["g1"])
         self.assertEqual(cands["candidates"][0]["asset_id"], "g1")
         self.assertIn("GARDEN1.HEIC", cands["candidates"][0]["rendered_story"])
+        self.assertEqual([b["title"] for b in cands["candidates"][0]["v5_stories"]], ["Home Garden"])
 
     def test_compute_timeline_db_version_detects_v5_and_base_changes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -724,6 +724,22 @@ def get_media_timeline_detail(
         for item in featured_assets:
             item["people_rank_score"] = _compute_people_rank_score(item["score_normalized"], item)
 
+        try:
+            from .v5_stories import load_v5_story_badges_for_assets
+
+            v5_badges_map = load_v5_story_badges_for_assets(
+                conn, [x["asset_id"] for x in featured_assets]
+            )
+            for item in featured_assets:
+                item["v5_stories"] = [
+                    b
+                    for b in v5_badges_map.get(item["asset_id"], [])
+                    if b.get("binding_role") != "exclude"
+                ]
+        except Exception:
+            for item in featured_assets:
+                item["v5_stories"] = []
+
         moments_out: list[dict] = []
         for mk, rec in moment_acc.items():
             cm_info = cm_meta_by_lc.get(mk, {})

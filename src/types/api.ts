@@ -1559,6 +1559,7 @@ export interface V5StoryCandidatesResponse {
     asset_when_label: string;
     asset_detail: string;
     rendered_story?: string;
+    v5_stories?: V5StoryBadge[];
     face_count?: number;
     named_face_count?: number;
     recognized_people?: string[];

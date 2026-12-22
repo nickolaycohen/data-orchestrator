@@ -73,6 +73,7 @@ export interface TimelineDetailAsset {
   recognized_people?: string[];
   avg_face_quality?: number;
   people_rank_score?: number;
+  v5_stories?: V5StoryBadge[];
 }
 
 export interface TimelineClusterSampleAsset {
@@ -108,7 +109,7 @@ export interface TimelineAssetCluster {
   sample_assets: TimelineClusterSampleAsset[];
 }
 
-import type { V5StoryItem } from '../types/api.ts';
+import type { V5StoryBadge, V5StoryItem } from '../types/api.ts';
 
 export type TimelineV5Story = V5StoryItem;
 

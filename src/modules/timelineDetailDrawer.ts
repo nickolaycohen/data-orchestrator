@@ -21,6 +21,7 @@ import {
   type TimelineDetailAsset,
   type TimelineDetailMoment,
   type TimelineDetailResponse,
+  type TimelineV5EventSummary,
   type TimelineV5Story,
   addDaysIso,
   getEffectiveDateBounds,
@@ -34,6 +35,15 @@ export interface TimelineDrawerCallbacks {
   getZoomYear: () => string | null;
   onApplyExactDateRange: (d1: string, d2: string, keepParentDaily: boolean) => void;
   onSelectRangeAndUpdate: (startLabel: string, endLabel: string, keepZoom: boolean) => void;
+  getV5TimelineEvents?: () => TimelineV5EventSummary[];
+  showV5HoverCardForEvents?: (
+    hoverKey: string,
+    events: TimelineV5EventSummary[],
+    fallbackPeriod: string,
+    anchorRect: DOMRect
+  ) => void;
+  scheduleHideV5HoverCard?: (delayMs?: number) => void;
+  hideV5HoverCard?: () => void;
 }
 
 const MOMENT_PIPE_COLORS: Record<string, { bg: string; border: string; text: string }> = {
@@ -223,6 +233,7 @@ export async function loadAndRenderTimelineDetail(period: string): Promise<void>
 }
 
 export function closeTimelineDrawer(): void {
+  callbacks?.hideV5HoverCard?.();
   isDetailOpen = false;
   resetTimelineDrawerSelection();
   const detailEl = document.getElementById('media-stats-timeline-detail');
@@ -232,14 +243,38 @@ export function closeTimelineDrawer(): void {
   }
 }
 
-function renderDailyMiniSvg(daily: TimelineDailyBucket[]): { html: string; step: number; svgH: number } {
-  if (!daily.length) return { html: '', step: 18, svgH: 62 };
+function renderDailyMiniSvg(daily: TimelineDailyBucket[]): {
+  html: string;
+  step: number;
+  svgH: number;
+  dayV5Map: Map<string, TimelineV5EventSummary[]>;
+} {
+  const dayV5Map = new Map<string, TimelineV5EventSummary[]>();
+  if (!daily.length) return { html: '', step: 18, svgH: 62, dayV5Map };
+
+  const v5Events = callbacks.getV5TimelineEvents?.() || [];
+  const parentStoryIds = new Set<number>();
+  v5Events.forEach(ev => {
+    if (ev.parent_story_id !== null && ev.parent_story_id > 0) parentStoryIds.add(ev.parent_story_id);
+  });
+
+  let anyDayHasV5 = false;
+  daily.forEach(d => {
+    const matched = v5Events.filter(
+      ev => ev.date_min && d.day >= ev.date_min && d.day <= (ev.date_max || ev.date_min)
+    );
+    if (matched.length) {
+      dayV5Map.set(d.day, matched);
+      anyDayHasV5 = true;
+    }
+  });
+
   const maxTot = Math.max(1, ...daily.map(d => d.total));
   const step = Math.max(18, Math.floor(820 / Math.max(1, daily.length)));
   const bw = Math.max(10, Math.floor(step * 0.65));
   const svgW = Math.max(480, daily.length * step + 16);
-  const svgH = 62;
-  const base = 44;
+  const svgH = anyDayHasV5 ? 76 : 62;
+  const base = anyDayHasV5 ? 58 : 44;
 
   const uniqueMonths = new Set(daily.map(d => d.day.slice(0, 7)));
   const multiMonth = uniqueMonths.size > 1;
@@ -259,12 +294,17 @@ function renderDailyMiniSvg(daily: TimelineDailyBucket[]): { html: string; step:
         const hi = selDayIndices[selDayIndices.length - 1];
         const rx = 8 + lo * step - 1;
         const rw = Math.max(8, (hi - lo + 1) * step);
-        return `<rect x="${rx}" y="4" width="${rw}" height="${svgH - 4}" rx="2" fill="rgba(56, 189, 248, 0.22)" stroke="rgba(56, 189, 248, 0.65)" stroke-width="1" pointer-events="none" />`;
+        return `<rect x="${rx}" y="2" width="${rw}" height="${svgH - 2}" rx="2" fill="rgba(56, 189, 248, 0.22)" stroke="rgba(56, 189, 248, 0.65)" stroke-width="1" pointer-events="none" />`;
       })()
+    : '';
+
+  const v5GuideLineSvg = anyDayHasV5
+    ? `<line x1="6" y1="14" x2="${svgW - 6}" y2="14" stroke="rgba(232, 121, 249, 0.22)" stroke-width="1" pointer-events="none" />`
     : '';
 
   const cols = daily.map((d, idx) => {
     const x = 8 + idx * step;
+    const cx = x + bw / 2;
     const hTot = d.total > 0 ? Math.max(3, Math.round((d.total / maxTot) * 34)) : 0;
     const hEnr = d.enriched > 0 ? Math.max(3, Math.round((d.enriched / maxTot) * 34)) : 0;
     const hFace = (d.face_with_faces || 0) > 0 ? Math.max(3, Math.round(((d.face_with_faces || 0) / maxTot) * 34)) : 0;
@@ -273,31 +313,62 @@ function renderDailyMiniSvg(daily: TimelineDailyBucket[]): { html: string; step:
     const showMonthPrefix = multiMonth && (idx === 0 || dayNum === '01');
     const lblText = showMonthPrefix ? `${d.day.slice(5, 7)}/${dayNum}` : dayNum;
     const isSel = Boolean(selStart && selEnd && d.day >= selStart && d.day <= selEnd);
-    const dayTitle = `${d.day} · Total: ${d.total} · Enriched: ${d.enriched} · Featured: ${d.featured} · FR: ${d.face_scanned ?? 0} (👥 ${d.face_with_faces ?? 0}, ✓ ${d.face_named ?? 0})`;
+
+    const dayEvents = dayV5Map.get(d.day) || [];
+    const hasMs = dayEvents.some(e => e.story_kind === 'milestone');
+    const hasBoundEv = dayEvents.some(
+      e =>
+        e.story_kind !== 'milestone' &&
+        e.story_kind !== 'umbrella' &&
+        !parentStoryIds.has(e.story_id) &&
+        (e.bound_assets_count || 0) > 0
+    );
+    const hasBaseEv = dayEvents.some(
+      e =>
+        e.story_kind !== 'milestone' &&
+        (e.story_kind === 'umbrella' || parentStoryIds.has(e.story_id) || (e.bound_assets_count || 0) <= 0)
+    );
+    const v5MarkSvg = anyDayHasV5
+      ? (hasBaseEv ? `<rect x="${x - 1}" y="11" width="${step}" height="3" rx="1" fill="#c084fc" opacity="0.72" />` : '') +
+        (hasBoundEv ? `<rect x="${x}" y="4" width="${bw}" height="10" rx="1.5" fill="#e879f9" opacity="0.95" />` : '') +
+        (hasMs ? `<polygon points="${cx},3 ${cx + 4.5},8 ${cx},13 ${cx - 4.5},8" fill="#fbbf24" stroke="#0f172a" stroke-width="1" />` : '')
+      : '';
+
+    const v5TitleSuffix = dayEvents.length
+      ? ` · v5: ${dayEvents.map(e => e.title).join(', ')}`
+      : '';
+    const dayTitle = `${d.day} · Total: ${d.total} · Enriched: ${d.enriched} · Featured: ${d.featured} · FR: ${d.face_scanned ?? 0} (👥 ${d.face_with_faces ?? 0}, ✓ ${d.face_named ?? 0})${v5TitleSuffix}`;
     return `
-      <g class="tl-day-col" data-day-idx="${idx}" data-day="${escapeHtml(d.day)}" style="cursor: crosshair;" title="${escapeHtml(dayTitle)}">
-        <rect x="${x - 1}" y="4" width="${step}" height="${svgH - 4}" rx="2" fill="transparent" />
+      <g class="tl-day-col" data-day-idx="${idx}" data-day="${escapeHtml(d.day)}" data-has-v5="${dayEvents.length > 0 ? '1' : '0'}" style="cursor: ${dayEvents.length > 0 ? 'pointer' : 'crosshair'};" title="${escapeHtml(dayTitle)}">
+        <rect x="${x - 1}" y="2" width="${step}" height="${svgH - 2}" rx="2" fill="transparent" />
+        ${v5MarkSvg}
         ${hTot > 0 ? `<rect x="${x}" y="${base - hTot}" width="${bw}" height="${hTot}" rx="1.5" fill="#818cf8" opacity="0.72" />` : ''}
         ${hEnr > 0 ? `<rect x="${x}" y="${base - hEnr}" width="${bw}" height="${hEnr}" rx="1.5" fill="#34d399" opacity="0.92" />` : ''}
         ${hFace > 0 ? `<rect x="${x}" y="${base - hFace}" width="${bw}" height="${hFace}" rx="1.5" fill="#38bdf8" opacity="0.88" />` : ''}
         ${hFeat > 0 ? `<rect x="${x}" y="${base - hFeat}" width="${bw}" height="${hFeat}" rx="1.5" fill="#fbbf24" opacity="0.96" />` : ''}
-        <text x="${x + bw / 2}" y="${base + 12}" text-anchor="middle" fill="${isSel ? '#38bdf8' : '#94a3b8'}" font-weight="${isSel ? '700' : '400'}" font-size="${showMonthPrefix ? '7.5' : '8.5'}" font-family="ui-monospace, monospace">${escapeHtml(lblText)}</text>
+        <text x="${cx}" y="${base + 12}" text-anchor="middle" fill="${isSel ? '#38bdf8' : dayEvents.length > 0 ? '#f0abfc' : '#94a3b8'}" font-weight="${isSel || dayEvents.length > 0 ? '700' : '400'}" font-size="${showMonthPrefix ? '7.5' : '8.5'}" font-family="ui-monospace, monospace">${escapeHtml(lblText)}</text>
       </g>
     `;
   }).join('');
 
+  const legendHint = anyDayHasV5
+    ? ' · <span style="color:#e879f9;">▮ v5 Event</span> <span style="color:#fbbf24;">◆ Milestone</span> (hover day for card)'
+    : '';
+
   return {
     step,
     svgH,
+    dayV5Map,
     html: `
     <div style="margin-bottom: 0.65rem; padding: 0.45rem 0.55rem; border-radius: var(--radius-sm); background: rgba(2, 6, 23, 0.42); border: 1px solid var(--border-subtle); overflow-x: auto;">
       <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.3rem; flex-wrap: wrap;">
-        <span class="font-mono text-muted" style="font-size: 0.68rem;">📆 Daily Breakdown — click, Shift+click, or drag across days to select a sub-month range</span>
+        <span class="font-mono text-muted" style="font-size: 0.68rem;">📆 Daily Breakdown — click, Shift+click, or drag across days to select a sub-month range${legendHint}</span>
         ${dayKey ? `<button type="button" class="btn btn-xs btn-outline" id="tl-clear-day-filter">Days: ${escapeHtml(dayKey)} ✕</button>` : ''}
       </div>
       <svg width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" style="display: block; user-select: none;">
         ${selSpanSvg}
-        <rect id="tl-day-drag-overlay" x="0" y="4" width="0" height="${svgH - 4}" rx="2" fill="rgba(56, 189, 248, 0.28)" stroke="#38bdf8" stroke-width="1.2" opacity="0" pointer-events="none" />
+        ${v5GuideLineSvg}
+        <rect id="tl-day-drag-overlay" x="0" y="2" width="0" height="${svgH - 2}" rx="2" fill="rgba(56, 189, 248, 0.28)" stroke="#38bdf8" stroke-width="1.2" opacity="0" pointer-events="none" />
         ${cols}
       </svg>
     </div>
@@ -625,10 +696,27 @@ function renderAssetCardsHtml(assets: TimelineDetailAsset[], periodLabel: string
       const people = a.recognized_people || [];
       const bd = computePeopleRankBreakdown(a);
       const rankTip = formatPeopleRankTooltip(a);
+      const v5Stories = a.v5_stories || [];
+      const isV5Bound = v5Stories.length > 0;
+      const v5Tip = isV5Bound ? `Bound to: ${v5Stories.map(st => st.title).join(', ')}` : '';
       const statusBadges = [
+        isV5Bound ? `<span class="badge badge-xs badge-green font-mono" title="${escapeHtml(v5Tip)}">🔗 Bound</span>` : '',
         a.is_featured ? '<span class="badge badge-xs badge-amber font-mono">🌟 Feat</span>' : '',
         a.is_enriched ? '<span class="badge badge-xs badge-green font-mono">✨ Enr</span>' : '',
       ].filter(Boolean).join('');
+      const v5ThumbBadge = isV5Bound
+        ? `<span class="font-mono" style="position: absolute; top: 4px; left: ${a.media_type === 'video' ? '28px' : '4px'}; padding: 0.06rem 0.28rem; border-radius: 4px; background: rgba(6, 78, 59, 0.92); border: 1px solid #34d399; color: #6ee7b7; font-size: 0.57rem; font-weight: 700; box-shadow: 0 2px 6px rgba(2,6,23,0.65);" title="${escapeHtml(v5Tip)}">🔗 Bound</span>`
+        : '';
+      const v5StoriesLine = isV5Bound
+        ? `<div style="display: flex; align-items: center; gap: 0.2rem; flex-wrap: wrap;">${v5Stories
+            .slice(0, 2)
+            .map(
+              st =>
+                `<span class="badge badge-xs badge-green font-mono" style="font-size: 0.57rem; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="Bound to v5 ${escapeHtml(st.story_kind)}: ${escapeHtml(st.title)}">${st.story_kind === 'theme' ? '💫' : '📖'} ${escapeHtml(st.title)}</span>`
+            )
+            .join('')}${v5Stories.length > 2 ? `<span class="badge badge-xs badge-outline font-mono" style="font-size: 0.54rem;">+${v5Stories.length - 2}</span>` : ''}</div>`
+        : '';
+      const cardBorder = isV5Bound ? 'rgba(52, 211, 153, 0.48)' : 'rgba(148, 163, 184, 0.16)';
       const faceThumbBadge = fc > 0
         ? `<span class="font-mono" style="position: absolute; top: 4px; right: 4px; padding: 0.06rem 0.26rem; border-radius: 3px; background: rgba(2, 6, 23, 0.8); color: #38bdf8; font-size: 0.6rem; font-weight: 700;" title="${escapeHtml(rankTip)}">👥 ${fc}</span>`
         : '';
@@ -650,9 +738,10 @@ function renderAssetCardsHtml(assets: TimelineDetailAsset[], periodLabel: string
         ? `<button type="button" class="btn btn-xs btn-outline tl-asset-open-moment" data-moment="${escapeHtml(a.moment_name)}" style="max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left;" title="Open '${escapeHtml(a.moment_name)}' in [G]">📂 ${escapeHtml(a.moment_name)}</button>`
         : '';
       return `
-        <div style="display: flex; flex-direction: column; gap: 0.32rem; padding: 0.42rem; border-radius: var(--radius-sm); background: rgba(30, 41, 59, 0.55); border: 1px solid rgba(148, 163, 184, 0.16);">
+        <div style="display: flex; flex-direction: column; gap: 0.32rem; padding: 0.42rem; border-radius: var(--radius-sm); background: rgba(30, 41, 59, 0.55); border: 1px solid ${cardBorder};">
           <div class="tl-asset-preview-trigger" data-asset-id="${escapeHtml(a.asset_id)}" style="position: relative; cursor: pointer; border-radius: 4px; overflow: hidden; aspect-ratio: 4/3; background: rgba(15, 23, 42, 0.8);" title="Click to preview ${escapeHtml(a.original_filename)}">
             <img src="/api/media/cleanup/thumbnail/${encodeURIComponent(a.asset_id)}" alt="${escapeHtml(a.original_filename)}" loading="lazy" style="width: 100%; height: 100%; object-fit: cover; display: block;" />
+            ${v5ThumbBadge}
             ${faceRankThumbBadge}
             <span class="font-mono" style="position: absolute; bottom: 4px; right: 4px; padding: 0.08rem 0.28rem; border-radius: 3px; background: rgba(2, 6, 23, 0.78); color: #fbbf24; font-size: 0.64rem; font-weight: 700;">★ ${a.score_normalized.toFixed(3)}</span>
             ${faceThumbBadge}
@@ -663,6 +752,7 @@ function renderAssetCardsHtml(assets: TimelineDetailAsset[], periodLabel: string
             <span class="font-mono text-muted" style="font-size: 0.62rem;">${escapeHtml(a.day || periodLabel)}</span>
             <div style="display: flex; gap: 0.2rem;">${statusBadges}</div>
           </div>
+          ${v5StoriesLine}
           ${faceRankLine}
           ${peopleLine}
           ${folderNote}
@@ -914,7 +1004,7 @@ function wireDrawerEvents(
   allClusters: TimelineAssetCluster[],
   filteredAssets: TimelineDetailAsset[],
   dailyForBars: TimelineDailyBucket[],
-  dailyRendered: { step: number; svgH: number },
+  dailyRendered: { step: number; svgH: number; dayV5Map: Map<string, TimelineV5EventSummary[]> },
   dEnd: string,
   periodLabel: string
 ): void {
@@ -966,9 +1056,11 @@ function wireDrawerEvents(
     });
   });
   detailEl.querySelectorAll<SVGGElement>('.tl-day-col').forEach(dayEl => {
+    const dayIso = dayEl.dataset.day || '';
     dayEl.addEventListener('mousedown', (e) => {
       if (e.button !== 0) return;
       e.preventDefault();
+      callbacks.hideV5HoverCard?.();
       const idx = Number(dayEl.dataset.dayIdx || '0');
       dayDragState = { startIdx: idx, curIdx: idx, daily: dailyForBars, step: dailyRendered.step, svgH: dailyRendered.svgH };
       updateDayDragVisual();
@@ -977,6 +1069,21 @@ function wireDrawerEvents(
       if (dayDragState) {
         dayDragState.curIdx = Number(dayEl.dataset.dayIdx || '0');
         updateDayDragVisual();
+        return;
+      }
+      const evList = dailyRendered.dayV5Map.get(dayIso);
+      if (evList && evList.length > 0) {
+        callbacks.showV5HoverCardForEvents?.(
+          `day:${dayIso}`,
+          evList,
+          dayIso,
+          dayEl.getBoundingClientRect()
+        );
+      }
+    });
+    dayEl.addEventListener('mouseleave', () => {
+      if (dayEl.dataset.hasV5 === '1') {
+        callbacks.scheduleHideV5HoverCard?.(260);
       }
     });
   });
