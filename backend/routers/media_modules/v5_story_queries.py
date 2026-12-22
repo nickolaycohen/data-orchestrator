@@ -1006,6 +1006,9 @@ def resolve_v5_story_candidates(
     sort_by: str = "score",
     filter_mode: str = "all",
     device_key: str = "",
+    stack_similar: bool = False,
+    similarity_level: str = "balanced",
+    compute_missing_vision: bool = True,
 ) -> dict:
     """Resolve dynamic candidate assets for a v5 Story applying `device_filter_json`, face metrics, and explicit overrides."""
     ensure_v5_story_tables(conn)
@@ -1273,15 +1276,62 @@ def resolve_v5_story_candidates(
             key=lambda x: (0 if x["binding_role"] else 1, -float(x["score_normalized"]), x["date_created_utc"])
         )
 
+    sim_level = (similarity_level or "balanced").strip().lower()
+    if sim_level not in ("tight", "balanced", "loose"):
+        sim_level = "balanced"
+    use_stack = bool(stack_similar and f_mode != "excluded" and filtered_pool)
+
+    if use_stack:
+        from backend.routers.media_modules.v5_similarity import (
+            cluster_candidates_by_vision_similarity,
+            ensure_vision_featureprints_for_assets,
+        )
+
+        vectors, v_meta = ensure_vision_featureprints_for_assets(
+            conn,
+            [x["asset_id"] for x in filtered_pool],
+            max_compute=600 if compute_missing_vision else 0,
+        )
+        display_pool = cluster_candidates_by_vision_similarity(
+            filtered_pool,
+            vectors,
+            sensitivity=sim_level,
+        )
+    else:
+        display_pool = filtered_pool
+        v_meta = {
+            "cached_count": 0,
+            "computed_now": 0,
+            "missing_count": 0,
+            "vision_engine": "off",
+        }
+
     safe_limit = max(1, min(1000, int(limit or 200)))
     safe_offset = max(0, int(offset or 0))
-    page_items = filtered_pool[safe_offset : safe_offset + safe_limit]
+    page_items = display_pool[safe_offset : safe_offset + safe_limit]
 
-    page_badges = load_v5_story_badges_for_assets(conn, [p["asset_id"] for p in page_items])
+    badge_ids: list[str] = []
+    seen_badge_ids: set[str] = set()
+    for p_item in page_items:
+        p_aid = str(p_item["asset_id"])
+        if p_aid not in seen_badge_ids:
+            seen_badge_ids.add(p_aid)
+            badge_ids.append(p_aid)
+        for mem in p_item.get("stack_members") or []:
+            m_aid = str(mem["asset_id"])
+            if m_aid not in seen_badge_ids:
+                seen_badge_ids.add(m_aid)
+                badge_ids.append(m_aid)
+
+    page_badges = load_v5_story_badges_for_assets(conn, badge_ids)
     for p_item in page_items:
         p_item["v5_stories"] = [
             b for b in page_badges.get(p_item["asset_id"], []) if b.get("binding_role") != "exclude"
         ]
+        for mem in p_item.get("stack_members") or []:
+            mem["v5_stories"] = [
+                b for b in page_badges.get(mem["asset_id"], []) if b.get("binding_role") != "exclude"
+            ]
 
     return {
         "ok": True,
@@ -1300,6 +1350,13 @@ def resolve_v5_story_candidates(
         "offset": safe_offset,
         "sort_by": sort_mode,
         "filter_mode": f_mode,
+        "stack_similar": use_stack,
+        "similarity_level": sim_level,
+        "stacks_total": len(display_pool),
+        "collapsed_duplicates_count": max(0, len(filtered_pool) - len(display_pool)),
+        "vision_cached_count": v_meta["cached_count"],
+        "vision_computed_now": v_meta["computed_now"],
+        "vision_engine": v_meta["vision_engine"],
         "devices_in_window": devices_in_window,
         "candidates": page_items,
         "excluded_assets": excluded_assets[:safe_limit],

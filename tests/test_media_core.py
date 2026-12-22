@@ -931,5 +931,200 @@ class TestStandaloneModuleImports(unittest.TestCase):
         self.assertFalse(_is_dated_moment_album("Unassigned"))
 
 
+class TestVisionSimilarityClustering(unittest.TestCase):
+    """Verify leader-anchored Vision FeaturePrint clustering and `/candidates` stack integration."""
+
+    @staticmethod
+    def _unit_vec_from_angle(theta: float, dim: int = 8) -> tuple[float, ...]:
+        import math
+
+        raw = [math.cos(theta), math.sin(theta)] + [0.0] * (dim - 2)
+        return tuple(raw)
+
+    @staticmethod
+    def _angle_for_dist(dist: float) -> float:
+        import math
+
+        cos_v = max(-1.0, min(1.0, 1.0 - (dist * dist) / 2.0))
+        return math.acos(cos_v)
+
+    def test_thresholds_and_non_chaining(self) -> None:
+        from backend.routers.media_modules.v5_similarity import (
+            cluster_candidates_by_vision_similarity,
+        )
+
+        # A at angle 0, B at dist=0.48 from A, C at dist=0.48 from B (~0.94 from A)
+        a_step = self._angle_for_dist(0.48)
+        vectors = {
+            "A": (2, 8, self._unit_vec_from_angle(0.0)),
+            "B": (2, 8, self._unit_vec_from_angle(a_step)),
+            "C": (2, 8, self._unit_vec_from_angle(2.0 * a_step)),
+        }
+        cands = [
+            {
+                "asset_id": "A",
+                "original_filename": "A.HEIC",
+                "date_created_utc": "2022-08-28 17:16:00",
+                "recognized_people": ["Nicol"],
+                "binding_role": None,
+            },
+            {
+                "asset_id": "B",
+                "original_filename": "B.HEIC",
+                "date_created_utc": "2022-08-28 17:16:10",
+                "recognized_people": ["Nicol"],
+                "binding_role": "featured",
+            },
+            {
+                "asset_id": "C",
+                "original_filename": "C.HEIC",
+                "date_created_utc": "2022-08-28 17:16:20",
+                "recognized_people": ["Nicol"],
+                "binding_role": None,
+            },
+        ]
+
+        # Tight (max_dist=0.46, people_time=0.50): A+B match via people+time; C does NOT chain onto A
+        tight_decks = cluster_candidates_by_vision_similarity(cands, vectors, sensitivity="tight")
+        self.assertEqual([d["asset_id"] for d in tight_decks], ["A", "C"])
+        self.assertEqual(tight_decks[0]["stack_size"], 2)
+        self.assertEqual(tight_decks[0]["stack_bound_count"], 1)
+        self.assertEqual(tight_decks[0]["stack_featured_count"], 1)
+        self.assertEqual([m["asset_id"] for m in tight_decks[0]["stack_members"]], ["A", "B"])
+        self.assertEqual(tight_decks[1]["stack_size"], 1)
+        self.assertEqual(tight_decks[1]["stack_members"], [])
+
+        # Confirm strict leader without shared people rejects dist=0.48 under tight
+        cands_no_people = [{**c, "recognized_people": []} for c in cands]
+        tight_no_ppl = cluster_candidates_by_vision_similarity(
+            cands_no_people, vectors, sensitivity="tight"
+        )
+        self.assertEqual([d["asset_id"] for d in tight_no_ppl], ["A", "B", "C"])
+
+        # Loose (max_dist=0.68): A pulls B, still does NOT pull C (~0.94)
+        loose_decks = cluster_candidates_by_vision_similarity(cands, vectors, sensitivity="loose")
+        self.assertEqual([d["asset_id"] for d in loose_decks], ["A", "C"])
+
+    def test_cross_device_people_time_rule_balanced(self) -> None:
+        from backend.routers.media_modules.v5_similarity import (
+            cluster_candidates_by_vision_similarity,
+        )
+
+        # dist = 0.60 (between max_dist=0.56 and people_time_dist=0.64)
+        ang = self._angle_for_dist(0.60)
+        vectors = {
+            "N1": (2, 8, self._unit_vec_from_angle(0.0)),
+            "B1": (2, 8, self._unit_vec_from_angle(ang)),
+        }
+
+        # Shared person within 10 min -> stacks
+        close_shared = [
+            {"asset_id": "N1", "date_created_utc": "2022-08-28 16:48:00", "recognized_people": ["Roberto"]},
+            {"asset_id": "B1", "date_created_utc": "2022-08-28 16:58:00", "recognized_people": ["roberto", "Nicol"]},
+        ]
+        decks_hit = cluster_candidates_by_vision_similarity(close_shared, vectors, sensitivity="balanced")
+        self.assertEqual(len(decks_hit), 1)
+        self.assertEqual(decks_hit[0]["stack_size"], 2)
+
+        # No shared person -> stays separate
+        close_diff_ppl = [
+            {"asset_id": "N1", "date_created_utc": "2022-08-28 16:48:00", "recognized_people": ["Roberto"]},
+            {"asset_id": "B1", "date_created_utc": "2022-08-28 16:58:00", "recognized_people": ["Milena"]},
+        ]
+        self.assertEqual(len(cluster_candidates_by_vision_similarity(close_diff_ppl, vectors, "balanced")), 2)
+
+        # Shared person but 2 hours apart -> stays separate
+        far_shared = [
+            {"asset_id": "N1", "date_created_utc": "2022-08-28 16:48:00", "recognized_people": ["Roberto"]},
+            {"asset_id": "B1", "date_created_utc": "2022-08-28 18:48:00", "recognized_people": ["Roberto"]},
+        ]
+        self.assertEqual(len(cluster_candidates_by_vision_similarity(far_shared, vectors, "balanced")), 2)
+
+    def test_resolve_candidates_with_cached_vision_stacks_and_member_badges(self) -> None:
+        import struct
+
+        from backend.routers.media_modules.v5_similarity import ensure_vision_featureprints_table
+
+        conn = sqlite3.connect(":memory:")
+        try:
+            ensure_v5_story_tables(conn)
+            ensure_vision_featureprints_table(conn)
+            conn.execute(
+                """
+                CREATE TABLE assets (
+                    asset_id TEXT PRIMARY KEY,
+                    original_filename TEXT,
+                    date_created_utc TEXT,
+                    resolved_camera_model TEXT,
+                    carrier_device TEXT,
+                    aesthetic_score REAL,
+                    removed_from_source INTEGER DEFAULT 0
+                )
+                """
+            )
+            conn.executemany(
+                "INSERT INTO assets VALUES (?, ?, ?, ?, ?, ?, 0)",
+                [
+                    ("S1", "IMG_7400.HEIC", "2022-08-28 17:16:00", "iPhone 16 Pro", "", 0.90),
+                    ("S2", "IMG_7401.HEIC", "2022-08-28 17:16:02", "iPhone 16 Pro", "", 0.85),
+                    ("S3", "IMG_7500.HEIC", "2022-08-28 18:19:00", "iPhone 16 Pro", "", 0.70),
+                ],
+            )
+            conn.execute(
+                """
+                INSERT INTO v5_stories (story_id, title, story_kind, timeline_significance, start_utc, end_utc)
+                VALUES (1, 'Visit to NYC', 'event', 'high', '2022-08-28 00:00:00', '2022-08-28 23:59:59')
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO v5_stories (story_id, title, story_kind, timeline_significance)
+                VALUES (2, 'Oculus Theme', 'theme', 'low')
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO v5_story_assets (story_id, asset_id, binding_role)
+                VALUES (2, 'S2', 'example')
+                """
+            )
+
+            v_same = self._unit_vec_from_angle(0.0)
+            v_near = self._unit_vec_from_angle(self._angle_for_dist(0.15))
+            v_diff = self._unit_vec_from_angle(self._angle_for_dist(1.10))
+            blob = lambda v: struct.pack(f"<{len(v)}f", *v)
+            conn.executemany(
+                "INSERT INTO asset_vision_featureprints VALUES (?, 2, 8, ?, '', '2026-12-21 00:00:00')",
+                [("S1", blob(v_same)), ("S2", blob(v_near)), ("S3", blob(v_diff))],
+            )
+
+            res = resolve_v5_story_candidates(
+                conn,
+                1,
+                sort_by="score",
+                stack_similar=True,
+                similarity_level="balanced",
+                compute_missing_vision=False,
+            )
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["stack_similar"])
+            self.assertEqual(res["filtered_total"], 3)
+            self.assertEqual(res["stacks_total"], 2)
+            self.assertEqual(res["collapsed_duplicates_count"], 1)
+            self.assertEqual(res["vision_cached_count"], 3)
+            self.assertEqual(len(res["candidates"]), 2)
+            top = res["candidates"][0]
+            self.assertEqual(top["asset_id"], "S1")
+            self.assertEqual(top["stack_size"], 2)
+            self.assertEqual(len(top["stack_members"]), 2)
+            # Member S2 carries its v5_stories badge from story #2
+            s2_mem = top["stack_members"][1]
+            self.assertEqual(s2_mem["asset_id"], "S2")
+            self.assertEqual([b["story_id"] for b in s2_mem["v5_stories"]], [2])
+            self.assertGreater(s2_mem["similarity_pct"], 95.0)
+        finally:
+            conn.close()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -112,6 +112,11 @@ class V5BindAssetRequest(BaseModel):
     selection_provenance: dict[str, Any] = Field(default_factory=dict)
 
 
+class V5BatchBindAssetsRequest(BaseModel):
+    asset_ids: list[str]
+    binding_role: str = "exclude"
+
+
 def _open_rw_conn() -> tuple[Optional[sqlite3.Connection], Optional[str]]:
     db_path = MEDIA_DB_PATH
     if not db_path or not db_path.exists():
@@ -512,6 +517,8 @@ def get_v5_story_candidates(
     sort_by: str = "score",
     filter_mode: str = "all",
     device_key: str = "",
+    stack_similar: bool = False,
+    similarity_level: str = "balanced",
 ):
     conn, err = _open_rw_conn()
     if not conn:
@@ -525,7 +532,56 @@ def get_v5_story_candidates(
             sort_by=sort_by,
             filter_mode=filter_mode,
             device_key=device_key,
+            stack_similar=stack_similar,
+            similarity_level=similarity_level,
         )
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    finally:
+        conn.close()
+
+
+@router.post("/v5/stories/{story_id}/batch-bind-assets")
+def batch_bind_assets_to_v5_story(story_id: int, req: V5BatchBindAssetsRequest):
+    role = (req.binding_role or "exclude").strip().lower()
+    if role not in VALID_BINDING_ROLES:
+        return {"ok": False, "error": f"Invalid binding_role: {role}"}
+    clean_ids = list(dict.fromkeys(str(a).strip() for a in (req.asset_ids or []) if str(a).strip()))
+    if not clean_ids:
+        return {"ok": True, "story_id": story_id, "binding_role": role, "updated_count": 0}
+
+    conn, err = _open_rw_conn()
+    if not conn:
+        return {"ok": False, "error": err}
+    try:
+        ensure_v5_story_tables(conn)
+        exists = conn.execute(
+            "SELECT 1 FROM v5_stories WHERE story_id = ? LIMIT 1",
+            (story_id,),
+        ).fetchone()
+        if not exists:
+            return {"ok": False, "error": f"Story #{story_id} not found"}
+
+        now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        conn.executemany(
+            """
+            INSERT INTO v5_story_assets (
+                story_id, asset_id, binding_role, asset_when_label, asset_detail,
+                rendered_story_override, selection_provenance_json, bound_at_utc, updated_at_utc
+            ) VALUES (?, ?, ?, '', '', '', '{}', ?, ?)
+            ON CONFLICT(story_id, asset_id) DO UPDATE SET
+                binding_role = excluded.binding_role,
+                updated_at_utc = excluded.updated_at_utc
+            """,
+            [(story_id, aid, role, now_utc, now_utc) for aid in clean_ids],
+        )
+        conn.commit()
+        return {
+            "ok": True,
+            "story_id": story_id,
+            "binding_role": role,
+            "updated_count": len(clean_ids),
+        }
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
     finally:

@@ -48,3 +48,6 @@ token.json
 *.log
 scratch/
 run_output/
+
+# Compiled local Vision CLI binary
+backend/bin/

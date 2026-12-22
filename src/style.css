@@ -5412,3 +5412,132 @@ body {
   object-fit: cover;
   flex-shrink: 0;
 }
+
+/* v5 Similarity Card Deck */
+.v5-deck-slot {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.v5-deck-slot.is-stack {
+  padding-right: 6px;
+  padding-bottom: 6px;
+}
+
+.v5-deck-slot.is-stack::before,
+.v5-deck-slot.is-stack::after {
+  content: '';
+  position: absolute;
+  border-radius: var(--radius-sm);
+  pointer-events: none;
+  transition: transform 0.16s ease, border-color 0.16s ease;
+}
+
+.v5-deck-slot.is-stack::before {
+  inset: 4px 2px 2px 4px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  z-index: 1;
+  box-shadow: 0 3px 8px rgba(2, 6, 23, 0.45);
+}
+
+.v5-deck-slot.is-stack::after {
+  inset: 7px 0 0 7px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  z-index: 0;
+}
+
+.v5-deck-slot.is-stack:hover::before {
+  transform: translate(1px, 1px);
+  border-color: rgba(56, 189, 248, 0.58);
+}
+
+.v5-deck-slot.is-stack:hover::after {
+  transform: translate(2px, 2px);
+  border-color: rgba(56, 189, 248, 0.36);
+}
+
+.v5-deck-slot.is-expanded::before,
+.v5-deck-slot.is-expanded::after {
+  border-color: rgba(56, 189, 248, 0.78);
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.25);
+}
+
+.v5-deck-card {
+  position: relative;
+  z-index: 2;
+  flex: 1;
+}
+
+.v5-deck-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.18rem;
+  padding: 0.08rem 0.34rem;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(56, 189, 248, 0.72);
+  color: #7dd3fc;
+  font-family: var(--font-mono);
+  font-size: 0.59rem;
+  font-weight: 700;
+  line-height: 1.25;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(2, 6, 23, 0.65);
+  transition: transform 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+
+.v5-deck-pill:hover {
+  transform: translateY(-1px);
+  background: rgba(14, 116, 144, 0.92);
+  border-color: #38bdf8;
+  color: #f0f9ff;
+}
+
+.v5-deck-pill.is-expanded {
+  background: rgba(2, 132, 199, 0.95);
+  border-color: #bae6fd;
+  color: #ffffff;
+}
+
+.v5-deck-sim-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.06rem 0.28rem;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  color: #e2e8f0;
+  font-family: var(--font-mono);
+  font-size: 0.57rem;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.v5-deck-sim-badge.is-top {
+  background: rgba(6, 78, 59, 0.92);
+  border-color: rgba(52, 211, 153, 0.8);
+  color: #a7f3d0;
+}
+
+.v5-deck-tray {
+  grid-column: 1 / -1;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(56, 189, 248, 0.48);
+  border-radius: 8px;
+  padding: 0.55rem 0.65rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  box-shadow: inset 0 0 18px rgba(56, 189, 248, 0.06), 0 6px 18px rgba(2, 6, 23, 0.45);
+}
+
+.v5-deck-tray-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(152px, 1fr));
+  gap: 0.45rem;
+}

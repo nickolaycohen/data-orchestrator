@@ -1521,6 +1521,34 @@ export interface V5AssetStoriesResponse {
   all_milestones: V5StoryItem[];
 }
 
+export interface V5StoryCandidateItem {
+  asset_id: string;
+  original_filename: string;
+  date_created_utc: string;
+  camera_model: string;
+  owner_name: string;
+  score_normalized: number;
+  media_type?: 'photo' | 'video';
+  source: string;
+  binding_role: string | null;
+  asset_when_label: string;
+  asset_detail: string;
+  rendered_story?: string;
+  v5_stories?: V5StoryBadge[];
+  face_count?: number;
+  named_face_count?: number;
+  recognized_people?: string[];
+  avg_face_quality?: number;
+  people_rank_score?: number;
+  stack_id?: string;
+  stack_size?: number;
+  stack_bound_count?: number;
+  stack_featured_count?: number;
+  similarity_pct?: number;
+  similarity_distance?: number;
+  stack_members?: V5StoryCandidateItem[];
+}
+
 export interface V5StoryCandidatesResponse {
   ok: boolean;
   error?: string;
@@ -1539,6 +1567,13 @@ export interface V5StoryCandidatesResponse {
   offset?: number;
   sort_by?: 'score' | 'people' | 'date';
   filter_mode?: 'all' | 'bound' | 'featured' | 'faces' | 'named' | 'excluded';
+  stack_similar?: boolean;
+  similarity_level?: 'tight' | 'balanced' | 'loose';
+  stacks_total?: number;
+  collapsed_duplicates_count?: number;
+  vision_cached_count?: number;
+  vision_computed_now?: number;
+  vision_engine?: string;
   devices_in_window: Array<{
     owner_name: string;
     camera_model: string;
@@ -1546,26 +1581,7 @@ export interface V5StoryCandidatesResponse {
     asset_count: number;
     selected: boolean;
   }>;
-  candidates: Array<{
-    asset_id: string;
-    original_filename: string;
-    date_created_utc: string;
-    camera_model: string;
-    owner_name: string;
-    score_normalized: number;
-    media_type?: 'photo' | 'video';
-    source: string;
-    binding_role: string | null;
-    asset_when_label: string;
-    asset_detail: string;
-    rendered_story?: string;
-    v5_stories?: V5StoryBadge[];
-    face_count?: number;
-    named_face_count?: number;
-    recognized_people?: string[];
-    avg_face_quality?: number;
-    people_rank_score?: number;
-  }>;
+  candidates: V5StoryCandidateItem[];
   excluded_assets: Array<{
     asset_id: string;
     original_filename: string;

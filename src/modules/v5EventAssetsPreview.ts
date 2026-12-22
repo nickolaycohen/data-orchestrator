@@ -1,8 +1,9 @@
-import type { V5StoryCandidatesResponse } from '../types/api.ts';
+import type { V5StoryCandidateItem, V5StoryCandidatesResponse } from '../types/api.ts';
 import { escapeHtml } from '../utils/formatters.ts';
 import { openAssetInAllMediaPhotos } from './assetStatusList.ts';
 import type { TimelineV5Story } from './timelineSwimlane.ts';
 import {
+  openV5DeckLightbox,
   renderV5CandidateCardHtml,
   renderV5CandidatePaginationHtml,
   wireV5CandidateThumbLightbox,
@@ -13,6 +14,9 @@ let selectedStoryId: number | null = null;
 let paneExpanded = false; // collapsed by default
 let sortBy: 'score' | 'people' | 'date' = 'score';
 let filterMode: 'all' | 'bound' | 'featured' | 'faces' | 'named' | 'excluded' = 'all';
+let stackSimilar = true; // default ON for Card Deck similarity grouping
+let similarityLevel: 'tight' | 'balanced' | 'loose' = 'balanced';
+let expandedStackId: string | null = null;
 let deviceKey = '';
 let pageLimit = 60;
 let pageOffset = 0;
@@ -47,6 +51,7 @@ export function resetV5EventPreviewSelection(): void {
   paneExpanded = false;
   deviceKey = '';
   pageOffset = 0;
+  expandedStackId = null;
   cachedResponse = null;
   lastError = '';
   isLoading = false;
@@ -58,6 +63,7 @@ export function selectV5EventForPreview(storyId: number | null, autoExpand = tru
     deviceKey = '';
     pageOffset = 0;
     filterMode = 'all';
+    expandedStackId = null;
     cachedResponse = null;
     lastError = '';
   }
@@ -70,6 +76,7 @@ export function selectV5EventForPreview(storyId: number | null, autoExpand = tru
 }
 
 function cacheMatchesSelection(): boolean {
+  const effectiveStack = stackSimilar && filterMode !== 'excluded';
   return Boolean(
     cachedResponse &&
       cachedResponse.ok &&
@@ -77,6 +84,8 @@ function cacheMatchesSelection(): boolean {
       cachedResponse.story?.story_id === selectedStoryId &&
       (cachedResponse.sort_by || 'score') === sortBy &&
       (cachedResponse.filter_mode || 'all') === filterMode &&
+      Boolean(cachedResponse.stack_similar) === effectiveStack &&
+      (!effectiveStack || (cachedResponse.similarity_level || 'balanced') === similarityLevel) &&
       (cachedResponse.offset || 0) === pageOffset &&
       (cachedResponse.limit || pageLimit) === pageLimit
   );
@@ -101,6 +110,8 @@ async function fetchAndRenderPreview(force = false): Promise<void> {
       offset: String(pageOffset),
       sort_by: sortBy,
       filter_mode: filterMode,
+      stack_similar: stackSimilar ? 'true' : 'false',
+      similarity_level: similarityLevel,
     });
     if (deviceKey) qs.set('device_key', deviceKey);
     const res = await fetch(`/api/media/v5/stories/${selectedStoryId}/candidates?${qs.toString()}`, {
@@ -113,6 +124,12 @@ async function fetchAndRenderPreview(force = false): Promise<void> {
       cachedResponse = null;
     } else {
       cachedResponse = data;
+      if (
+        expandedStackId &&
+        !data.candidates.some(c => c.stack_id === expandedStackId && (c.stack_members?.length || 0) > 1)
+      ) {
+        expandedStackId = null;
+      }
     }
   } catch (err: any) {
     if (err?.name === 'AbortError' || ctrl.signal.aborted) return;
@@ -124,6 +141,28 @@ async function fetchAndRenderPreview(force = false): Promise<void> {
       rerenderHostInPlace();
     }
   }
+}
+
+function buildCardActionButtonsHtml(a: V5StoryCandidateItem): string {
+  const isFeatured = a.binding_role === 'featured' || a.binding_role === 'example';
+  const isExcluded = a.binding_role === 'exclude';
+  return `
+    <button type="button" class="btn btn-xs ${isFeatured ? 'btn-amber' : 'btn-outline'} tl-v5-prev-feature" data-aid="${escapeHtml(a.asset_id)}" data-role="${escapeHtml(a.binding_role || '')}" style="flex: 1; padding: 0.1rem 0.28rem; font-size: 0.6rem;" title="${isFeatured ? 'Remove featured binding' : 'Bind as featured in this v5 Event'}">${isFeatured ? '✓ Feat' : '🌟 Feat'}</button>
+    <button type="button" class="btn btn-xs btn-outline tl-v5-prev-story" data-aid="${escapeHtml(a.asset_id)}" style="padding: 0.1rem 0.3rem; font-size: 0.6rem;" title="Edit v5 story details &amp; narrative">📖</button>
+    <button type="button" class="btn btn-xs btn-outline tl-v5-prev-all-media" data-aid="${escapeHtml(a.asset_id)}" data-fn="${escapeHtml(a.original_filename)}" style="padding: 0.1rem 0.28rem; font-size: 0.6rem; border-color: rgba(56, 189, 248, 0.4); color: #bae6fd;" title="Verify &amp; open '${escapeHtml(a.original_filename)}' in All-Media.photoslibrary">📀</button>
+    <button type="button" class="btn btn-xs ${isExcluded ? 'btn-red' : 'btn-outline'} tl-v5-prev-exclude" data-aid="${escapeHtml(a.asset_id)}" data-role="${escapeHtml(a.binding_role || '')}" style="padding: 0.1rem 0.28rem; font-size: 0.6rem;" title="${isExcluded ? 'Restore to event candidates' : 'Exclude from this event'}">${isExcluded ? '↩' : '🚫'}</button>
+  `;
+}
+
+function findCandidateAcrossDecks(data: V5StoryCandidatesResponse, aid: string): V5StoryCandidateItem | undefined {
+  for (const c of data.candidates) {
+    if (c.asset_id === aid) return c;
+    if (c.stack_members) {
+      const m = c.stack_members.find(x => x.asset_id === aid);
+      if (m) return m;
+    }
+  }
+  return undefined;
 }
 
 function buildPreviewInnerHtml(storiesInPeriod: TimelineV5Story[]): string {
@@ -173,7 +212,10 @@ function buildPreviewInnerHtml(storiesInPeriod: TimelineV5Story[]): string {
   const namedCnt = data?.named_count ?? 0;
   const exclCnt = data?.excluded_count ?? 0;
   const recCnt = data?.recommended_count ?? 0;
-  const filteredTotal = data?.filtered_total ?? (data?.candidates?.length || 0);
+  const rawFilteredTotal = data?.filtered_total ?? (data?.candidates?.length || 0);
+  const isStackedView = Boolean(data?.stack_similar && filterMode !== 'excluded');
+  const displayTotal = isStackedView ? (data?.stacks_total ?? rawFilteredTotal) : rawFilteredTotal;
+  const collapsedCount = isStackedView ? (data?.collapsed_duplicates_count ?? 0) : 0;
 
   const devicesHtml =
     data && data.devices_in_window.length > 0
@@ -192,40 +234,102 @@ function buildPreviewInnerHtml(storiesInPeriod: TimelineV5Story[]): string {
       : '';
 
   const paginationHtml = renderV5CandidatePaginationHtml({
-    filteredTotal,
+    filteredTotal: displayTotal,
     pageOffset,
     pageLimit,
     shownCount: data?.candidates?.length || 0,
     btnClass: 'tl-v5-prev-page',
+    itemUnitLabel: isStackedView ? 'decks' : undefined,
+    totalAssetsNote: isStackedView ? rawFilteredTotal : undefined,
   });
+
+  const visionEngineTip = data?.vision_engine && data.vision_engine !== 'off'
+    ? `Apple Vision (${data.vision_engine}) · cached ${data.vision_cached_count ?? 0}${data.vision_computed_now ? ` · +${data.vision_computed_now} new` : ''}`
+    : 'Group visually similar shots into card decks using Apple Vision FeaturePrint';
+
+  const stackBadgeHtml =
+    isStackedView && data
+      ? `<span class="badge badge-xs badge-cyan font-mono" style="font-size: 0.57rem;" title="${escapeHtml(visionEngineTip)}">${displayTotal} decks${collapsedCount > 0 ? ` · -${collapsedCount}` : ''}</span>`
+      : '';
 
   let gridHtml = '';
   if (isLoading && !data) {
-    gridHtml = '<div class="text-center text-muted font-mono" style="padding: 1.25rem; font-size: 0.72rem;">⏳ Loading assets &amp; face recognition metrics for event...</div>';
+    gridHtml = `<div class="text-center text-muted font-mono" style="padding: 1.25rem; font-size: 0.72rem;">⏳ Loading assets, face recognition${stackSimilar ? ' &amp; Apple Vision similarity decks' : ''} for event...</div>`;
   } else if (lastError) {
     gridHtml = `<div class="text-center text-red font-mono" style="padding: 1rem; font-size: 0.72rem;">❌ ${escapeHtml(lastError)}</div>`;
   } else if (!data || !data.candidates.length) {
     gridHtml = `<div class="text-center text-muted font-mono" style="padding: 1rem; font-size: 0.71rem;">No assets match this event filter${filterMode === 'all' && !deviceKey ? ' (check UTC range or bind assets manually)' : ''}.</div>`;
   } else {
-    gridHtml = `<div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); gap: 0.45rem;${isLoading ? ' opacity: 0.5; pointer-events: none;' : ''}">${data.candidates
-      .map(a => {
-        const isFeatured = a.binding_role === 'featured' || a.binding_role === 'example';
-        const isExcluded = a.binding_role === 'exclude';
-        return renderV5CandidateCardHtml(a, {
+    const cardsHtml: string[] = [];
+    for (const a of data.candidates) {
+      const members = a.stack_members || [];
+      const stackSize = a.stack_size || members.length || 1;
+      const isStack = isStackedView && stackSize > 1 && members.length > 1;
+      const stackId = a.stack_id || a.asset_id;
+      const isExpanded = isStack && expandedStackId === stackId;
+      const boundInDeck = a.stack_bound_count ?? 0;
+
+      const stackPillHtml = isStack
+        ? `<button type="button" class="v5-deck-pill tl-v5-prev-deck-toggle${isExpanded ? ' is-expanded' : ''}" data-stack-id="${escapeHtml(stackId)}" title="${isExpanded ? 'Collapse deck' : `Expand ${stackSize} similar shots`} · ${boundInDeck > 0 ? `${boundInDeck} bound inside deck` : 'Click photo to compare in Lightbox'}">🃏 ${stackSize}${boundInDeck > 0 ? ` · 🔗${boundInDeck}` : ''} ${isExpanded ? '▴' : '▾'}</button>`
+        : undefined;
+
+      cardsHtml.push(
+        renderV5CandidateCardHtml(a, {
           currentStoryId: data.story.story_id,
           currentStoryTitle: data.story.title,
           thumbClass: 'tl-v5-prev-thumb',
           defaultBoundBorderColor: 'rgba(52, 211, 153, 0.65)',
           showBoundHereChip: true,
-          actionButtonsHtml: `
-            <button type="button" class="btn btn-xs ${isFeatured ? 'btn-amber' : 'btn-outline'} tl-v5-prev-feature" data-aid="${escapeHtml(a.asset_id)}" data-role="${escapeHtml(a.binding_role || '')}" style="flex: 1; padding: 0.1rem 0.28rem; font-size: 0.6rem;" title="${isFeatured ? 'Remove featured binding' : 'Bind as featured in this v5 Event'}">${isFeatured ? '✓ Feat' : '🌟 Feat'}</button>
-            <button type="button" class="btn btn-xs btn-outline tl-v5-prev-story" data-aid="${escapeHtml(a.asset_id)}" style="padding: 0.1rem 0.3rem; font-size: 0.6rem;" title="Edit v5 story details &amp; narrative">📖</button>
-            <button type="button" class="btn btn-xs btn-outline tl-v5-prev-all-media" data-aid="${escapeHtml(a.asset_id)}" data-fn="${escapeHtml(a.original_filename)}" style="padding: 0.1rem 0.28rem; font-size: 0.6rem; border-color: rgba(56, 189, 248, 0.4); color: #bae6fd;" title="Verify &amp; open '${escapeHtml(a.original_filename)}' in All-Media.photoslibrary">📀</button>
-            <button type="button" class="btn btn-xs ${isExcluded ? 'btn-red' : 'btn-outline'} tl-v5-prev-exclude" data-aid="${escapeHtml(a.asset_id)}" data-role="${escapeHtml(a.binding_role || '')}" style="padding: 0.1rem 0.28rem; font-size: 0.6rem;" title="${isExcluded ? 'Restore to event candidates' : 'Exclude from this event'}">${isExcluded ? '↩' : '🚫'}</button>
-          `,
-        });
-      })
-      .join('')}</div>`;
+          stackPillHtml,
+          isDeckStack: isStack,
+          isDeckExpanded: isExpanded,
+          actionButtonsHtml: buildCardActionButtonsHtml(a),
+        })
+      );
+
+      if (isExpanded) {
+        const othersCount = Math.max(0, members.length - 1);
+        const topCard = members[0];
+        const trayCardsHtml = members
+          .map((m, idx) => {
+            const simPct = typeof m.similarity_pct === 'number' ? Math.round(m.similarity_pct) : 0;
+            const simBadge =
+              idx === 0
+                ? '<span class="v5-deck-sim-badge is-top" title="Top-ranked shot for active sort">#1 Top</span>'
+                : `<span class="v5-deck-sim-badge" title="Apple Vision cosine similarity ${m.similarity_pct?.toFixed(1) ?? ''}% (L2 dist ${m.similarity_distance?.toFixed(3) ?? ''})">${simPct}%</span>`;
+            return renderV5CandidateCardHtml(m, {
+              currentStoryId: data.story.story_id,
+              currentStoryTitle: data.story.title,
+              thumbClass: 'tl-v5-deck-member-thumb',
+              defaultBoundBorderColor: 'rgba(52, 211, 153, 0.65)',
+              showBoundHereChip: true,
+              similarityBadgeHtml: simBadge,
+              actionButtonsHtml: buildCardActionButtonsHtml(m),
+            });
+          })
+          .join('');
+
+        cardsHtml.push(`
+          <div class="v5-deck-tray" data-tray-stack-id="${escapeHtml(stackId)}">
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.45rem; flex-wrap: wrap;">
+              <div style="display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">
+                <span class="font-mono" style="font-size: 0.7rem; font-weight: 700; color: #7dd3fc;">🃏 Similar Deck (${members.length} assets)</span>
+                <span class="badge badge-xs badge-outline font-mono" style="font-size: 0.57rem;" title="${escapeHtml(visionEngineTip)}">Apple Vision · ${escapeHtml(data.similarity_level || similarityLevel)}</span>
+                ${boundInDeck > 0 ? `<span class="badge badge-xs badge-green font-mono" style="font-size: 0.57rem;">🔗 ${boundInDeck} bound</span>` : ''}
+              </div>
+              <div style="display: flex; align-items: center; gap: 0.3rem; flex-wrap: wrap;">
+                <button type="button" class="btn btn-xs btn-outline tl-v5-deck-compare-btn" data-stack-id="${escapeHtml(stackId)}" style="border-color: rgba(56, 189, 248, 0.55); color: #bae6fd;">🔍 Compare in Lightbox</button>
+                ${othersCount > 0 ? `<button type="button" class="btn btn-xs btn-amber tl-v5-deck-exclude-rest-btn" data-stack-id="${escapeHtml(stackId)}" title="Keep '${escapeHtml(topCard.original_filename)}'${topCard.binding_role ? '' : ' (bind as featured)'} and exclude the other ${othersCount} similar shot${othersCount === 1 ? '' : 's'}">🌟 Keep Top &amp; Exclude ${othersCount}</button>` : ''}
+                <button type="button" class="btn btn-xs btn-outline tl-v5-deck-close-btn">✕ Close</button>
+              </div>
+            </div>
+            <div class="v5-deck-tray-grid">${trayCardsHtml}</div>
+          </div>
+        `);
+      }
+    }
+
+    gridHtml = `<div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); gap: 0.45rem;${isLoading ? ' opacity: 0.5; pointer-events: none;' : ''}">${cardsHtml.join('')}</div>`;
   }
 
   return `
@@ -240,6 +344,7 @@ function buildPreviewInnerHtml(storiesInPeriod: TimelineV5Story[]): string {
           <span class="badge badge-xs badge-purple font-mono">${effTotal.toLocaleString()} assets</span>
           ${recCnt > 0 ? `<span class="badge badge-xs badge-cyan font-mono" title="Suggested ln(N) highlights target">🎯 ln(${effTotal})=${recCnt}</span>` : ''}
           <span class="badge badge-xs badge-green font-mono">🔗 ${boundCnt} bound</span>
+          ${stackBadgeHtml}
           ${data && data.filtered_out_by_device > 0 ? `<span class="badge badge-xs badge-amber font-mono" title="Assets hidden by event device filter">📱 -${data.filtered_out_by_device} other dev</span>` : ''}
         </div>
         <div style="display: flex; align-items: center; gap: 0.3rem; flex-wrap: nowrap;">
@@ -258,10 +363,22 @@ function buildPreviewInnerHtml(storiesInPeriod: TimelineV5Story[]): string {
           <button type="button" class="cleanup-preview-sort-btn tl-v5-prev-filter-btn ${filterMode === 'named' ? 'active' : ''}" data-filter="named">✓ Named (${namedCnt})</button>
           ${exclCnt > 0 ? `<button type="button" class="cleanup-preview-sort-btn tl-v5-prev-filter-btn ${filterMode === 'excluded' ? 'active' : ''}" data-filter="excluded">🚫 Excl (${exclCnt})</button>` : ''}
         </div>
-        <div class="cleanup-filter-group" style="padding: 0.08rem 0.2rem;">
-          <button type="button" class="cleanup-preview-sort-btn tl-v5-prev-sort-btn ${sortBy === 'score' ? 'active' : ''}" data-sort="score">★ Score</button>
-          <button type="button" class="cleanup-preview-sort-btn tl-v5-prev-sort-btn ${sortBy === 'people' ? 'active' : ''}" data-sort="people">👥 Rank</button>
-          <button type="button" class="cleanup-preview-sort-btn tl-v5-prev-sort-btn ${sortBy === 'date' ? 'active' : ''}" data-sort="date">🕒 Date</button>
+        <div style="display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">
+          <div class="cleanup-filter-group" style="padding: 0.08rem 0.2rem;" title="${escapeHtml(visionEngineTip)}">
+            <button type="button" id="tl-v5-prev-stack-toggle" class="cleanup-preview-sort-btn ${stackSimilar ? 'active' : ''}" ${filterMode === 'excluded' ? 'disabled' : ''}>🃏 Stack Similar</button>
+            ${stackSimilar && filterMode !== 'excluded'
+              ? `
+                <button type="button" class="cleanup-preview-sort-btn tl-v5-prev-sim-btn ${similarityLevel === 'tight' ? 'active' : ''}" data-sim="tight" title="Tight threshold (strict bursts)">Tight</button>
+                <button type="button" class="cleanup-preview-sort-btn tl-v5-prev-sim-btn ${similarityLevel === 'balanced' ? 'active' : ''}" data-sim="balanced" title="Balanced threshold (same scene + cross-device people/time)">Balanced</button>
+                <button type="button" class="cleanup-preview-sort-btn tl-v5-prev-sim-btn ${similarityLevel === 'loose' ? 'active' : ''}" data-sim="loose" title="Loose threshold (wider scene grouping)">Loose</button>
+              `
+              : ''}
+          </div>
+          <div class="cleanup-filter-group" style="padding: 0.08rem 0.2rem;">
+            <button type="button" class="cleanup-preview-sort-btn tl-v5-prev-sort-btn ${sortBy === 'score' ? 'active' : ''}" data-sort="score">★ Score</button>
+            <button type="button" class="cleanup-preview-sort-btn tl-v5-prev-sort-btn ${sortBy === 'people' ? 'active' : ''}" data-sort="people">👥 Rank</button>
+            <button type="button" class="cleanup-preview-sort-btn tl-v5-prev-sort-btn ${sortBy === 'date' ? 'active' : ''}" data-sort="date">🕒 Date</button>
+          </div>
         </div>
       </div>
 
@@ -280,6 +397,7 @@ export function renderV5EventPreviewSectionHtml(storiesInPeriod: TimelineV5Story
   if (selectedStoryId !== null && !storiesInPeriod.some(s => s.story_id === selectedStoryId)) {
     selectedStoryId = null;
     paneExpanded = false;
+    expandedStackId = null;
     cachedResponse = null;
   }
   return `<div id="tl-v5-event-preview-host">${buildPreviewInnerHtml(storiesInPeriod)}</div>`;
@@ -313,6 +431,7 @@ function bindPreviewHostEvents(host: HTMLElement): void {
       deviceKey = '';
       pageOffset = 0;
       filterMode = 'all';
+      expandedStackId = null;
       void fetchAndRenderPreview(false);
     }
   });
@@ -325,11 +444,31 @@ function bindPreviewHostEvents(host: HTMLElement): void {
     if (selectedStoryId !== null) lastCallbacks.onEditStory(selectedStoryId);
   });
 
+  document.getElementById('tl-v5-prev-stack-toggle')?.addEventListener('click', () => {
+    if (filterMode === 'excluded') return;
+    stackSimilar = !stackSimilar;
+    expandedStackId = null;
+    pageOffset = 0;
+    void fetchAndRenderPreview(false);
+  });
+
+  host.querySelectorAll<HTMLButtonElement>('.tl-v5-prev-sim-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const nextSim = (btn.dataset.sim || 'balanced') as typeof similarityLevel;
+      if (nextSim === similarityLevel) return;
+      similarityLevel = nextSim;
+      expandedStackId = null;
+      pageOffset = 0;
+      void fetchAndRenderPreview(false);
+    });
+  });
+
   host.querySelectorAll<HTMLButtonElement>('.tl-v5-prev-filter-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       const f = (btn.dataset.filter || 'all') as typeof filterMode;
       if (f === filterMode) return;
       filterMode = f;
+      expandedStackId = null;
       pageOffset = 0;
       void fetchAndRenderPreview(false);
     });
@@ -340,6 +479,7 @@ function bindPreviewHostEvents(host: HTMLElement): void {
       const s = (btn.dataset.sort || 'score') as typeof sortBy;
       if (s === sortBy) return;
       sortBy = s;
+      expandedStackId = null;
       pageOffset = 0;
       void fetchAndRenderPreview(false);
     });
@@ -348,6 +488,7 @@ function bindPreviewHostEvents(host: HTMLElement): void {
   host.querySelectorAll<HTMLButtonElement>('.tl-v5-prev-dev-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       deviceKey = btn.dataset.devKey || '';
+      expandedStackId = null;
       pageOffset = 0;
       void fetchAndRenderPreview(true);
     });
@@ -357,6 +498,7 @@ function bindPreviewHostEvents(host: HTMLElement): void {
     btn.addEventListener('click', () => {
       const nextOff = Number(btn.dataset.offset || '0');
       if (Number.isNaN(nextOff) || nextOff === pageOffset) return;
+      expandedStackId = null;
       pageOffset = nextOff;
       void fetchAndRenderPreview(false);
     });
@@ -365,17 +507,120 @@ function bindPreviewHostEvents(host: HTMLElement): void {
   const data = cachedResponse;
   if (!data || !data.candidates.length) return;
 
-  wireV5CandidateThumbLightbox(
-    host,
-    data.candidates,
-    '.tl-v5-prev-thumb',
-    `v5 Event · ${data.story.title}`
-  );
+  // Card Deck inline expand/collapse pill (stopPropagation so it doesn't open Lightbox)
+  host.querySelectorAll<HTMLButtonElement>('.tl-v5-prev-deck-toggle').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const sid = btn.dataset.stackId || '';
+      if (!sid) return;
+      expandedStackId = expandedStackId === sid ? null : sid;
+      rerenderHostInPlace();
+    });
+  });
+
+  host.querySelectorAll<HTMLButtonElement>('.tl-v5-deck-close-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      expandedStackId = null;
+      rerenderHostInPlace();
+    });
+  });
+
+  const deckLightboxSort: 'timestamp' | 'score' | 'people' =
+    sortBy === 'date' ? 'timestamp' : sortBy === 'score' ? 'score' : 'people';
+
+  // Thumbnail click: stacked card opens deck-scoped Lightbox; singleton opens page Lightbox
+  host.querySelectorAll<HTMLElement>('.tl-v5-prev-thumb').forEach(el => {
+    el.addEventListener('click', () => {
+      const aid = el.dataset.aid || '';
+      if (!aid) return;
+      const card = data.candidates.find(c => c.asset_id === aid);
+      const members = card?.stack_members || [];
+      if (data.stack_similar && members.length > 1) {
+        openV5DeckLightbox(
+          aid,
+          members,
+          `🃏 Similar Deck (${members.length}) · ${data.story.title}`,
+          deckLightboxSort
+        );
+        return;
+      }
+      // Singleton: open Lightbox across visible page leaders
+      const tmpLabel = `v5 Event · ${data.story.title}`;
+      openV5DeckLightbox(aid, data.candidates, tmpLabel, deckLightboxSort);
+    });
+  });
+
+  // Inside expanded deck tray: member thumbnail opens deck-scoped Lightbox starting at clicked member
+  if (expandedStackId) {
+    const activeDeck = data.candidates.find(c => (c.stack_id || c.asset_id) === expandedStackId);
+    const activeMembers = activeDeck?.stack_members || [];
+    if (activeDeck && activeMembers.length > 1) {
+      wireV5CandidateThumbLightbox(
+        host,
+        activeMembers,
+        '.tl-v5-deck-member-thumb',
+        `🃏 Similar Deck (${activeMembers.length}) · ${data.story.title}`
+      );
+      host.querySelectorAll<HTMLButtonElement>('.tl-v5-deck-compare-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          openV5DeckLightbox(
+            activeMembers[0].asset_id,
+            activeMembers,
+            `🃏 Similar Deck (${activeMembers.length}) · ${data.story.title}`,
+            deckLightboxSort
+          );
+        });
+      });
+      host.querySelectorAll<HTMLButtonElement>('.tl-v5-deck-exclude-rest-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          if (selectedStoryId === null) return;
+          const topItem = activeMembers[0];
+          const otherIds = activeMembers.slice(1).map(m => m.asset_id);
+          if (!otherIds.length) return;
+          btn.disabled = true;
+          try {
+            if (!topItem.binding_role || topItem.binding_role === 'exclude') {
+              const role = data.story.story_kind === 'theme' ? 'example' : 'featured';
+              await fetch(`/api/media/v5/stories/${selectedStoryId}/bind-asset`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  asset_id: topItem.asset_id,
+                  binding_role: role,
+                  asset_when_label: topItem.asset_when_label || '',
+                  selection_provenance: {
+                    source: 'v5_event_deck_keep_top',
+                    story_id: selectedStoryId,
+                    sort_by: sortBy,
+                    deck_size: activeMembers.length,
+                  },
+                }),
+              });
+            }
+            await fetch(`/api/media/v5/stories/${selectedStoryId}/batch-bind-assets`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                asset_ids: otherIds,
+                binding_role: 'exclude',
+              }),
+            });
+            expandedStackId = null;
+            clearV5EventPreviewCache();
+            window.dispatchEvent(new CustomEvent('v5-stories-mutated'));
+            await fetchAndRenderPreview(true);
+          } finally {
+            btn.disabled = false;
+          }
+        });
+      });
+    }
+  }
 
   host.querySelectorAll<HTMLButtonElement>('.tl-v5-prev-story').forEach(btn => {
     btn.addEventListener('click', () => {
       const aid = btn.dataset.aid || '';
-      const item = data.candidates.find(x => x.asset_id === aid);
+      const item = findCandidateAcrossDecks(data, aid);
       if (!item) return;
       void openV5AssetBindModal(
         {
@@ -413,7 +658,7 @@ function bindPreviewHostEvents(host: HTMLElement): void {
             method: 'DELETE',
           });
         } else {
-          const item = data.candidates.find(x => x.asset_id === aid);
+          const item = findCandidateAcrossDecks(data, aid);
           const role = data.story.story_kind === 'theme' ? 'example' : 'featured';
           await fetch(`/api/media/v5/stories/${selectedStoryId}/bind-asset`, {
             method: 'POST',
