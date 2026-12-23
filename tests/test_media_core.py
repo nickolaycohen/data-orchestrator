@@ -1520,6 +1520,49 @@ class TestBadDateQuarantine(unittest.TestCase):
             self.assertIn("2023-05", monthly2)
             self.assertEqual(monthly2["2023-05"]["v5_events"], 1)
             self.assertIn("New Hope", monthly2["2023-05"]["v5_titles"])
+
+            # Nested umbrella (Skiing -> Canada 2026 -> Feb/Mar + Jan 2024 trip) with explicit wide dates & gap asset
+            conn.executemany(
+                "INSERT INTO assets VALUES (?, ?, ?, ?, '', ?, 0)",
+                [
+                    ("a_2024_ski", "SKI24.HEIC", "2024-01-14 11:00:00", "iPhone", 0.82),
+                    ("a_gap", "GAP.HEIC", "2025-06-15 10:00:00", "iPhone", 0.91),
+                    ("a_mid_vac", "MIDVAC.HEIC", "2026-06-25 14:00:00", "iPhone", 0.86),
+                ],
+            )
+            conn.execute(
+                """
+                INSERT INTO v5_stories (story_id, title, story_kind, timeline_significance, start_utc, end_utc)
+                VALUES (50, 'Skiing Nested', 'umbrella', 'high', '2024-01-01 00:00:00', '2026-04-01 23:59:59')
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO v5_stories (story_id, parent_story_id, title, story_kind, timeline_significance, start_utc, end_utc)
+                VALUES (51, 50, 'Blue Mountain 2024', 'event', 'high', '2024-01-14 00:00:00', '2024-01-14 23:59:59')
+                """
+            )
+            # Reparent Canada 2026 (#10) under Skiing Nested (#50)
+            conn.execute("UPDATE v5_stories SET parent_story_id = 50 WHERE story_id = 10")
+
+            events3 = {e["story_id"]: e for e in load_v5_timeline_events(conn)}
+            ski = events3[50]
+            self.assertEqual(ski["months"], ["2024-01", "2026-02", "2026-03"])
+            self.assertEqual(ski["child_months"], ["2024-01", "2026-02", "2026-03"])
+            self.assertEqual(ski["included_event_count"], 3)
+
+            ski_cands = resolve_v5_story_candidates(conn, 50, sort_by="score")
+            self.assertTrue(ski_cands["ok"])
+            ski_ids = {c["asset_id"] for c in ski_cands["candidates"]}
+            self.assertEqual(ski_ids, {"a_2024_ski", "a_feb", "a_mar", "a_out"})
+            self.assertNotIn("a_gap", ski_ids)
+            self.assertEqual(len(ski_cands["included_events"]), 3)
+
+            # Dated Parent Event (#20 Summer 2026) keeps FULL continuous span including a_mid_vac
+            par_cands = resolve_v5_story_candidates(conn, 20, sort_by="score")
+            self.assertTrue(par_cands["ok"])
+            self.assertEqual({c["asset_id"] for c in par_cands["candidates"]}, {"a_mid_vac", "a_par"})
+            self.assertEqual(par_cands["included_events"], [])
         finally:
             conn.close()
 

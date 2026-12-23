@@ -115,14 +115,26 @@ function setMediaStatsVisibility(isMediaTab: boolean, forceCollapsed = false): v
   const wrap = document.getElementById('media-stats-collapsible');
   const body = document.getElementById('media-stats-body');
   const toggleBtn = document.getElementById('btn-toggle-media-stats') as HTMLButtonElement | null;
+  const tlWrap = document.getElementById('media-timeline-collapsible');
+  const tlBody = document.getElementById('media-timeline-body');
+  const tlToggleBtn = document.getElementById('btn-toggle-media-timeline') as HTMLButtonElement | null;
   if (wrap) {
     wrap.style.display = isMediaTab ? 'block' : 'none';
+  }
+  if (tlWrap) {
+    tlWrap.style.display = isMediaTab ? 'block' : 'none';
   }
   if (forceCollapsed || !isMediaTab) {
     body?.classList.add('collapsed');
     if (toggleBtn) {
       toggleBtn.textContent = '▾ Expand';
       toggleBtn.setAttribute('aria-expanded', 'false');
+    }
+    tlBody?.classList.add('collapsed');
+    tlWrap?.classList.add('is-collapsed');
+    if (tlToggleBtn) {
+      tlToggleBtn.textContent = '▾ Expand';
+      tlToggleBtn.setAttribute('aria-expanded', 'false');
     }
   }
 }
@@ -132,6 +144,7 @@ function setupTabs(): void {
   const tabs = document.querySelectorAll<HTMLElement>('.nav-tab');
   const panels = document.querySelectorAll<HTMLElement>('.tab-panel');
   const toggleStatsBtn = document.getElementById('btn-toggle-media-stats') as HTMLButtonElement | null;
+  const toggleTimelineBtn = document.getElementById('btn-toggle-media-timeline') as HTMLButtonElement | null;
 
   toggleStatsBtn?.addEventListener('click', () => {
     const body = document.getElementById('media-stats-body');
@@ -139,6 +152,16 @@ function setupTabs(): void {
     const isCollapsed = body.classList.toggle('collapsed');
     toggleStatsBtn.textContent = isCollapsed ? '▾ Expand' : '▴ Minimize';
     toggleStatsBtn.setAttribute('aria-expanded', String(!isCollapsed));
+  });
+
+  toggleTimelineBtn?.addEventListener('click', () => {
+    const body = document.getElementById('media-timeline-body');
+    const wrap = document.getElementById('media-timeline-collapsible');
+    if (!body) return;
+    const isCollapsed = body.classList.toggle('collapsed');
+    wrap?.classList.toggle('is-collapsed', isCollapsed);
+    toggleTimelineBtn.textContent = isCollapsed ? '▾ Expand' : '▴ Minimize';
+    toggleTimelineBtn.setAttribute('aria-expanded', String(!isCollapsed));
   });
 
   const activeTab = document.querySelector<HTMLElement>('.nav-tab.active');

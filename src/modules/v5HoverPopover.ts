@@ -102,7 +102,7 @@ export function buildHoverV5EventCardHtml(ev: TimelineV5EventSummary, showClose:
   const closeBtn = showClose
     ? '<button type="button" class="btn btn-xs btn-icon" id="tl-v5-hover-close" title="Close v5 Event card" style="flex-shrink: 0;">✕</button>'
     : '';
-  const zoomBtn = ev.date_min
+  const zoomBtn = !isUmbrella && ev.date_min
     ? `<button type="button" class="btn btn-xs btn-outline tl-v5-hover-zoom" data-dmin="${escapeHtml(ev.date_min)}" data-dmax="${escapeHtml(ev.date_max || ev.date_min)}">🔍 Zoom Dates</button>`
     : '';
   const linkedOngoing = isMilestone
@@ -117,8 +117,13 @@ export function buildHoverV5EventCardHtml(ev: TimelineV5EventSummary, showClose:
         .join('')}</div>`
     : '';
   const childStories = v5EventsCatalog.filter(c => c.parent_story_id === ev.story_id);
-  const childCount = ev.child_count || childStories.length;
-  const childCountBadge = childCount > 0
+  const childCount = isUmbrella
+    ? (ev.included_event_count || ev.child_count || childStories.length)
+    : (ev.child_count || childStories.length);
+  const dateBadgeText = isUmbrella && childCount > 0
+    ? `${childCount} event timeframe${childCount === 1 ? '' : 's'}`
+    : dateRange;
+  const childCountBadge = !isUmbrella && childCount > 0
     ? `<span class="badge badge-xs badge-purple font-mono">📅 ${childCount} event${childCount === 1 ? '' : 's'}</span>`
     : '';
   const parentBadge = !isUmbrella && childCount > 0
@@ -127,14 +132,23 @@ export function buildHoverV5EventCardHtml(ev: TimelineV5EventSummary, showClose:
   const boundCountText = (ev.child_bound_assets_count || 0) > 0
     ? `🔗 ${ev.bound_assets_count || 0} bound · ${ev.child_bound_assets_count} in children`
     : `🔗 ${ev.bound_assets_count || 0} bound`;
-  const childChipsHtml = childStories.length
-    ? `<div style="display: flex; align-items: center; gap: 0.28rem; flex-wrap: wrap;">${childStories
+  const chipSource: Array<{ story_id: number; title: string; date_min: string; date_max: string }> =
+    isUmbrella && ev.included_windows && ev.included_windows.length > 0
+      ? ev.included_windows
+      : childStories.map(c => ({
+          story_id: c.story_id,
+          title: c.title,
+          date_min: c.date_min || '',
+          date_max: c.date_max || c.date_min || '',
+        }));
+  const childChipsHtml = chipSource.length
+    ? `<div style="display: flex; align-items: center; gap: 0.28rem; flex-wrap: wrap;">${chipSource
         .slice(0, 8)
         .map(
           c =>
-            `<button type="button" class="btn btn-xs btn-outline tl-v5-hover-child" data-sid="${c.story_id}" data-dmin="${escapeHtml(c.date_min || '')}" data-dmax="${escapeHtml(c.date_max || c.date_min || '')}" style="border-color: rgba(96, 165, 250, 0.5); color: #bfdbfe; background: rgba(59, 130, 246, 0.12);" title="Open assets for child event '${escapeHtml(c.title)}'">📅 ${escapeHtml(c.title)}${c.date_min ? ` (${escapeHtml(c.date_min)})` : ''}</button>`
+            `<button type="button" class="btn btn-xs btn-outline tl-v5-hover-child" data-sid="${c.story_id}" data-dmin="${escapeHtml(c.date_min || '')}" data-dmax="${escapeHtml(c.date_max || c.date_min || '')}" style="border-color: rgba(96, 165, 250, 0.5); color: #bfdbfe; background: rgba(59, 130, 246, 0.12);" title="Open assets for included event '${escapeHtml(c.title)}'">📅 ${escapeHtml(c.title)}${c.date_min ? ` (${escapeHtml(c.date_min)}${c.date_max && c.date_max !== c.date_min ? `..${escapeHtml(c.date_max)}` : ''})` : ''}</button>`
         )
-        .join('')}${childStories.length > 8 ? `<span class="font-mono text-muted" style="font-size: 0.62rem;">+${childStories.length - 8} more</span>` : ''}</div>`
+        .join('')}${chipSource.length > 8 ? `<span class="font-mono text-muted" style="font-size: 0.62rem;">+${chipSource.length - 8} more</span>` : ''}</div>`
     : '';
   const rawSnippet = (ev.rendered_story || '').trim();
   const snippet = rawSnippet.slice(0, 180);
@@ -152,7 +166,7 @@ export function buildHoverV5EventCardHtml(ev: TimelineV5EventSummary, showClose:
             <span class="badge badge-xs ${badgeCls} font-mono">v5 · ${escapeHtml(ev.story_kind)}</span>
             ${parentBadge}
             ${childCountBadge}
-            <span class="badge badge-xs badge-outline font-mono">${escapeHtml(dateRange)}</span>
+            <span class="badge badge-xs badge-outline font-mono">${escapeHtml(dateBadgeText)}</span>
             <span class="font-mono text-muted" style="font-size: 0.62rem;">${boundCountText}</span>
             ${devBadge}
           </div>

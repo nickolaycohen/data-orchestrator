@@ -19,7 +19,10 @@ import {
 } from './timelineSwimlane.ts';
 import {
   clearV5EventPreviewCache,
+  closeStandaloneUmbrellaDrawer,
   getSelectedV5PreviewStoryId,
+  openStandaloneUmbrellaDrawer,
+  refreshActiveUmbrellaDrawer,
   resetV5EventPreviewSelection,
   selectV5EventForPreview,
 } from './v5EventAssetsPreview.ts';
@@ -55,6 +58,7 @@ let mediaTimelineOngoing: TimelineOngoingV5Story[] = [];
 let mediaTimelineV5Events: TimelineV5EventSummary[] = [];
 let mediaTimelineBadDateCount = 0;
 let selectedOngoingStoryId: number | null = null;
+let selectedUmbrellaStoryId: number | null = null;
 let pendingV5Snapshot: {
   v5Monthly: Record<string, { v5_events: number; v5_assets: number; v5_titles: string[] }>;
   ongoingStories: TimelineOngoingV5Story[];
@@ -129,7 +133,44 @@ function updateMainDragVisual(): void {
   }
 }
 
+function openUmbrellaStoryFromChart(ev: TimelineV5EventSummary): void {
+  hideV5EventHoverCard();
+  selectedOngoingStoryId = null;
+  closeOngoingStoryDrawer();
+  selectedUmbrellaStoryId = ev.story_id;
+  selectedStart = null;
+  selectedEnd = null;
+  resetTimelineDrawerSelection();
+  setTimelineDetailOpen(false);
+  renderMediaTimelineChart();
+  openStandaloneUmbrellaDrawer(ev, mediaTimelineV5Events, {
+    onClose: () => {
+      selectedUmbrellaStoryId = null;
+      renderMediaTimelineChart();
+    },
+    onEditStory: (sid) => {
+      void openV5StoryEditorModal({ storyId: sid }, () => {
+        void deps.onRefreshTimeline?.();
+      });
+    },
+    onJumpToChildEvent: (childSid, dMin, dMax) => {
+      selectV5EventForPreview(childSid, true);
+      if (dMin) {
+        applyExactDateRange(dMin, dMax || dMin, false);
+      }
+      window.setTimeout(() => {
+        document.getElementById('tl-v5-event-preview-host')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 160);
+    },
+    onMutated: () => {
+      void deps.onRefreshTimeline?.();
+    },
+  });
+}
+
 function openOngoingStoryFromChart(st: TimelineOngoingV5Story): void {
+  selectedUmbrellaStoryId = null;
+  closeStandaloneUmbrellaDrawer();
   selectedOngoingStoryId = st.story_id;
   selectedStart = null;
   selectedEnd = null;
@@ -156,6 +197,8 @@ function applyExactDateRange(d1: string, d2: string, keepParentDaily = false): v
   hideV5EventHoverCard();
   selectedOngoingStoryId = null;
   closeOngoingStoryDrawer();
+  selectedUmbrellaStoryId = null;
+  closeStandaloneUmbrellaDrawer();
   selectedStart = s;
   selectedEnd = e;
   setSelectedDayRange(s, e, keepParentDaily);
@@ -177,6 +220,8 @@ function selectRangeAndUpdate(startLabel: string, endLabel: string, keepZoom: bo
   hideV5EventHoverCard();
   selectedOngoingStoryId = null;
   closeOngoingStoryDrawer();
+  selectedUmbrellaStoryId = null;
+  closeStandaloneUmbrellaDrawer();
   selectedStart = s;
   selectedEnd = e;
   resetTimelineDrawerSelection();
@@ -196,6 +241,8 @@ function selectPeriodAndZoom(label: string): void {
   hideV5EventHoverCard();
   selectedOngoingStoryId = null;
   closeOngoingStoryDrawer();
+  selectedUmbrellaStoryId = null;
+  closeStandaloneUmbrellaDrawer();
   selectedStart = label;
   selectedEnd = label;
   resetTimelineDrawerSelection();
@@ -211,6 +258,14 @@ export function setupTimelineChart(initDeps: TimelineChartDeps): void {
   deps = initDeps;
   configureV5HoverPopover({
     onSelectEventAssets: (sid, dMin, dMax, fallbackPeriod) => {
+      const targetEv = mediaTimelineV5Events.find(x => x.story_id === sid);
+      if (targetEv?.story_kind === 'umbrella') {
+        openUmbrellaStoryFromChart(targetEv);
+        window.setTimeout(() => {
+          document.getElementById('media-stats-timeline-detail')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }, 120);
+        return;
+      }
       selectV5EventForPreview(sid, true);
       if (dMin) {
         applyExactDateRange(dMin, dMax, false);
@@ -358,9 +413,20 @@ export function setMediaTimelineData(
   setV5HoverCatalog(mediaTimelineV5Events, mediaTimelineOngoing);
   clearTimelineDetailCache();
   clearV5EventPreviewCache();
+  if (
+    selectedUmbrellaStoryId !== null &&
+    !mediaTimelineV5Events.some(e => e.story_id === selectedUmbrellaStoryId)
+  ) {
+    selectedUmbrellaStoryId = null;
+    closeStandaloneUmbrellaDrawer();
+  }
   renderMediaTimelineChart();
   if (selectedOngoingStoryId !== null) {
     refreshActiveOngoingStoryDrawer(mediaTimelineOngoing);
+    return;
+  }
+  if (selectedUmbrellaStoryId !== null) {
+    refreshActiveUmbrellaDrawer(mediaTimelineV5Events);
     return;
   }
   const key = getSelectedPeriodKey();
@@ -418,6 +484,13 @@ export function applyV5TimelineSnapshot(
     selectedOngoingStoryId = null;
     closeOngoingStoryDrawer();
   }
+  if (
+    selectedUmbrellaStoryId !== null &&
+    !mediaTimelineV5Events.some(e => e.story_id === selectedUmbrellaStoryId)
+  ) {
+    selectedUmbrellaStoryId = null;
+    closeStandaloneUmbrellaDrawer();
+  }
 
   setV5HoverCatalog(mediaTimelineV5Events, mediaTimelineOngoing);
   clearTimelineDetailCache();
@@ -427,6 +500,10 @@ export function applyV5TimelineSnapshot(
 
   if (selectedOngoingStoryId !== null) {
     refreshActiveOngoingStoryDrawer(mediaTimelineOngoing);
+    return;
+  }
+  if (selectedUmbrellaStoryId !== null) {
+    refreshActiveUmbrellaDrawer(mediaTimelineV5Events);
     return;
   }
   const key = getSelectedPeriodKey();
@@ -520,6 +597,8 @@ function resetTimelineZoom(): void {
   selectedEnd = null;
   selectedOngoingStoryId = null;
   closeOngoingStoryDrawer();
+  selectedUmbrellaStoryId = null;
+  closeStandaloneUmbrellaDrawer();
   resetTimelineDrawerSelection();
   setTimelineDetailOpen(false);
   renderMediaTimelineChart();
@@ -871,35 +950,65 @@ export function renderMediaTimelineChart(): void {
     const lastLabel = buckets[n - 1].label;
     mediaTimelineV5Events.forEach(ev => {
       if (!canopyStoryIds.has(ev.story_id) || !ev.date_min) return;
+      const isUmb = ev.story_kind === 'umbrella';
       const dMinYm = ev.date_min.slice(0, 7);
       const dMaxYm = (ev.date_max || ev.date_min).slice(0, 7);
       const startKey = isYearMode ? dMinYm.slice(0, 4) : dMinYm;
       const endKey = isYearMode ? dMaxYm.slice(0, 4) : dMaxYm;
       if (startKey > lastLabel || endKey < firstLabel) return;
 
+      const seenBuckets = new Set<number>();
+      const childNodes: Array<{ x: number; bucketIdx: number }> = [];
+      const activeNodeMonths =
+        isUmb && (!ev.child_months || ev.child_months.length === 0)
+          ? (ev.months || [])
+          : (ev.child_months || []);
+      activeNodeMonths.forEach(cm => {
+        const key = isYearMode ? cm.slice(0, 4) : cm;
+        const bIdx = buckets.findIndex(b => b.label === key);
+        if (bIdx >= 0 && !seenBuckets.has(bIdx)) {
+          seenBuckets.add(bIdx);
+          childNodes.push({ x: bucketCenterX(bIdx), bucketIdx: bIdx });
+        }
+      });
+      childNodes.sort((a, b) => a.x - b.x);
+
+      // Umbrellas represent disjoint event timeframes only — skip if zoomed into an empty gap year/month
+      if (isUmb && childNodes.length === 0) return;
+
       const startsBeforeView = startKey < firstLabel;
       const endsAfterView = endKey > lastLabel;
 
       let xStart = padL;
       if (!startsBeforeView) {
-        const sIdx = buckets.findIndex(b => b.label >= startKey);
-        if (sIdx === -1) return;
-        const sx = padL + sIdx * colStep;
-        xStart = zoomYear ? sx + Math.floor((colStep - barW) / 2) : sx;
+        if (isUmb && childNodes.length > 0) {
+          const sx = padL + childNodes[0].bucketIdx * colStep;
+          xStart = zoomYear ? sx + Math.floor((colStep - barW) / 2) : sx;
+        } else {
+          const sIdx = buckets.findIndex(b => b.label >= startKey);
+          if (sIdx === -1) return;
+          const sx = padL + sIdx * colStep;
+          xStart = zoomYear ? sx + Math.floor((colStep - barW) / 2) : sx;
+        }
       }
 
       let xEnd = svgW - padR;
       if (!endsAfterView) {
-        let eIdx = -1;
-        for (let i = n - 1; i >= 0; i--) {
-          if (buckets[i].label <= endKey) {
-            eIdx = i;
-            break;
+        if (isUmb && childNodes.length > 0) {
+          const ex = padL + childNodes[childNodes.length - 1].bucketIdx * colStep;
+          xEnd = zoomYear ? ex + Math.floor((colStep + barW) / 2) : ex + colStep;
+        } else {
+          let eIdx = -1;
+          for (let i = n - 1; i >= 0; i--) {
+            if (buckets[i].label <= endKey) {
+              eIdx = i;
+              break;
+            }
           }
+          if (eIdx === -1) return;
+          const ex = padL + eIdx * colStep;
+          xEnd = zoomYear ? ex + Math.floor((colStep + barW) / 2) : ex + colStep;
         }
-        if (eIdx === -1) return;
-        const ex = padL + eIdx * colStep;
-        xEnd = zoomYear ? ex + Math.floor((colStep + barW) / 2) : ex + colStep;
       }
 
       if (!startsBeforeView && !endsAfterView && xEnd - xStart < 16) {
@@ -910,33 +1019,12 @@ export function renderMediaTimelineChart(): void {
       xStart = Math.max(padL, xStart);
       xEnd = Math.min(svgW - padR, Math.max(xStart + 10, xEnd));
 
-      const seenBuckets = new Set<number>();
-      const childNodes: Array<{ x: number; bucketIdx: number }> = [];
-      (ev.child_months || []).forEach(cm => {
-        const key = isYearMode ? cm.slice(0, 4) : cm;
-        const bIdx = buckets.findIndex(b => b.label === key);
-        if (bIdx >= 0 && !seenBuckets.has(bIdx)) {
-          seenBuckets.add(bIdx);
-          childNodes.push({ x: bucketCenterX(bIdx), bucketIdx: bIdx });
-        }
-      });
-      childNodes.sort((a, b) => a.x - b.x);
-
-      let spanMonths = 0;
-      if (dMinYm.length === 7 && dMaxYm.length === 7) {
-        const sy = Number(dMinYm.slice(0, 4));
-        const sm = Number(dMinYm.slice(5, 7));
-        const ey = Number(dMaxYm.slice(0, 4));
-        const em = Number(dMaxYm.slice(5, 7));
-        if (Number.isFinite(sy) && Number.isFinite(sm) && Number.isFinite(ey) && Number.isFinite(em)) {
-          spanMonths = (ey - sy) * 12 + (em - sm);
-        }
-      }
-      const isDashedConstellation = !ev.has_explicit_dates && spanMonths > 6 && childNodes.length >= 2;
+      const isDashedConstellation = isUmb;
 
       const shortTitle = ev.title.length > 24 ? `${ev.title.slice(0, 23)}…` : ev.title;
-      const childBadge = (ev.child_count || 0) > 0 ? ` (${ev.child_count})` : '';
-      const labelText = `${ev.story_kind === 'umbrella' ? '☂️' : '📅'} ${shortTitle}${childBadge}`;
+      const countNum = isUmb ? (ev.included_event_count || ev.child_count || 0) : (ev.child_count || 0);
+      const childBadge = countNum > 0 ? ` (${countNum})` : '';
+      const labelText = `${isUmb ? '☂️' : '📅'} ${shortTitle}${childBadge}`;
       const estLabelW = Math.max(48, labelText.length * 5.2 + 8);
       let lblAnchor: 'start' | 'end' = 'start';
       let lblX = xStart;
@@ -1208,27 +1296,43 @@ export function renderMediaTimelineChart(): void {
   const umbrellaCanopiesSvg = visibleUmbrellas.map(item => {
     const { ev, xStart, xEnd, startsBeforeView, endsAfterView, childNodes, isDashedConstellation, labelText, lblX, lblAnchor, lblLeft, lblRight, row } = item;
     const isUmb = ev.story_kind === 'umbrella';
-    const color = isUmb ? '#60a5fa' : '#a78bfa';
-    const labelColor = isUmb ? '#bfdbfe' : '#ddd6fe';
+    const isActive = isUmb && selectedUmbrellaStoryId === ev.story_id;
+    const color = isActive ? '#eff6ff' : isUmb ? '#60a5fa' : '#a78bfa';
+    const baseColor = isUmb ? '#60a5fa' : '#a78bfa';
+    const labelColor = isActive ? '#ffffff' : isUmb ? '#bfdbfe' : '#ddd6fe';
     const y = umbrellaTop + row * umbrellaRowH + 13;
     const capH = 4;
 
     const stemsSvg = childNodes
-      .map(cn => `<line class="tl-umb-stem" x1="${cn.x}" y1="${y}" x2="${cn.x}" y2="${v5Base}" stroke="${color}" stroke-width="1" stroke-dasharray="2,2" opacity="0.28" pointer-events="none" />`)
+      .map(cn => `<line class="tl-umb-stem" x1="${cn.x}" y1="${y}" x2="${cn.x}" y2="${v5Base}" stroke="${baseColor}" stroke-width="1" stroke-dasharray="2,2" opacity="${isActive ? '0.68' : '0.28'}" pointer-events="none" />`)
       .join('');
 
-    const fillSvg = `<rect class="tl-umb-fill" x="${xStart}" y="${y}" width="${Math.max(4, xEnd - xStart)}" height="4" rx="1" fill="${color}" opacity="0.16" pointer-events="none" />`;
+    // Parent Events show a continuous translucent fill across their whole span;
+    // Umbrellas show NO fill across gaps — only highlighted caps on included event months.
+    const capW = Math.max(barW, 10);
+    const fillSvg = isUmb
+      ? childNodes
+          .map(
+            cn =>
+              `<rect class="tl-umb-cap" x="${cn.x - capW / 2}" y="${y - 2}" width="${capW}" height="5" rx="2" fill="#60a5fa" opacity="${isActive ? '0.72' : '0.42'}" pointer-events="none" />`
+          )
+          .join('')
+      : `<rect class="tl-umb-fill" x="${xStart}" y="${y}" width="${Math.max(4, xEnd - xStart)}" height="4" rx="1" fill="${baseColor}" opacity="0.18" pointer-events="none" />`;
+
+    const glowSvg = isActive
+      ? `<line x1="${xStart}" y1="${y}" x2="${xEnd}" y2="${y}" stroke="rgba(96,165,250,0.45)" stroke-width="6" stroke-linecap="round" pointer-events="none" />`
+      : '';
 
     let bracketSvg = '';
     if (isDashedConstellation) {
       const leftTick = startsBeforeView
         ? `<text x="${xStart + 1}" y="${y + 3}" fill="${color}" font-size="10" font-weight="700" font-family="ui-monospace, monospace">‹</text>`
-        : `<line x1="${xStart}" y1="${y - 1}" x2="${xStart}" y2="${y + capH}" stroke="${color}" stroke-width="1.6" />`;
+        : `<line x1="${xStart}" y1="${y - 1}" x2="${xStart}" y2="${y + capH}" stroke="${color}" stroke-width="${isActive ? '2.2' : '1.6'}" />`;
       const rightTick = endsAfterView
         ? `<text x="${xEnd - 5}" y="${y + 3}" fill="${color}" font-size="10" font-weight="700" font-family="ui-monospace, monospace">›</text>`
-        : `<line x1="${xEnd}" y1="${y - 1}" x2="${xEnd}" y2="${y + capH}" stroke="${color}" stroke-width="1.6" />`;
+        : `<line x1="${xEnd}" y1="${y - 1}" x2="${xEnd}" y2="${y + capH}" stroke="${color}" stroke-width="${isActive ? '2.2' : '1.6'}" />`;
       bracketSvg =
-        `<line class="tl-umb-line" x1="${xStart}" y1="${y}" x2="${xEnd}" y2="${y}" stroke="${color}" stroke-width="1.7" stroke-dasharray="4,3" opacity="0.88" />` +
+        `<line class="tl-umb-line" x1="${xStart}" y1="${y}" x2="${xEnd}" y2="${y}" stroke="${color}" stroke-width="${isActive ? '2.3' : '1.7'}" stroke-dasharray="4,3" opacity="${isActive ? '1' : '0.88'}" />` +
         leftTick +
         rightTick;
     } else {
@@ -1255,35 +1359,47 @@ export function renderMediaTimelineChart(): void {
     }
 
     const dotsSvg = childNodes
-      .map(cn => `<circle cx="${cn.x}" cy="${y}" r="2.6" fill="#f8fafc" stroke="${color}" stroke-width="1.3" pointer-events="none" />`)
+      .map(cn => `<circle cx="${cn.x}" cy="${y}" r="2.7" fill="#f8fafc" stroke="${baseColor}" stroke-width="1.35" pointer-events="none" />`)
       .join('');
 
     const hitX = Math.max(padL, Math.min(xStart, lblLeft) - 2);
     const hitW = Math.max(16, Math.min(svgW - padR, Math.max(xEnd, lblRight) + 2) - hitX);
     const childIdxsAttr = childNodes.map(cn => cn.bucketIdx).join(',');
     const dateRange = ev.date_max && ev.date_max !== ev.date_min ? `${ev.date_min}..${ev.date_max}` : ev.date_min;
-    const tipParts = [
-      `${isUmb ? '☂️' : '📅'} ${ev.title}`,
-      dateRange,
-      (ev.child_count || 0) > 0 ? `${ev.child_count} child event${ev.child_count === 1 ? '' : 's'}` : '',
-      (ev.child_bound_assets_count || 0) > 0
-        ? `${ev.child_bound_assets_count} bound in children`
-        : ev.bound_assets_count > 0
-          ? `${ev.bound_assets_count} bound`
-          : '',
-      isDashedConstellation ? 'multi-year span' : '',
-      'Click canopy to preview assets',
-    ].filter(Boolean);
+    const includedCnt = ev.included_event_count || ev.child_count || 0;
+    const tipParts = isUmb
+      ? [
+          `☂️ ${ev.title}`,
+          includedCnt > 0 ? `${includedCnt} event timeframe${includedCnt === 1 ? '' : 's'}` : dateRange,
+          (ev.child_bound_assets_count || 0) > 0
+            ? `${ev.child_bound_assets_count} bound in included events`
+            : ev.bound_assets_count > 0
+              ? `${ev.bound_assets_count} bound`
+              : '',
+          'Click to view assets from included events only',
+        ].filter(Boolean)
+      : [
+          `📅 ${ev.title}`,
+          dateRange,
+          (ev.child_count || 0) > 0 ? `${ev.child_count} sub-event${ev.child_count === 1 ? '' : 's'}` : '',
+          (ev.child_bound_assets_count || 0) > 0
+            ? `${ev.child_bound_assets_count} bound in children`
+            : ev.bound_assets_count > 0
+              ? `${ev.bound_assets_count} bound`
+              : '',
+          'Click to view full continuous span',
+        ].filter(Boolean);
     const tip = tipParts.join(' · ');
 
     return (
-      `<g class="tl-umbrella-canopy" data-sid="${ev.story_id}" data-child-idxs="${escapeHtml(childIdxsAttr)}" data-tip="${escapeHtml(tip)}" style="cursor: pointer;">` +
+      `<g class="tl-umbrella-canopy" data-sid="${ev.story_id}" data-active="${isActive ? '1' : '0'}" data-child-idxs="${escapeHtml(childIdxsAttr)}" data-tip="${escapeHtml(tip)}" style="cursor: pointer;">` +
         `<title>${escapeHtml(tip)}</title>` +
         stemsSvg +
+        glowSvg +
         fillSvg +
         bracketSvg +
         dotsSvg +
-        `<text x="${lblX}" y="${y - 3}" text-anchor="${lblAnchor}" fill="${labelColor}" font-size="8.4" font-weight="600" font-family="ui-monospace, monospace" style="paint-order: stroke; stroke: rgba(15,23,42,0.92); stroke-width: 3px;" pointer-events="none">${escapeHtml(labelText)}</text>` +
+        `<text x="${lblX}" y="${y - 3}" text-anchor="${lblAnchor}" fill="${labelColor}" font-size="8.4" font-weight="${isActive ? '700' : '600'}" font-family="ui-monospace, monospace" style="paint-order: stroke; stroke: rgba(15,23,42,0.92); stroke-width: 3px;" pointer-events="none">${escapeHtml(labelText)}</text>` +
         `<rect x="${hitX}" y="${y - 12}" width="${hitW}" height="18" fill="transparent" />` +
       `</g>`
     );
@@ -1348,6 +1464,9 @@ export function renderMediaTimelineChart(): void {
       ug.querySelectorAll('.tl-umb-fill').forEach(el => {
         el.setAttribute('opacity', '0.32');
       });
+      ug.querySelectorAll('.tl-umb-cap').forEach(el => {
+        el.setAttribute('opacity', '0.88');
+      });
       ug.querySelectorAll('.tl-umb-stem').forEach(el => {
         el.setAttribute('opacity', '0.88');
       });
@@ -1368,16 +1487,20 @@ export function renderMediaTimelineChart(): void {
       showV5EventHoverCardForList(`umb:${ev.story_id}`, [ev], ev.date_min.slice(0, 7), ug.getBoundingClientRect());
     });
     ug.addEventListener('mouseleave', () => {
+      const keepActive = ug.dataset.active === '1';
       const isDashed = ug.querySelector('.tl-umb-line')?.getAttribute('stroke-dasharray');
       ug.querySelectorAll('.tl-umb-line').forEach(el => {
-        el.setAttribute('opacity', isDashed ? '0.88' : '0.9');
-        el.setAttribute('stroke-width', isDashed ? '1.7' : '1.8');
+        el.setAttribute('opacity', keepActive ? '1' : isDashed ? '0.88' : '0.9');
+        el.setAttribute('stroke-width', keepActive ? '2.3' : isDashed ? '1.7' : '1.8');
       });
       ug.querySelectorAll('.tl-umb-fill').forEach(el => {
-        el.setAttribute('opacity', '0.16');
+        el.setAttribute('opacity', '0.18');
+      });
+      ug.querySelectorAll('.tl-umb-cap').forEach(el => {
+        el.setAttribute('opacity', keepActive ? '0.72' : '0.42');
       });
       ug.querySelectorAll('.tl-umb-stem').forEach(el => {
-        el.setAttribute('opacity', '0.28');
+        el.setAttribute('opacity', keepActive ? '0.68' : '0.28');
       });
       childIdxs.forEach(cIdx => {
         const colG = chartEl.querySelector<SVGGElement>(`.tl-col[data-idx="${cIdx}"]`);
@@ -1393,6 +1516,19 @@ export function renderMediaTimelineChart(): void {
     ug.addEventListener('click', (e) => {
       e.stopPropagation();
       hideV5EventHoverCard();
+      if (ev.story_kind === 'umbrella') {
+        if (selectedUmbrellaStoryId === ev.story_id) {
+          selectedUmbrellaStoryId = null;
+          closeStandaloneUmbrellaDrawer();
+          renderMediaTimelineChart();
+          return;
+        }
+        openUmbrellaStoryFromChart(ev);
+        window.setTimeout(() => {
+          document.getElementById('media-stats-timeline-detail')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }, 120);
+        return;
+      }
       selectV5EventForPreview(ev.story_id, true);
       applyExactDateRange(ev.date_min, ev.date_max || ev.date_min, false);
       window.setTimeout(() => {

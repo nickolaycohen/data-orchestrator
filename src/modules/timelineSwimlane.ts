@@ -154,6 +154,13 @@ export interface TimelineV5EventSummary {
   child_titles?: string[];
   child_months?: string[];
   child_bound_assets_count?: number;
+  included_event_count?: number;
+  included_windows?: Array<{
+    story_id: number;
+    title: string;
+    date_min: string;
+    date_max: string;
+  }>;
   has_explicit_dates?: boolean;
 }
 

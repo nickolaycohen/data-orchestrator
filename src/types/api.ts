@@ -1632,6 +1632,13 @@ export interface V5StoryCandidatesResponse {
     score_normalized: number;
     binding_role: string | null;
   }>;
+  included_events?: Array<{
+    story_id: number;
+    title: string;
+    story_kind: string;
+    date_min: string;
+    date_max: string;
+  }>;
 }
 
 export type TriggerTaskFn = (

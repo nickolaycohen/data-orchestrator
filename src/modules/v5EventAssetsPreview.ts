@@ -1,7 +1,7 @@
 import type { V5StoryCandidateItem, V5StoryCandidatesResponse } from '../types/api.ts';
 import { escapeHtml } from '../utils/formatters.ts';
 import { openAssetInAllMediaPhotos } from './assetStatusList.ts';
-import type { TimelineV5Story } from './timelineSwimlane.ts';
+import type { TimelineV5EventSummary, TimelineV5Story } from './timelineSwimlane.ts';
 import {
   openV5DeckLightbox,
   renderV5CandidateCardHtml,
@@ -12,7 +12,7 @@ import { openV5AssetBindModal } from './v5StoryModal.ts';
 
 let selectedStoryId: number | null = null;
 let paneExpanded = false; // collapsed by default
-let sortBy: 'score' | 'people' | 'date' = 'score';
+let sortBy: 'score' | 'people' | 'date' = 'people';
 let filterMode: 'all' | 'bound' | 'featured' | 'faces' | 'named' | 'excluded' = 'all';
 let stackSimilar = true; // default ON for Card Deck similarity grouping
 let similarityLevel: 'tight' | 'balanced' | 'loose' = 'balanced';
@@ -35,6 +35,33 @@ let lastCallbacks: WireCallbacks = {
   onMutated: () => {},
   onEditStory: () => {},
 };
+
+interface StandaloneUmbrellaCallbacks {
+  onClose: () => void;
+  onEditStory: (storyId: number) => void;
+  onJumpToChildEvent: (storyId: number, dMin: string, dMax: string) => void;
+  onMutated: () => void;
+}
+
+let activeStandaloneUmbrellaId: number | null = null;
+let activeStandaloneCallbacks: StandaloneUmbrellaCallbacks | null = null;
+let activeStandaloneAllEvents: TimelineV5EventSummary[] = [];
+
+export function getActiveUmbrellaStoryId(): number | null {
+  return activeStandaloneUmbrellaId;
+}
+
+export function closeStandaloneUmbrellaDrawer(): void {
+  activeStandaloneUmbrellaId = null;
+  activeStandaloneCallbacks = null;
+  activeStandaloneAllEvents = [];
+  const detailEl = document.getElementById('media-stats-timeline-detail');
+  if (detailEl && detailEl.dataset.drawerMode === 'umbrella') {
+    detailEl.style.display = 'none';
+    detailEl.innerHTML = '';
+    delete detailEl.dataset.drawerMode;
+  }
+}
 
 export function getSelectedV5PreviewStoryId(): number | null {
   return selectedStoryId;
@@ -82,7 +109,7 @@ function cacheMatchesSelection(): boolean {
       cachedResponse.ok &&
       selectedStoryId !== null &&
       cachedResponse.story?.story_id === selectedStoryId &&
-      (cachedResponse.sort_by || 'score') === sortBy &&
+      (cachedResponse.sort_by || 'people') === sortBy &&
       (cachedResponse.filter_mode || 'all') === filterMode &&
       Boolean(cachedResponse.stack_similar) === effectiveStack &&
       (!effectiveStack || (cachedResponse.similarity_level || 'balanced') === similarityLevel) &&
@@ -193,10 +220,13 @@ function buildPreviewInnerHtml(storiesInPeriod: TimelineV5Story[]): string {
 
   const data = cachedResponse && cachedResponse.story?.story_id === selectedStoryId ? cachedResponse : null;
   const headerStory = data?.story || activeStory;
+  const isUmbrellaHeader = headerStory?.story_kind === 'umbrella';
   const dateRange =
-    headerStory?.start_utc
-      ? `${headerStory.start_utc.slice(0, 10)}${headerStory.end_utc && headerStory.end_utc.slice(0, 10) !== headerStory.start_utc.slice(0, 10) ? `..${headerStory.end_utc.slice(0, 10)}` : ''}`
-      : 'All time';
+    isUmbrellaHeader && data?.included_events && data.included_events.length > 0
+      ? `${data.included_events.length} event timeframe${data.included_events.length === 1 ? '' : 's'}`
+      : headerStory?.start_utc
+        ? `${headerStory.start_utc.slice(0, 10)}${headerStory.end_utc && headerStory.end_utc.slice(0, 10) !== headerStory.start_utc.slice(0, 10) ? `..${headerStory.end_utc.slice(0, 10)}` : ''}`
+        : 'All time';
 
   const storyPickerOptions = storiesInPeriod
     .map(
@@ -476,7 +506,7 @@ function bindPreviewHostEvents(host: HTMLElement): void {
 
   host.querySelectorAll<HTMLButtonElement>('.tl-v5-prev-sort-btn').forEach(btn => {
     btn.addEventListener('click', () => {
-      const s = (btn.dataset.sort || 'score') as typeof sortBy;
+      const s = (btn.dataset.sort || 'people') as typeof sortBy;
       if (s === sortBy) return;
       sortBy = s;
       expandedStackId = null;
@@ -735,4 +765,129 @@ export function wireV5EventPreviewSection(
   if (paneExpanded && selectedStoryId !== null && !cacheMatchesSelection() && !isLoading) {
     void fetchAndRenderPreview(false);
   }
+}
+
+function toTimelineV5StoryStub(ev: TimelineV5EventSummary): TimelineV5Story {
+  return {
+    story_id: ev.story_id,
+    parent_story_id: ev.parent_story_id,
+    since_milestone_id: null,
+    story_kind: ev.story_kind,
+    timeline_significance: ev.timeline_significance,
+    title: ev.title,
+    narrative_template: '',
+    story_prose: ev.rendered_story || '',
+    start_utc: ev.start_utc,
+    end_utc: ev.end_utc,
+    anchor_utc: ev.anchor_utc,
+    date_precision: 'day',
+    device_filter: ev.device_filter || [],
+    curation_rules: {},
+    created_at_utc: '',
+    updated_at_utc: '',
+    rendered_story: ev.rendered_story,
+    bound_assets_count: ev.bound_assets_count,
+    featured_count: ev.featured_count,
+    cover_asset_id: ev.cover_asset_id,
+    date_min: ev.date_min,
+    date_max: ev.date_max,
+    parent_title: ev.parent_title,
+  };
+}
+
+export function openStandaloneUmbrellaDrawer(
+  story: TimelineV5EventSummary,
+  allEvents: TimelineV5EventSummary[],
+  callbacks: StandaloneUmbrellaCallbacks
+): void {
+  const detailEl = document.getElementById('media-stats-timeline-detail');
+  if (!detailEl) return;
+
+  activeStandaloneUmbrellaId = story.story_id;
+  activeStandaloneCallbacks = callbacks;
+  activeStandaloneAllEvents = allEvents;
+
+  const windows: Array<{ story_id: number; title: string; date_min: string; date_max: string }> =
+    story.included_windows && story.included_windows.length > 0
+      ? story.included_windows
+      : allEvents
+          .filter(c => c.parent_story_id === story.story_id)
+          .map(c => ({
+            story_id: c.story_id,
+            title: c.title,
+            date_min: c.date_min || '',
+            date_max: c.date_max || c.date_min || '',
+          }));
+
+  const chipsHtml = windows.length
+    ? `<div style="display: flex; align-items: center; gap: 0.32rem; flex-wrap: wrap;">
+        <span class="font-mono text-muted" style="font-size: 0.65rem;">INCLUDED EVENTS:</span>
+        ${windows
+          .map(
+            w =>
+              `<button type="button" class="btn btn-xs btn-outline tl-umb-drawer-child" data-sid="${w.story_id}" data-dmin="${escapeHtml(w.date_min)}" data-dmax="${escapeHtml(w.date_max || w.date_min)}" style="border-color: rgba(96, 165, 250, 0.5); color: #bfdbfe; background: rgba(59, 130, 246, 0.12);" title="Jump to '${escapeHtml(w.title)}'">📅 ${escapeHtml(w.title)}${w.date_min ? ` (${escapeHtml(w.date_min)}${w.date_max && w.date_max !== w.date_min ? `..${escapeHtml(w.date_max)}` : ''})` : ''}</button>`
+          )
+          .join('')}
+      </div>`
+    : '<div class="font-mono text-muted" style="font-size: 0.68rem;">No dated child events attached yet.</div>';
+
+  const stub = toTimelineV5StoryStub(story);
+  selectV5EventForPreview(story.story_id, true);
+
+  detailEl.dataset.drawerMode = 'umbrella';
+  detailEl.style.display = 'block';
+  detailEl.innerHTML = `
+    <div style="background: rgba(15, 23, 42, 0.9); border: 1px solid rgba(96, 165, 250, 0.52); border-radius: var(--radius-sm); padding: 0.72rem 0.85rem; display: flex; flex-direction: column; gap: 0.55rem;">
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;">
+        <div style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap;">
+          <strong style="font-size: 0.84rem; color: #eff6ff;">☂️ ${escapeHtml(story.title)}</strong>
+          <span class="badge badge-xs badge-cyan font-mono" style="border-color: rgba(96, 165, 250, 0.55); color: #bfdbfe;">v5 · umbrella</span>
+          <span class="badge badge-xs badge-outline font-mono" style="color: #93c5fd; border-color: rgba(96, 165, 250, 0.35);">${windows.length} included event timeframe${windows.length === 1 ? '' : 's'} · assets from included events only</span>
+        </div>
+        <div style="display: flex; align-items: center; gap: 0.3rem;">
+          <button type="button" class="btn btn-xs btn-green" id="tl-umb-drawer-edit">✏️ Edit Story</button>
+          <button type="button" class="btn btn-xs btn-outline" id="tl-umb-drawer-close" title="Close umbrella view">✕ Close</button>
+        </div>
+      </div>
+      ${chipsHtml}
+      ${renderV5EventPreviewSectionHtml([stub])}
+    </div>
+  `;
+
+  document.getElementById('tl-umb-drawer-close')?.addEventListener('click', () => {
+    const cb = activeStandaloneCallbacks;
+    closeStandaloneUmbrellaDrawer();
+    cb?.onClose();
+  });
+  document.getElementById('tl-umb-drawer-edit')?.addEventListener('click', () => {
+    callbacks.onEditStory(story.story_id);
+  });
+  detailEl.querySelectorAll<HTMLButtonElement>('.tl-umb-drawer-child').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const sid = Number(btn.dataset.sid || '0');
+      const dMin = btn.dataset.dmin || '';
+      const dMax = btn.dataset.dmax || dMin;
+      if (sid > 0) {
+        callbacks.onJumpToChildEvent(sid, dMin, dMax);
+      }
+    });
+  });
+
+  wireV5EventPreviewSection([stub], {
+    onMutated: callbacks.onMutated,
+    onEditStory: callbacks.onEditStory,
+  });
+}
+
+export function refreshActiveUmbrellaDrawer(updatedEvents: TimelineV5EventSummary[]): void {
+  if (activeStandaloneUmbrellaId === null || !activeStandaloneCallbacks) return;
+  const next = updatedEvents.find(e => e.story_id === activeStandaloneUmbrellaId);
+  if (!next) {
+    const cb = activeStandaloneCallbacks;
+    closeStandaloneUmbrellaDrawer();
+    cb.onClose();
+    return;
+  }
+  activeStandaloneAllEvents = updatedEvents;
+  openStandaloneUmbrellaDrawer(next, activeStandaloneAllEvents, activeStandaloneCallbacks);
 }

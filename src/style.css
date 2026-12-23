@@ -401,6 +401,10 @@ body {
   display: none;
 }
 
+#media-timeline-collapsible.is-collapsed .media-timeline-expanded-only {
+  display: none !important;
+}
+
 .cli-sim-panel {
   border-color: rgba(56, 189, 248, 0.28) !important;
   background: rgba(10, 15, 28, 0.55) !important;
@@ -3849,6 +3853,7 @@ body {
 #tab-media.apple-photos-workspace-locked #published-memories-card,
 #tab-media.apple-photos-workspace-locked #mode-m-folders-block,
 #tab-media.apple-photos-workspace-locked #media-stats-collapsible,
+#tab-media.apple-photos-workspace-locked #media-timeline-collapsible,
 #tab-media.apple-photos-workspace-locked #planner-mode-selector-bar {
   opacity: 0.42;
   filter: grayscale(0.55);

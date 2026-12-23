@@ -321,28 +321,36 @@
                 <div class="stat-phase-list" id="stat-media-triage-phases"></div>
               </div>
             </div>
-            <!-- Library & Pipeline Timeline Control (Featured on top + Faces + Enriched in middle + Total in Library below) -->
-            <div id="media-stats-timeline-panel" style="margin-top: 0.75rem; padding: 0.75rem 0.9rem; border-radius: var(--radius-sm); background: rgba(15, 23, 42, 0.55); border: 1px solid var(--border-subtle);">
-              <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: nowrap; min-height: 26px; margin-bottom: 0.55rem;">
-                <div style="display: flex; align-items: center; gap: 0.35rem; flex: 1 1 0; min-width: 0; flex-wrap: nowrap; overflow: hidden;">
-                  <strong style="font-size: 0.74rem; color: var(--text-primary); white-space: nowrap; flex-shrink: 0;">📈 Library Timeline</strong>
-                  <span class="badge badge-xs badge-purple font-mono" id="media-timeline-total-pill" title="Total Assets in Library" style="white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem;">Tot: —</span>
-                  <span class="badge badge-xs badge-green font-mono" id="media-timeline-enriched-pill" title="Enriched Assets (Processed by Google AI)" style="white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem;">Enr: —</span>
-                  <span class="badge badge-xs badge-amber font-mono" id="media-timeline-featured-pill" title="Featured Assets (v3/v4 Published &amp; Featured)" style="white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem;">Feat: —</span>
-                  <span class="badge badge-xs badge-cyan font-mono" id="media-timeline-faces-pill" title="Face Recognition Scanned Assets (Local InsightFace)" style="white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem;">FR: —</span>
-                  <span class="badge badge-xs badge-purple font-mono" id="media-timeline-v5-pill" title="v5 Timeline Events &amp; Milestones" style="white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem; border-color: rgba(232,121,249,0.45); color: #f0abfc; background: rgba(232,121,249,0.14);">📖 v5: 0</span>
-                  <button type="button" class="badge badge-xs badge-amber font-mono" id="media-timeline-bad-date-pill" title="Assets marked with Incorrect Date (hidden from Timeline &amp; Top Assets) — click to review" style="display: none; white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem; cursor: pointer; border: 1px solid rgba(251, 191, 36, 0.55);">📅⚠️ Bad Date: 0</button>
-                  <span class="font-mono text-muted" style="font-size: 0.68rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 auto;" id="media-timeline-hover-readout">Hover · Click or drag across bars to select range</span>
-                </div>
-                <div style="display: flex; align-items: center; gap: 0.4rem; flex-shrink: 0; white-space: nowrap;">
-                  <div id="media-timeline-zoom-controls" style="display: none; align-items: center; gap: 0.3rem;"></div>
-                  <button type="button" class="btn btn-xs btn-outline" id="media-timeline-refresh-btn" title="Auto-syncing timeline from DB every 5s · Click to refresh now">🔄</button>
-                  <div class="cleanup-filter-group" style="padding: 0.12rem 0.25rem;">
-                    <button type="button" class="cleanup-preview-sort-btn media-timeline-gran-btn active" data-tl-gran="month">🗓️ Monthly</button>
-                    <button type="button" class="cleanup-preview-sort-btn media-timeline-gran-btn" data-tl-gran="year">📅 Yearly</button>
-                  </div>
-                </div>
+          </div>
+        </div>
+
+        <!-- Library Timeline (Sibling to Library & Pipeline Summary, collapsed by default) -->
+        <div class="card media-stats-collapsible is-collapsed mb-3" id="media-timeline-collapsible" style="display: none;">
+          <div class="media-stats-collapsible-header" style="flex-wrap: nowrap;">
+            <div class="media-stats-summary-left" style="flex: 1 1 0; min-width: 0; flex-wrap: nowrap; overflow: hidden; gap: 0.45rem;">
+              <span class="font-mono text-muted" style="font-size: 0.72rem; font-weight: 600; white-space: nowrap; flex-shrink: 0;">📈 Library Timeline</span>
+              <div class="media-stats-summary-pills" style="flex-wrap: nowrap; flex-shrink: 0;">
+                <span class="badge badge-xs badge-purple font-mono" id="media-timeline-total-pill" title="Total Assets in Library" style="white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem;">Tot: —</span>
+                <span class="badge badge-xs badge-green font-mono" id="media-timeline-enriched-pill" title="Enriched Assets (Processed by Google AI)" style="white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem;">Enr: —</span>
+                <span class="badge badge-xs badge-amber font-mono" id="media-timeline-featured-pill" title="Featured Assets (v3/v4 Published &amp; Featured)" style="white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem;">Feat: —</span>
+                <span class="badge badge-xs badge-cyan font-mono" id="media-timeline-faces-pill" title="Face Recognition Scanned Assets (Local InsightFace)" style="white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem;">FR: —</span>
+                <span class="badge badge-xs badge-purple font-mono" id="media-timeline-v5-pill" title="v5 Timeline Events &amp; Milestones" style="white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem; border-color: rgba(232,121,249,0.45); color: #f0abfc; background: rgba(232,121,249,0.14);">📖 v5: 0</span>
+                <button type="button" class="badge badge-xs badge-amber font-mono" id="media-timeline-bad-date-pill" title="Assets marked with Incorrect Date (hidden from Timeline &amp; Top Assets) — click to review" style="display: none; white-space: nowrap; flex-shrink: 0; font-size: 0.65rem; padding: 0.08rem 0.35rem; cursor: pointer; border: 1px solid rgba(251, 191, 36, 0.55);">📅⚠️ Bad Date: 0</button>
               </div>
+              <span class="font-mono text-muted media-timeline-expanded-only" style="font-size: 0.68rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 auto;" id="media-timeline-hover-readout">Hover · Click or drag across bars to select range</span>
+            </div>
+            <div style="display: flex; align-items: center; gap: 0.4rem; flex-shrink: 0; white-space: nowrap;">
+              <div id="media-timeline-zoom-controls" class="media-timeline-expanded-only" style="display: none; align-items: center; gap: 0.3rem;"></div>
+              <button type="button" class="btn btn-xs btn-outline media-timeline-expanded-only" id="media-timeline-refresh-btn" title="Auto-syncing timeline from DB every 5s · Click to refresh now">🔄</button>
+              <div class="cleanup-filter-group media-timeline-expanded-only" style="padding: 0.12rem 0.25rem;">
+                <button type="button" class="cleanup-preview-sort-btn media-timeline-gran-btn active" data-tl-gran="month">🗓️ Monthly</button>
+                <button type="button" class="cleanup-preview-sort-btn media-timeline-gran-btn" data-tl-gran="year">📅 Yearly</button>
+              </div>
+              <button type="button" class="btn btn-xs btn-outline" id="btn-toggle-media-timeline" aria-expanded="false" title="Expand or minimize Library Timeline">▾ Expand</button>
+            </div>
+          </div>
+          <div class="media-stats-body collapsed" id="media-timeline-body">
+            <div id="media-stats-timeline-panel" style="margin-top: 0.65rem; padding: 0.65rem 0.8rem; border-radius: var(--radius-sm); background: rgba(15, 23, 42, 0.55); border: 1px solid var(--border-subtle);">
               <div id="media-stats-timeline-chart" style="width: 100%; overflow-x: auto;">
                 <div class="text-muted font-mono" style="font-size: 0.72rem; padding: 0.8rem 0;">Loading timeline...</div>
               </div>

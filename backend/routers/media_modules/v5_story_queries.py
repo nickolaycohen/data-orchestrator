@@ -1006,46 +1006,95 @@ def load_v5_timeline_events(conn: sqlite3.Connection) -> list[dict]:
             }
         )
 
-    # Child aggregation across pass-1 items
-    children_by_parent: dict[int, dict] = {}
+    # Index items and direct child adjacency for recursive descendant resolution
+    item_by_sid: dict[int, dict] = {int(it["d"]["story_id"]): it for it in pass1}
+    direct_children_by_pid: dict[int, list[int]] = {}
     for item in pass1:
         pid = item["d"]["parent_story_id"]
-        if not pid:
-            continue
-        agg = children_by_parent.setdefault(
-            int(pid),
-            {
-                "child_story_ids": [],
-                "child_titles": [],
-                "child_months_set": set(),
-                "child_date_min": "",
-                "child_date_max": "",
-                "child_bound_assets_count": 0,
-                "child_cover_asset_id": "",
-            },
-        )
-        c_d = item["d"]
-        c_st = item["st"]
-        c_min = item["direct_min"] or c_st["min_date"]
-        c_max = item["direct_max"] or c_st["max_date"] or c_min
-        agg["child_story_ids"].append(int(c_d["story_id"]))
-        c_title = str(c_d.get("title") or "").strip()
-        if c_title and len(agg["child_titles"]) < 10:
-            agg["child_titles"].append(c_title)
-        for m in item["direct_months"]:
-            agg["child_months_set"].add(m)
-        if not item["direct_months"] and c_min:
-            for m in _expand_months(c_min, c_max, max_steps=240):
-                agg["child_months_set"].add(m)
-        if c_min and (not agg["child_date_min"] or c_min < agg["child_date_min"]):
-            agg["child_date_min"] = c_min
-        if c_max and (not agg["child_date_max"] or c_max > agg["child_date_max"]):
-            agg["child_date_max"] = c_max
-        agg["child_bound_assets_count"] += int(c_st["total"])
-        if not agg["child_cover_asset_id"] and c_st["cover_asset_id"]:
-            agg["child_cover_asset_id"] = c_st["cover_asset_id"]
+        if pid:
+            direct_children_by_pid.setdefault(int(pid), []).append(int(item["d"]["story_id"]))
 
-    # Pass 2: finalize entries, deriving dates for undated umbrellas from children or bound assets
+    desc_cache: dict[int, dict] = {}
+
+    def _resolve_descendants(sid_cur: int, visiting: set[int]) -> dict:
+        if sid_cur in desc_cache:
+            return desc_cache[sid_cur]
+        direct_ids = sorted(direct_children_by_pid.get(sid_cur, []))
+        direct_titles: list[str] = []
+        windows_by_sid: dict[int, dict] = {}
+        months_set: set[str] = set()
+        bound_by_sid: dict[int, int] = {}
+        date_min_acc = ""
+        date_max_acc = ""
+        cover_acc = ""
+
+        next_visiting = visiting | {sid_cur}
+        for cid in direct_ids:
+            if cid in next_visiting:
+                continue
+            c_item = item_by_sid.get(cid)
+            if not c_item:
+                continue
+            c_d = c_item["d"]
+            c_st = c_item["st"]
+            c_title = str(c_d.get("title") or "").strip()
+            if c_title and len(direct_titles) < 10:
+                direct_titles.append(c_title)
+            bound_by_sid[cid] = int(c_st["total"])
+            if not cover_acc and c_st["cover_asset_id"]:
+                cover_acc = c_st["cover_asset_id"]
+
+            if c_d["story_kind"] == "umbrella":
+                sub = _resolve_descendants(cid, next_visiting)
+                for w_sid, w_obj in sub["windows_by_sid"].items():
+                    windows_by_sid[w_sid] = w_obj
+                months_set.update(sub["months_set"])
+                for b_sid, b_cnt in sub["bound_by_sid"].items():
+                    bound_by_sid[b_sid] = b_cnt
+                if sub["date_min"] and (not date_min_acc or sub["date_min"] < date_min_acc):
+                    date_min_acc = sub["date_min"]
+                if sub["date_max"] and (not date_max_acc or sub["date_max"] > date_max_acc):
+                    date_max_acc = sub["date_max"]
+                if not cover_acc and sub["cover_asset_id"]:
+                    cover_acc = sub["cover_asset_id"]
+            else:
+                c_min = c_item["direct_min"] or c_st["min_date"]
+                c_max = c_item["direct_max"] or c_st["max_date"] or c_min
+                c_months = c_item["direct_months"] or (_expand_months(c_min, c_max, max_steps=240) if c_min else [])
+                months_set.update(c_months)
+                if c_min:
+                    windows_by_sid[cid] = {
+                        "story_id": cid,
+                        "title": c_title or f"Story #{cid}",
+                        "date_min": c_min,
+                        "date_max": c_max or c_min,
+                    }
+                    if not date_min_acc or c_min < date_min_acc:
+                        date_min_acc = c_min
+                    if not date_max_acc or (c_max or c_min) > date_max_acc:
+                        date_max_acc = c_max or c_min
+                # Also fold nested child events under a parent event
+                if cid in direct_children_by_pid:
+                    sub = _resolve_descendants(cid, next_visiting)
+                    for b_sid, b_cnt in sub["bound_by_sid"].items():
+                        bound_by_sid[b_sid] = b_cnt
+                    if not cover_acc and sub["cover_asset_id"]:
+                        cover_acc = sub["cover_asset_id"]
+
+        res = {
+            "direct_child_ids": direct_ids,
+            "direct_titles": direct_titles,
+            "windows_by_sid": windows_by_sid,
+            "months_set": months_set,
+            "bound_by_sid": bound_by_sid,
+            "date_min": date_min_acc,
+            "date_max": date_max_acc,
+            "cover_asset_id": cover_acc,
+        }
+        desc_cache[sid_cur] = res
+        return res
+
+    # Pass 2: finalize entries — Umbrellas keep discrete descendant months only; Parent Events keep continuous span
     out: list[dict] = []
     for item in pass1:
         d = item["d"]
@@ -1054,27 +1103,48 @@ def load_v5_timeline_events(conn: sqlite3.Connection) -> list[dict]:
         since_s = item["since_s"]
         st = item["st"]
         has_explicit_dates = item["has_explicit_dates"]
-        child_agg = children_by_parent.get(int(sid))
+        desc_info = _resolve_descendants(int(sid), set())
 
-        if has_explicit_dates:
-            date_min = item["direct_min"]
-            date_max = item["direct_max"] or date_min
-        elif child_agg and child_agg["child_date_min"]:
-            date_min = child_agg["child_date_min"]
-            date_max = child_agg["child_date_max"] or date_min
+        if d["story_kind"] == "umbrella":
+            if desc_info["date_min"]:
+                date_min = desc_info["date_min"]
+                date_max = desc_info["date_max"] or date_min
+                months_set = set(desc_info["months_set"])
+                if st["min_date"]:
+                    months_set.update(_expand_months(st["min_date"], st["max_date"] or st["min_date"], max_steps=240))
+                months = sorted(months_set)
+            elif has_explicit_dates:
+                date_min = item["direct_min"]
+                date_max = item["direct_max"] or date_min
+                months = _expand_months(date_min, date_max, max_steps=240)
+            else:
+                date_min = st["min_date"]
+                date_max = st["max_date"] or date_min
+                months = _expand_months(date_min, date_max, max_steps=240) if date_min else []
         else:
-            date_min = st["min_date"]
-            date_max = st["max_date"] or date_min
+            if has_explicit_dates:
+                date_min = item["direct_min"]
+                date_max = item["direct_max"] or date_min
+            elif desc_info["date_min"]:
+                date_min = desc_info["date_min"]
+                date_max = desc_info["date_max"] or date_min
+            else:
+                date_min = st["min_date"]
+                date_max = st["max_date"] or date_min
+            months = _expand_months(date_min, date_max, max_steps=240) if date_min else []
 
         if not date_min:
             continue
 
-        months = _expand_months(date_min, date_max, max_steps=240)
-        cover_asset_id = st["cover_asset_id"] or (child_agg["child_cover_asset_id"] if child_agg else "")
-        child_story_ids = sorted(child_agg["child_story_ids"]) if child_agg else []
-        child_titles = list(child_agg["child_titles"]) if child_agg else []
-        child_months = sorted(child_agg["child_months_set"]) if child_agg else []
-        child_bound_assets_count = int(child_agg["child_bound_assets_count"]) if child_agg else 0
+        cover_asset_id = st["cover_asset_id"] or desc_info["cover_asset_id"]
+        child_story_ids = desc_info["direct_child_ids"]
+        child_titles = desc_info["direct_titles"]
+        child_months = sorted(desc_info["months_set"])
+        child_bound_assets_count = sum(desc_info["bound_by_sid"].values())
+        included_windows = sorted(
+            desc_info["windows_by_sid"].values(),
+            key=lambda w: (w["date_min"] or "9999", w["story_id"]),
+        )
 
         plain, _ = render_v5_story_text(d, parent_story=parent_s, since_milestone=since_s)
         out.append(
@@ -1101,6 +1171,8 @@ def load_v5_timeline_events(conn: sqlite3.Connection) -> list[dict]:
                 "child_titles": child_titles,
                 "child_months": child_months,
                 "child_bound_assets_count": child_bound_assets_count,
+                "included_event_count": len(included_windows),
+                "included_windows": included_windows[:24],
                 "has_explicit_dates": has_explicit_dates,
             }
         )
@@ -1277,53 +1349,75 @@ def resolve_v5_story_candidates(
 
     bad_date_ids = set(load_bad_date_overrides_map(conn).keys())
     window_rows_by_aid: dict[str, dict] = {}
+    included_events: list[dict] = []
     start_ts = story["start_utc"]
     end_ts = story["end_utc"] or story["start_utc"]
-    use_time_window = (story["story_kind"] != "theme") or bool(story["start_utc"] and story["end_utc"])
-    if has_assets and use_time_window and start_ts and end_ts:
-        for aid, fn, dt_u, cam, score in conn.execute(
-            f"""
-            SELECT asset_id, COALESCE(original_filename, ''), COALESCE(date_created_utc, ''),
-                   COALESCE(NULLIF(TRIM(resolved_camera_model), ''), carrier_device, ''),
-                   {score_sql_expr}
-            FROM assets
-            WHERE date_created_utc BETWEEN ? AND ?
-              AND COALESCE(removed_from_source, 0) = 0
-            ORDER BY date_created_utc ASC
-            """,
-            (start_ts, end_ts),
-        ).fetchall():
-            aid_s = str(aid)
-            if aid_s in bad_date_ids:
-                continue
-            fn_s = str(fn or "")
-            cam_s = str(cam or "Unknown").strip() or "Unknown"
-            dt_s = str(dt_u or "")[:19]
-            own_s = _resolve_owner_for_asset(owner_lookup, cam_s, dt_s)
-            window_rows_by_aid[aid_s] = {
-                "asset_id": aid_s,
-                "original_filename": fn_s,
-                "date_created_utc": dt_s,
-                "camera_model": cam_s,
-                "owner_name": own_s,
-                "score_normalized": round(float(score or 0.0), 4),
-                "media_type": _media_type_for_filename(fn_s),
-                "source": "window",
-            }
-    elif has_assets and story["story_kind"] == "umbrella" and not (start_ts and end_ts):
-        # Roll up candidates from direct child stories for undated umbrellas only (never ongoing themes)
-        child_rows = conn.execute(
-            "SELECT story_id, start_utc, end_utc, anchor_utc FROM v5_stories WHERE parent_story_id = ?",
-            (story_id,),
+
+    def _add_window_row(aid, fn, dt_u, cam, score) -> None:
+        aid_s = str(aid)
+        if aid_s in bad_date_ids or aid_s in window_rows_by_aid:
+            return
+        fn_s = str(fn or "")
+        cam_s = str(cam or "Unknown").strip() or "Unknown"
+        dt_s = str(dt_u or "")[:19]
+        own_s = _resolve_owner_for_asset(owner_lookup, cam_s, dt_s)
+        window_rows_by_aid[aid_s] = {
+            "asset_id": aid_s,
+            "original_filename": fn_s,
+            "date_created_utc": dt_s,
+            "camera_model": cam_s,
+            "owner_name": own_s,
+            "score_normalized": round(float(score or 0.0), 4),
+            "media_type": _media_type_for_filename(fn_s),
+            "source": "window",
+        }
+
+    if story["story_kind"] == "umbrella":
+        # Umbrellas contain ONLY the exact timeframes + bindings of included descendant events (recursively),
+        # never pulling assets from the gaps between events even if start_utc/end_utc are filled.
+        all_rows = conn.execute(
+            "SELECT story_id, parent_story_id, title, story_kind, start_utc, end_utc, anchor_utc FROM v5_stories"
         ).fetchall()
-        if child_rows:
-            child_ids: list[int] = []
-            for c_sid, c_start_utc, c_end_utc, c_anchor_utc in child_rows:
-                child_ids.append(int(c_sid))
+        children_map: dict[int, list[tuple]] = {}
+        for s_row in all_rows:
+            p_id = s_row[1]
+            if p_id is not None:
+                children_map.setdefault(int(p_id), []).append(s_row)
+
+        visited: set[int] = {int(story_id)}
+        all_desc_ids: list[int] = []
+        desc_events: list[tuple] = []
+        stack = list(children_map.get(int(story_id), []))
+        while stack:
+            c_row = stack.pop()
+            c_sid = int(c_row[0])
+            if c_sid in visited:
+                continue
+            visited.add(c_sid)
+            all_desc_ids.append(c_sid)
+            if str(c_row[3] or "") == "umbrella":
+                stack.extend(children_map.get(c_sid, []))
+            else:
+                desc_events.append(c_row)
+                # Also collect nested child bindings under a descendant parent event
+                if c_sid in children_map:
+                    stack.extend(children_map.get(c_sid, []))
+
+        if has_assets and all_desc_ids:
+            for c_sid, _c_pid, c_title, c_kind, c_start_utc, c_end_utc, c_anchor_utc in desc_events:
                 c_start = c_start_utc or c_anchor_utc
                 c_end = c_end_utc or c_start
                 if not (c_start and c_end):
                     continue
+                included_events.append(
+                    {
+                        "story_id": int(c_sid),
+                        "title": str(c_title or f"Story #{c_sid}"),
+                        "story_kind": str(c_kind or "event"),
+                        "date_min": str(c_start)[:10],
+                        "date_max": str(c_end)[:10],
+                    }
+                )
                 for aid, fn, dt_u, cam, score in conn.execute(
                     f"""
                     SELECT asset_id, COALESCE(original_filename, ''), COALESCE(date_created_utc, ''),
@@ -1336,55 +1430,59 @@ def resolve_v5_story_candidates(
                     """,
                     (c_start, c_end),
                 ).fetchall():
-                    aid_s = str(aid)
-                    if aid_s in bad_date_ids or aid_s in window_rows_by_aid:
-                        continue
-                    fn_s = str(fn or "")
-                    cam_s = str(cam or "Unknown").strip() or "Unknown"
-                    dt_s = str(dt_u or "")[:19]
-                    own_s = _resolve_owner_for_asset(owner_lookup, cam_s, dt_s)
-                    window_rows_by_aid[aid_s] = {
-                        "asset_id": aid_s,
-                        "original_filename": fn_s,
-                        "date_created_utc": dt_s,
-                        "camera_model": cam_s,
-                        "owner_name": own_s,
-                        "score_normalized": round(float(score or 0.0), 4),
-                        "media_type": _media_type_for_filename(fn_s),
-                        "source": "window",
-                    }
-            if child_ids and _table_exists(conn, "v5_story_assets"):
-                ph = ",".join("?" for _ in child_ids)
-                for aid, fn, dt_u, cam, score in conn.execute(
-                    f"""
-                    SELECT a.asset_id, COALESCE(a.original_filename, ''), COALESCE(a.date_created_utc, ''),
-                           COALESCE(NULLIF(TRIM(a.resolved_camera_model), ''), a.carrier_device, ''),
-                           {score_sql_expr}
-                    FROM v5_story_assets sa
-                    JOIN assets a ON a.asset_id = sa.asset_id
-                    WHERE sa.story_id IN ({ph})
-                      AND sa.binding_role != 'exclude'
-                      AND COALESCE(a.removed_from_source, 0) = 0
-                    """,
-                    child_ids,
-                ).fetchall():
-                    aid_s = str(aid)
-                    if aid_s in bad_date_ids or aid_s in window_rows_by_aid:
-                        continue
-                    fn_s = str(fn or "")
-                    cam_s = str(cam or "Unknown").strip() or "Unknown"
-                    dt_s = str(dt_u or "")[:19]
-                    own_s = _resolve_owner_for_asset(owner_lookup, cam_s, dt_s)
-                    window_rows_by_aid[aid_s] = {
-                        "asset_id": aid_s,
-                        "original_filename": fn_s,
-                        "date_created_utc": dt_s,
-                        "camera_model": cam_s,
-                        "owner_name": own_s,
-                        "score_normalized": round(float(score or 0.0), 4),
-                        "media_type": _media_type_for_filename(fn_s),
-                        "source": "window",
-                    }
+                    _add_window_row(aid, fn, dt_u, cam, score)
+
+            if _table_exists(conn, "v5_story_assets"):
+                for i in range(0, len(all_desc_ids), 400):
+                    chunk = all_desc_ids[i : i + 400]
+                    ph = ",".join("?" for _ in chunk)
+                    for aid, fn, dt_u, cam, score in conn.execute(
+                        f"""
+                        SELECT a.asset_id, COALESCE(a.original_filename, ''), COALESCE(a.date_created_utc, ''),
+                               COALESCE(NULLIF(TRIM(a.resolved_camera_model), ''), a.carrier_device, ''),
+                               {score_sql_expr}
+                        FROM v5_story_assets sa
+                        JOIN assets a ON a.asset_id = sa.asset_id
+                        WHERE sa.story_id IN ({ph})
+                          AND sa.binding_role != 'exclude'
+                          AND COALESCE(a.removed_from_source, 0) = 0
+                        """,
+                        chunk,
+                    ).fetchall():
+                        _add_window_row(aid, fn, dt_u, cam, score)
+            included_events.sort(key=lambda x: (x["date_min"] or "9999", x["story_id"]))
+        elif has_assets and start_ts and end_ts:
+            for aid, fn, dt_u, cam, score in conn.execute(
+                f"""
+                SELECT asset_id, COALESCE(original_filename, ''), COALESCE(date_created_utc, ''),
+                       COALESCE(NULLIF(TRIM(resolved_camera_model), ''), carrier_device, ''),
+                       {score_sql_expr}
+                FROM assets
+                WHERE date_created_utc BETWEEN ? AND ?
+                  AND COALESCE(removed_from_source, 0) = 0
+                ORDER BY date_created_utc ASC
+                """,
+                (start_ts, end_ts),
+            ).fetchall():
+                _add_window_row(aid, fn, dt_u, cam, score)
+    else:
+        # Parent Events, leaf Events, Milestones keep their full continuous span;
+        # Ongoing Themes without explicit start+end only show their direct bindings.
+        use_time_window = (story["story_kind"] != "theme") or bool(story["start_utc"] and story["end_utc"])
+        if has_assets and use_time_window and start_ts and end_ts:
+            for aid, fn, dt_u, cam, score in conn.execute(
+                f"""
+                SELECT asset_id, COALESCE(original_filename, ''), COALESCE(date_created_utc, ''),
+                       COALESCE(NULLIF(TRIM(resolved_camera_model), ''), carrier_device, ''),
+                       {score_sql_expr}
+                FROM assets
+                WHERE date_created_utc BETWEEN ? AND ?
+                  AND COALESCE(removed_from_source, 0) = 0
+                ORDER BY date_created_utc ASC
+                """,
+                (start_ts, end_ts),
+            ).fetchall():
+                _add_window_row(aid, fn, dt_u, cam, score)
 
     # Load metadata for explicit bindings outside the time window
     extra_aids = [aid for aid in bindings_by_aid if aid not in window_rows_by_aid]
@@ -1638,6 +1736,7 @@ def resolve_v5_story_candidates(
         "devices_in_window": devices_in_window,
         "candidates": page_items,
         "excluded_assets": excluded_assets[:safe_limit],
+        "included_events": included_events,
     }
 
 
