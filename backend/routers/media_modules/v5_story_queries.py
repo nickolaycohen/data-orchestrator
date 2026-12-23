@@ -597,14 +597,58 @@ def load_v5_monthly_event_counts(conn: sqlite3.Connection) -> dict[str, dict]:
         FROM v5_stories
         WHERE story_kind != 'theme'
           AND timeline_significance != 'low'
-          AND (start_utc IS NOT NULL OR anchor_utc IS NOT NULL)
         ORDER BY COALESCE(start_utc, anchor_utc) ASC, story_id ASC
         """
     ).fetchall()
 
+    undated_ids = [int(r[0]) for r in rows if not (r[4] or r[6])]
+    undated_ym_map: dict[int, tuple[str, str]] = {}
+    if undated_ids and _table_exists(conn, "v5_story_assets") and _table_exists(conn, "assets"):
+        try:
+            asset_cols = {str(c[1]) for c in conn.execute("PRAGMA table_info(assets)").fetchall()}
+            has_month = "month" in asset_cols
+            has_dt = "date_created_utc" in asset_cols
+            if has_month and has_dt:
+                ym_expr = "COALESCE(NULLIF(TRIM(a.month), ''), SUBSTR(a.date_created_utc, 1, 7))"
+            elif has_month:
+                ym_expr = "NULLIF(TRIM(a.month), '')"
+            elif has_dt:
+                ym_expr = "SUBSTR(a.date_created_utc, 1, 7)"
+            else:
+                ym_expr = ""
+            if ym_expr:
+                rem_clause = "AND COALESCE(a.removed_from_source, 0) = 0" if "removed_from_source" in asset_cols else ""
+                ph = ",".join("?" for _ in undated_ids)
+                for sid_u, min_ym, max_ym in conn.execute(
+                    f"""
+                    SELECT sa.story_id, MIN(ym), MAX(ym)
+                    FROM (
+                        SELECT sa.story_id, {ym_expr} AS ym
+                        FROM v5_story_assets sa
+                        JOIN assets a ON a.asset_id = sa.asset_id
+                        WHERE sa.story_id IN ({ph})
+                          AND sa.binding_role != 'exclude'
+                          {rem_clause}
+                    ) sa
+                    WHERE ym IS NOT NULL AND LENGTH(ym) = 7 AND SUBSTR(ym, 5, 1) = '-'
+                    GROUP BY sa.story_id
+                    """,
+                    undated_ids,
+                ).fetchall():
+                    if min_ym:
+                        undated_ym_map[int(sid_u)] = (str(min_ym), str(max_ym or min_ym))
+        except sqlite3.OperationalError:
+            pass
+
     for sid, title, _kind, _sig, start_u, end_u, anchor_u in rows:
-        s_ym = str(start_u or anchor_u or "")[:7]
-        e_ym = str(end_u or start_u or anchor_u or "")[:7]
+        sid_i = int(sid)
+        if start_u or anchor_u:
+            s_ym = str(start_u or anchor_u or "")[:7]
+            e_ym = str(end_u or start_u or anchor_u or "")[:7]
+        elif sid_i in undated_ym_map:
+            s_ym, e_ym = undated_ym_map[sid_i]
+        else:
+            continue
         if len(s_ym) != 7 or s_ym[4] != "-":
             continue
         if len(e_ym) != 7 or e_ym[4] != "-" or e_ym < s_ym:
@@ -618,7 +662,6 @@ def load_v5_monthly_event_counts(conn: sqlite3.Connection) -> dict[str, dict]:
             continue
         y, m_num = sy, sm
         steps = 0
-        sid_i = int(sid)
         t_clean = str(title or f"Story #{sid_i}").strip()
         while (y < ey or (y == ey and m_num <= em)) and steps < 120:
             mk = f"{y:04d}-{m_num:02d}"
@@ -805,8 +848,34 @@ def load_v5_ongoing_stories(conn: sqlite3.Connection) -> list[dict]:
     return out
 
 
+def _expand_months(date_min: str, date_max: str, max_steps: int = 240) -> list[str]:
+    """Expand inclusive `YYYY-MM-DD` (or `YYYY-MM`) range into sorted `YYYY-MM` keys."""
+    months: list[str] = []
+    s_ym = (date_min or "")[:7]
+    e_ym = (date_max or "")[:7] if len(date_max or "") >= 7 else s_ym
+    if len(s_ym) != 7 or s_ym[4] != "-":
+        return months
+    if len(e_ym) != 7 or e_ym[4] != "-" or e_ym < s_ym:
+        e_ym = s_ym
+    try:
+        sy, sm = int(s_ym[:4]), int(s_ym[5:7])
+        ey, em = int(e_ym[:4]), int(e_ym[5:7])
+        if 1 <= sm <= 12 and 1 <= em <= 12:
+            y, m_num, steps = sy, sm, 0
+            while (y < ey or (y == ey and m_num <= em)) and steps < max_steps:
+                months.append(f"{y:04d}-{m_num:02d}")
+                m_num += 1
+                if m_num > 12:
+                    m_num = 1
+                    y += 1
+                steps += 1
+    except ValueError:
+        pass
+    return months
+
+
 def load_v5_timeline_events(conn: sqlite3.Connection) -> list[dict]:
-    """Return temporal v5 Events/Milestones/Umbrellas with cover thumbnail, narrative, and spanned months."""
+    """Return temporal v5 Events/Milestones/Umbrellas with cover thumbnail, narrative, child rollup, and spanned months."""
     if not _table_exists(conn, "v5_stories"):
         return []
 
@@ -816,7 +885,6 @@ def load_v5_timeline_events(conn: sqlite3.Connection) -> list[dict]:
         FROM v5_stories
         WHERE story_kind != 'theme'
           AND timeline_significance != 'low'
-          AND (start_utc IS NOT NULL OR anchor_utc IS NOT NULL)
         ORDER BY COALESCE(start_utc, anchor_utc) ASC, story_id ASC
         """
     ).fetchall()
@@ -848,54 +916,165 @@ def load_v5_timeline_events(conn: sqlite3.Connection) -> list[dict]:
 
     bound_stats: dict[int, dict] = {}
     if _table_exists(conn, "v5_story_assets") and story_ids:
+        asset_cols: set[str] = set()
+        if _table_exists(conn, "assets"):
+            try:
+                asset_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(assets)").fetchall()}
+            except sqlite3.OperationalError:
+                asset_cols = set()
         ph = ",".join("?" for _ in story_ids)
-        for sid, aid, role in conn.execute(
-            f"""
-            SELECT story_id, asset_id, binding_role
-            FROM v5_story_assets
-            WHERE story_id IN ({ph}) AND binding_role != 'exclude'
-            ORDER BY CASE binding_role WHEN 'featured' THEN 0 WHEN 'curated' THEN 1 WHEN 'example' THEN 2 ELSE 3 END, id ASC
-            """,
-            story_ids,
-        ).fetchall():
-            st = bound_stats.setdefault(int(sid), {"total": 0, "featured": 0, "cover_asset_id": ""})
-            st["total"] += 1
-            if str(role or "").lower() in ("featured", "example"):
-                st["featured"] += 1
-            if not st["cover_asset_id"] and aid:
-                st["cover_asset_id"] = str(aid)
+        if "date_created_utc" in asset_cols:
+            rem_expr = "COALESCE(a.removed_from_source, 0)" if "removed_from_source" in asset_cols else "0"
+            sa_rows = conn.execute(
+                f"""
+                SELECT sa.story_id, sa.asset_id, sa.binding_role,
+                       COALESCE(a.date_created_utc, ''), {rem_expr}
+                FROM v5_story_assets sa
+                LEFT JOIN assets a ON a.asset_id = sa.asset_id
+                WHERE sa.story_id IN ({ph}) AND sa.binding_role != 'exclude'
+                ORDER BY CASE sa.binding_role WHEN 'featured' THEN 0 WHEN 'curated' THEN 1 WHEN 'example' THEN 2 ELSE 3 END, sa.id ASC
+                """,
+                story_ids,
+            ).fetchall()
+            for sid, aid, role, dt_u, removed in sa_rows:
+                if int(removed or 0) != 0:
+                    continue
+                st = bound_stats.setdefault(
+                    int(sid),
+                    {"total": 0, "featured": 0, "cover_asset_id": "", "min_date": "", "max_date": ""},
+                )
+                st["total"] += 1
+                if str(role or "").lower() in ("featured", "example"):
+                    st["featured"] += 1
+                if not st["cover_asset_id"] and aid:
+                    st["cover_asset_id"] = str(aid)
+                d10 = str(dt_u or "")[:10]
+                if len(d10) == 10 and d10[4] == "-" and d10[7] == "-":
+                    if not st["min_date"] or d10 < st["min_date"]:
+                        st["min_date"] = d10
+                    if not st["max_date"] or d10 > st["max_date"]:
+                        st["max_date"] = d10
+        else:
+            for sid, aid, role in conn.execute(
+                f"""
+                SELECT story_id, asset_id, binding_role
+                FROM v5_story_assets
+                WHERE story_id IN ({ph}) AND binding_role != 'exclude'
+                ORDER BY CASE binding_role WHEN 'featured' THEN 0 WHEN 'curated' THEN 1 WHEN 'example' THEN 2 ELSE 3 END, id ASC
+                """,
+                story_ids,
+            ).fetchall():
+                st = bound_stats.setdefault(
+                    int(sid),
+                    {"total": 0, "featured": 0, "cover_asset_id": "", "min_date": "", "max_date": ""},
+                )
+                st["total"] += 1
+                if str(role or "").lower() in ("featured", "example"):
+                    st["featured"] += 1
+                if not st["cover_asset_id"] and aid:
+                    st["cover_asset_id"] = str(aid)
 
-    out: list[dict] = []
+    # Pass 1: parse rows & compute direct dates/months
+    pass1: list[dict] = []
     for r in rows:
         d = _story_row_to_dict(r)
         sid = d["story_id"]
         parent_s = ref_map.get(d["parent_story_id"]) if d["parent_story_id"] else None
         since_s = ref_map.get(d["since_milestone_id"]) if d["since_milestone_id"] else None
-        st = bound_stats.get(sid, {"total": 0, "featured": 0, "cover_asset_id": ""})
+        st = bound_stats.get(
+            sid,
+            {"total": 0, "featured": 0, "cover_asset_id": "", "min_date": "", "max_date": ""},
+        )
+        has_explicit_dates = bool(d.get("start_utc") or d.get("anchor_utc"))
+        direct_min = str(d.get("start_utc") or d.get("anchor_utc") or "")[:10] if has_explicit_dates else ""
+        direct_max = (
+            (str(d.get("end_utc") or d.get("start_utc") or d.get("anchor_utc") or "")[:10] or direct_min)
+            if has_explicit_dates
+            else ""
+        )
+        direct_months = _expand_months(direct_min, direct_max, max_steps=240) if direct_min else []
+        pass1.append(
+            {
+                "d": d,
+                "parent_s": parent_s,
+                "since_s": since_s,
+                "st": st,
+                "has_explicit_dates": has_explicit_dates,
+                "direct_min": direct_min,
+                "direct_max": direct_max,
+                "direct_months": direct_months,
+            }
+        )
 
-        date_min = str(d.get("start_utc") or d.get("anchor_utc") or "")[:10]
-        date_max = str(d.get("end_utc") or d.get("start_utc") or d.get("anchor_utc") or "")[:10] or date_min
+    # Child aggregation across pass-1 items
+    children_by_parent: dict[int, dict] = {}
+    for item in pass1:
+        pid = item["d"]["parent_story_id"]
+        if not pid:
+            continue
+        agg = children_by_parent.setdefault(
+            int(pid),
+            {
+                "child_story_ids": [],
+                "child_titles": [],
+                "child_months_set": set(),
+                "child_date_min": "",
+                "child_date_max": "",
+                "child_bound_assets_count": 0,
+                "child_cover_asset_id": "",
+            },
+        )
+        c_d = item["d"]
+        c_st = item["st"]
+        c_min = item["direct_min"] or c_st["min_date"]
+        c_max = item["direct_max"] or c_st["max_date"] or c_min
+        agg["child_story_ids"].append(int(c_d["story_id"]))
+        c_title = str(c_d.get("title") or "").strip()
+        if c_title and len(agg["child_titles"]) < 10:
+            agg["child_titles"].append(c_title)
+        for m in item["direct_months"]:
+            agg["child_months_set"].add(m)
+        if not item["direct_months"] and c_min:
+            for m in _expand_months(c_min, c_max, max_steps=240):
+                agg["child_months_set"].add(m)
+        if c_min and (not agg["child_date_min"] or c_min < agg["child_date_min"]):
+            agg["child_date_min"] = c_min
+        if c_max and (not agg["child_date_max"] or c_max > agg["child_date_max"]):
+            agg["child_date_max"] = c_max
+        agg["child_bound_assets_count"] += int(c_st["total"])
+        if not agg["child_cover_asset_id"] and c_st["cover_asset_id"]:
+            agg["child_cover_asset_id"] = c_st["cover_asset_id"]
 
-        months: list[str] = []
-        s_ym = date_min[:7]
-        e_ym = date_max[:7] if len(date_max) >= 7 else s_ym
-        if len(s_ym) == 7 and s_ym[4] == "-":
-            if len(e_ym) != 7 or e_ym[4] != "-" or e_ym < s_ym:
-                e_ym = s_ym
-            try:
-                sy, sm = int(s_ym[:4]), int(s_ym[5:7])
-                ey, em = int(e_ym[:4]), int(e_ym[5:7])
-                if 1 <= sm <= 12 and 1 <= em <= 12:
-                    y, m_num, steps = sy, sm, 0
-                    while (y < ey or (y == ey and m_num <= em)) and steps < 120:
-                        months.append(f"{y:04d}-{m_num:02d}")
-                        m_num += 1
-                        if m_num > 12:
-                            m_num = 1
-                            y += 1
-                        steps += 1
-            except ValueError:
-                pass
+    # Pass 2: finalize entries, deriving dates for undated umbrellas from children or bound assets
+    out: list[dict] = []
+    for item in pass1:
+        d = item["d"]
+        sid = d["story_id"]
+        parent_s = item["parent_s"]
+        since_s = item["since_s"]
+        st = item["st"]
+        has_explicit_dates = item["has_explicit_dates"]
+        child_agg = children_by_parent.get(int(sid))
+
+        if has_explicit_dates:
+            date_min = item["direct_min"]
+            date_max = item["direct_max"] or date_min
+        elif child_agg and child_agg["child_date_min"]:
+            date_min = child_agg["child_date_min"]
+            date_max = child_agg["child_date_max"] or date_min
+        else:
+            date_min = st["min_date"]
+            date_max = st["max_date"] or date_min
+
+        if not date_min:
+            continue
+
+        months = _expand_months(date_min, date_max, max_steps=240)
+        cover_asset_id = st["cover_asset_id"] or (child_agg["child_cover_asset_id"] if child_agg else "")
+        child_story_ids = sorted(child_agg["child_story_ids"]) if child_agg else []
+        child_titles = list(child_agg["child_titles"]) if child_agg else []
+        child_months = sorted(child_agg["child_months_set"]) if child_agg else []
+        child_bound_assets_count = int(child_agg["child_bound_assets_count"]) if child_agg else 0
 
         plain, _ = render_v5_story_text(d, parent_story=parent_s, since_milestone=since_s)
         out.append(
@@ -914,12 +1093,19 @@ def load_v5_timeline_events(conn: sqlite3.Connection) -> list[dict]:
                 "months": months,
                 "bound_assets_count": int(st["total"]),
                 "featured_count": int(st["featured"]),
-                "cover_asset_id": st["cover_asset_id"],
+                "cover_asset_id": cover_asset_id,
                 "device_filter": d["device_filter"],
                 "rendered_story": plain,
+                "child_story_ids": child_story_ids,
+                "child_count": len(child_story_ids),
+                "child_titles": child_titles,
+                "child_months": child_months,
+                "child_bound_assets_count": child_bound_assets_count,
+                "has_explicit_dates": has_explicit_dates,
             }
         )
 
+    out.sort(key=lambda x: (x["date_min"] or "9999", x["story_id"]))
     return out
 
 
@@ -1124,6 +1310,81 @@ def resolve_v5_story_candidates(
                 "media_type": _media_type_for_filename(fn_s),
                 "source": "window",
             }
+    elif has_assets and story["story_kind"] == "umbrella" and not (start_ts and end_ts):
+        # Roll up candidates from direct child stories for undated umbrellas only (never ongoing themes)
+        child_rows = conn.execute(
+            "SELECT story_id, start_utc, end_utc, anchor_utc FROM v5_stories WHERE parent_story_id = ?",
+            (story_id,),
+        ).fetchall()
+        if child_rows:
+            child_ids: list[int] = []
+            for c_sid, c_start_utc, c_end_utc, c_anchor_utc in child_rows:
+                child_ids.append(int(c_sid))
+                c_start = c_start_utc or c_anchor_utc
+                c_end = c_end_utc or c_start
+                if not (c_start and c_end):
+                    continue
+                for aid, fn, dt_u, cam, score in conn.execute(
+                    f"""
+                    SELECT asset_id, COALESCE(original_filename, ''), COALESCE(date_created_utc, ''),
+                           COALESCE(NULLIF(TRIM(resolved_camera_model), ''), carrier_device, ''),
+                           {score_sql_expr}
+                    FROM assets
+                    WHERE date_created_utc BETWEEN ? AND ?
+                      AND COALESCE(removed_from_source, 0) = 0
+                    ORDER BY date_created_utc ASC
+                    """,
+                    (c_start, c_end),
+                ).fetchall():
+                    aid_s = str(aid)
+                    if aid_s in bad_date_ids or aid_s in window_rows_by_aid:
+                        continue
+                    fn_s = str(fn or "")
+                    cam_s = str(cam or "Unknown").strip() or "Unknown"
+                    dt_s = str(dt_u or "")[:19]
+                    own_s = _resolve_owner_for_asset(owner_lookup, cam_s, dt_s)
+                    window_rows_by_aid[aid_s] = {
+                        "asset_id": aid_s,
+                        "original_filename": fn_s,
+                        "date_created_utc": dt_s,
+                        "camera_model": cam_s,
+                        "owner_name": own_s,
+                        "score_normalized": round(float(score or 0.0), 4),
+                        "media_type": _media_type_for_filename(fn_s),
+                        "source": "window",
+                    }
+            if child_ids and _table_exists(conn, "v5_story_assets"):
+                ph = ",".join("?" for _ in child_ids)
+                for aid, fn, dt_u, cam, score in conn.execute(
+                    f"""
+                    SELECT a.asset_id, COALESCE(a.original_filename, ''), COALESCE(a.date_created_utc, ''),
+                           COALESCE(NULLIF(TRIM(a.resolved_camera_model), ''), a.carrier_device, ''),
+                           {score_sql_expr}
+                    FROM v5_story_assets sa
+                    JOIN assets a ON a.asset_id = sa.asset_id
+                    WHERE sa.story_id IN ({ph})
+                      AND sa.binding_role != 'exclude'
+                      AND COALESCE(a.removed_from_source, 0) = 0
+                    """,
+                    child_ids,
+                ).fetchall():
+                    aid_s = str(aid)
+                    if aid_s in bad_date_ids or aid_s in window_rows_by_aid:
+                        continue
+                    fn_s = str(fn or "")
+                    cam_s = str(cam or "Unknown").strip() or "Unknown"
+                    dt_s = str(dt_u or "")[:19]
+                    own_s = _resolve_owner_for_asset(owner_lookup, cam_s, dt_s)
+                    window_rows_by_aid[aid_s] = {
+                        "asset_id": aid_s,
+                        "original_filename": fn_s,
+                        "date_created_utc": dt_s,
+                        "camera_model": cam_s,
+                        "owner_name": own_s,
+                        "score_normalized": round(float(score or 0.0), 4),
+                        "media_type": _media_type_for_filename(fn_s),
+                        "source": "window",
+                    }
 
     # Load metadata for explicit bindings outside the time window
     extra_aids = [aid for aid in bindings_by_aid if aid not in window_rows_by_aid]
@@ -1386,6 +1647,7 @@ def load_v5_range_preview_assets(
     end_utc: str = "",
     anchor_utc: str = "",
     limit: int = 120,
+    offset: int = 0,
 ) -> dict:
     """Return lightweight chronological asset thumbnails inside a raw UTC range (no deduplication)."""
     s_norm = normalize_utc_timestamp(start_utc, end_of_day=False)
@@ -1437,7 +1699,9 @@ def load_v5_range_preview_assets(
     else:
         score_expr = "0.0"
 
-    safe_limit = max(1, min(240, int(limit or 120)))
+    raw_limit = int(limit) if limit is not None else 120
+    safe_limit = 5000 if raw_limit <= 0 else max(1, min(5000, raw_limit))
+    safe_offset = max(0, int(offset or 0))
     has_ado = _table_exists(conn, "v5_asset_date_overrides")
     ado_join = "LEFT JOIN v5_asset_date_overrides ado ON ado.asset_id = a.asset_id" if has_ado else ""
     ado_filter = "AND COALESCE(ado.date_status, '') != 'incorrect_unknown'" if has_ado else ""
@@ -1472,7 +1736,27 @@ def load_v5_range_preview_assets(
 
     owner_lookup = _load_device_owner_lookup(conn)
     assets_out: list[dict] = []
+    day_counts: list[dict] = []
     if total > 0:
+        day_rows = conn.execute(
+            f"""
+            SELECT SUBSTR(a.date_created_utc, 1, 10) AS day_str, COUNT(*) AS cnt
+            FROM assets a
+            {ado_join}
+            WHERE a.date_created_utc BETWEEN ? AND ?
+              AND COALESCE(a.removed_from_source, 0) = 0
+              {ado_filter}
+            GROUP BY day_str
+            ORDER BY day_str ASC
+            """,
+            (eff_start, eff_end),
+        ).fetchall()
+        running_off = 0
+        for d_str, d_cnt in day_rows:
+            cnt_i = int(d_cnt or 0)
+            day_counts.append({"day": str(d_str or ""), "count": cnt_i, "first_offset": running_off})
+            running_off += cnt_i
+
         rows = conn.execute(
             f"""
             SELECT a.asset_id, COALESCE(a.original_filename, ''), COALESCE(a.date_created_utc, ''),
@@ -1484,9 +1768,9 @@ def load_v5_range_preview_assets(
               AND COALESCE(a.removed_from_source, 0) = 0
               {ado_filter}
             ORDER BY a.date_created_utc ASC, a.asset_id ASC
-            LIMIT ?
+            LIMIT ? OFFSET ?
             """,
-            (eff_start, eff_end, safe_limit),
+            (eff_start, eff_end, safe_limit, safe_offset),
         ).fetchall()
         for aid, fn, dt_u, cam, score in rows:
             fn_s = str(fn or "")
@@ -1512,9 +1796,13 @@ def load_v5_range_preview_assets(
         "end_utc": eff_end,
         "total": total,
         "shown": len(assets_out),
-        "truncated": total > len(assets_out),
+        "offset": safe_offset,
+        "limit": safe_limit,
+        "has_more": (safe_offset + len(assets_out)) < total,
+        "truncated": len(assets_out) < total,
         "bad_date_in_range_count": bad_date_in_range_count,
         "timestamp_spikes": timestamp_spikes,
+        "day_counts": day_counts,
         "assets": assets_out,
     }
 
@@ -1608,7 +1896,7 @@ def detect_timestamp_spikes_in_range(
     end_utc: str,
     min_count: int = 15,
 ) -> list[dict]:
-    """Detect exact `YYYY-MM-DD HH:MM` minutes with >= `min_count` active non-quarantined assets."""
+    """Detect exact `YYYY-MM-DD HH:MM:SS` timestamps with >= `min_count` active non-quarantined assets."""
     if not start_utc or not end_utc or not _table_exists(conn, "assets"):
         return []
     has_ado = _table_exists(conn, "v5_asset_date_overrides")
@@ -1619,7 +1907,7 @@ def detect_timestamp_spikes_in_range(
     try:
         spike_rows = conn.execute(
             f"""
-            SELECT SUBSTR(a.date_created_utc, 1, 16) AS min_utc,
+            SELECT SUBSTR(a.date_created_utc, 1, 19) AS sec_utc,
                    COUNT(*) AS cnt,
                    COUNT(DISTINCT COALESCE(NULLIF(TRIM(a.resolved_camera_model), ''), a.carrier_device, 'Unknown')) AS cam_cnt
             FROM assets a
@@ -1627,10 +1915,10 @@ def detect_timestamp_spikes_in_range(
             WHERE a.date_created_utc BETWEEN ? AND ?
               AND COALESCE(a.removed_from_source, 0) = 0
               {ado_filter}
-              AND LENGTH(TRIM(COALESCE(a.date_created_utc, ''))) >= 16
-            GROUP BY min_utc
+              AND LENGTH(TRIM(COALESCE(a.date_created_utc, ''))) >= 19
+            GROUP BY sec_utc
             HAVING cnt >= ?
-            ORDER BY cnt DESC, min_utc ASC
+            ORDER BY cnt DESC, sec_utc ASC
             LIMIT 10
             """,
             (start_utc, end_utc, safe_min),
@@ -1639,27 +1927,27 @@ def detect_timestamp_spikes_in_range(
         return []
 
     spikes: list[dict] = []
-    for min_utc, cnt, cam_cnt in spike_rows:
-        min_s = str(min_utc or "")
-        if not min_s:
+    for sec_utc, cnt, cam_cnt in spike_rows:
+        sec_s = str(sec_utc or "")
+        if not sec_s:
             continue
         member_rows = conn.execute(
             f"""
             SELECT a.asset_id, COALESCE(a.original_filename, '')
             FROM assets a
             {ado_join}
-            WHERE SUBSTR(a.date_created_utc, 1, 16) = ?
+            WHERE SUBSTR(a.date_created_utc, 1, 19) = ?
               AND COALESCE(a.removed_from_source, 0) = 0
               {ado_filter}
             ORDER BY a.original_filename ASC
             """,
-            (min_s,),
+            (sec_s,),
         ).fetchall()
         asset_ids = [str(r[0]) for r in member_rows if r[0]]
         sample_fns = [str(r[1]) for r in member_rows[:4] if r[1]]
         spikes.append(
             {
-                "minute_utc": min_s,
+                "minute_utc": sec_s,
                 "asset_count": int(cnt or len(asset_ids)),
                 "camera_count": int(cam_cnt or 0),
                 "sample_filenames": sample_fns,

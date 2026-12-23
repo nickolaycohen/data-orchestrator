@@ -37,6 +37,7 @@ import {
   scheduleHideV5EventHoverCard,
   setV5HoverCatalog,
   showV5EventHoverCard,
+  showV5EventHoverCardForList,
 } from './v5HoverPopover.ts';
 import { openV5StoryEditorModal } from './v5StoryModal.ts';
 
@@ -634,22 +635,33 @@ export function renderMediaTimelineChart(): void {
     if (ev.parent_story_id !== null && ev.parent_story_id > 0) {
       parentStoryIds.add(ev.parent_story_id);
     }
+    if ((ev.child_count || 0) > 0) {
+      parentStoryIds.add(ev.story_id);
+    }
+  });
+  const canopyStoryIds = new Set<number>();
+  mediaTimelineV5Events.forEach(ev => {
+    if (ev.story_kind === 'umbrella' || parentStoryIds.has(ev.story_id)) {
+      canopyStoryIds.add(ev.story_id);
+    }
   });
 
   const distinctV5Titles = new Set<string>();
   const bucketV5Stats = buckets.map(b => {
     const bucketV5 = getV5EventsForBucketLabel(b.label);
     const milestones = bucketV5.filter(e => e.story_kind === 'milestone');
-    const regularEvents = bucketV5.filter(e => e.story_kind !== 'milestone');
+    const umbrellas = bucketV5.filter(e => e.story_kind === 'umbrella');
+    const regularEvents = bucketV5.filter(e => e.story_kind !== 'milestone' && e.story_kind !== 'umbrella');
     const boundEvents = regularEvents.filter(
-      e => e.story_kind !== 'umbrella' && !parentStoryIds.has(e.story_id) && (e.bound_assets_count || 0) > 0
+      e => !canopyStoryIds.has(e.story_id) && (e.bound_assets_count || 0) > 0
     );
     const baseEvents = regularEvents.filter(
-      e => e.story_kind === 'umbrella' || parentStoryIds.has(e.story_id) || (e.bound_assets_count || 0) <= 0
+      e => !canopyStoryIds.has(e.story_id) && (e.bound_assets_count || 0) <= 0
     );
     const hasCatalog = mediaTimelineV5Events.length > 0;
     return {
       milestones,
+      umbrellas,
       regularEvents,
       boundEvents,
       baseEvents,
@@ -663,6 +675,7 @@ export function renderMediaTimelineChart(): void {
   const distinctEventIds = new Set<number>();
   const distinctBoundEventIds = new Set<number>();
   const distinctMilestoneIds = new Set<number>();
+  const distinctUmbrellaIds = new Set<number>();
   let fallbackV5Max = 0;
   let totalV5BoundAssets = 0;
   buckets.forEach((b, i) => {
@@ -671,6 +684,7 @@ export function renderMediaTimelineChart(): void {
     st.regularEvents.forEach(e => distinctEventIds.add(e.story_id));
     st.boundEvents.forEach(e => distinctBoundEventIds.add(e.story_id));
     st.milestones.forEach(e => distinctMilestoneIds.add(e.story_id));
+    st.umbrellas.forEach(e => distinctUmbrellaIds.add(e.story_id));
     if (st.boundEvCount > fallbackV5Max) fallbackV5Max = st.boundEvCount;
     totalV5BoundAssets += b.v5Assets;
   });
@@ -681,6 +695,7 @@ export function renderMediaTimelineChart(): void {
     ? distinctBoundEventIds.size
     : totalEventsInView;
   const totalMilestonesInView = distinctMilestoneIds.size;
+  const totalUmbrellasInView = distinctUmbrellaIds.size;
 
   const sumTotal = buckets.reduce((s, b) => s + b.total, 0);
   const sumEnriched = buckets.reduce((s, b) => s + b.enriched, 0);
@@ -710,11 +725,13 @@ export function renderMediaTimelineChart(): void {
   if (v5Pill) {
     const ongoingCnt = mediaTimelineOngoing.length;
     const parts = [`📖 v5: ${totalEventsInView.toLocaleString()}`];
+    if (totalUmbrellasInView > 0) parts.push(`☂️ ${totalUmbrellasInView}`);
     if (totalMilestonesInView > 0) parts.push(`🚩 ${totalMilestonesInView}`);
     if (ongoingCnt > 0) parts.push(`💫 ${ongoingCnt}`);
     v5Pill.textContent = parts.join(' · ');
     v5Pill.title = [
       `${totalEventsInView} v5 Event(s)`,
+      `${totalUmbrellasInView} Umbrella(s)`,
       `${totalMilestonesInView} Milestone(s)`,
       `${ongoingCnt} Ongoing story line(s)`,
       totalV5BoundAssets > 0 ? `${totalV5BoundAssets.toLocaleString()} bound assets` : '',
@@ -830,7 +847,165 @@ export function renderMediaTimelineChart(): void {
     });
   }
 
-  const v5Top = 12;
+  interface VisibleUmbrellaCanopy {
+    ev: TimelineV5EventSummary;
+    xStart: number;
+    xEnd: number;
+    startsBeforeView: boolean;
+    endsAfterView: boolean;
+    childNodes: Array<{ x: number; bucketIdx: number }>;
+    isDashedConstellation: boolean;
+    labelText: string;
+    lblX: number;
+    lblAnchor: 'start' | 'end';
+    lblLeft: number;
+    lblRight: number;
+    occStart: number;
+    occEnd: number;
+    row: number;
+  }
+
+  const visibleUmbrellas: VisibleUmbrellaCanopy[] = [];
+  if (n > 0 && canopyStoryIds.size > 0) {
+    const firstLabel = buckets[0].label;
+    const lastLabel = buckets[n - 1].label;
+    mediaTimelineV5Events.forEach(ev => {
+      if (!canopyStoryIds.has(ev.story_id) || !ev.date_min) return;
+      const dMinYm = ev.date_min.slice(0, 7);
+      const dMaxYm = (ev.date_max || ev.date_min).slice(0, 7);
+      const startKey = isYearMode ? dMinYm.slice(0, 4) : dMinYm;
+      const endKey = isYearMode ? dMaxYm.slice(0, 4) : dMaxYm;
+      if (startKey > lastLabel || endKey < firstLabel) return;
+
+      const startsBeforeView = startKey < firstLabel;
+      const endsAfterView = endKey > lastLabel;
+
+      let xStart = padL;
+      if (!startsBeforeView) {
+        const sIdx = buckets.findIndex(b => b.label >= startKey);
+        if (sIdx === -1) return;
+        const sx = padL + sIdx * colStep;
+        xStart = zoomYear ? sx + Math.floor((colStep - barW) / 2) : sx;
+      }
+
+      let xEnd = svgW - padR;
+      if (!endsAfterView) {
+        let eIdx = -1;
+        for (let i = n - 1; i >= 0; i--) {
+          if (buckets[i].label <= endKey) {
+            eIdx = i;
+            break;
+          }
+        }
+        if (eIdx === -1) return;
+        const ex = padL + eIdx * colStep;
+        xEnd = zoomYear ? ex + Math.floor((colStep + barW) / 2) : ex + colStep;
+      }
+
+      if (!startsBeforeView && !endsAfterView && xEnd - xStart < 16) {
+        const mid = (xStart + xEnd) / 2;
+        xStart = Math.max(padL, mid - 8);
+        xEnd = Math.min(svgW - padR, Math.max(xStart + 16, mid + 8));
+      }
+      xStart = Math.max(padL, xStart);
+      xEnd = Math.min(svgW - padR, Math.max(xStart + 10, xEnd));
+
+      const seenBuckets = new Set<number>();
+      const childNodes: Array<{ x: number; bucketIdx: number }> = [];
+      (ev.child_months || []).forEach(cm => {
+        const key = isYearMode ? cm.slice(0, 4) : cm;
+        const bIdx = buckets.findIndex(b => b.label === key);
+        if (bIdx >= 0 && !seenBuckets.has(bIdx)) {
+          seenBuckets.add(bIdx);
+          childNodes.push({ x: bucketCenterX(bIdx), bucketIdx: bIdx });
+        }
+      });
+      childNodes.sort((a, b) => a.x - b.x);
+
+      let spanMonths = 0;
+      if (dMinYm.length === 7 && dMaxYm.length === 7) {
+        const sy = Number(dMinYm.slice(0, 4));
+        const sm = Number(dMinYm.slice(5, 7));
+        const ey = Number(dMaxYm.slice(0, 4));
+        const em = Number(dMaxYm.slice(5, 7));
+        if (Number.isFinite(sy) && Number.isFinite(sm) && Number.isFinite(ey) && Number.isFinite(em)) {
+          spanMonths = (ey - sy) * 12 + (em - sm);
+        }
+      }
+      const isDashedConstellation = !ev.has_explicit_dates && spanMonths > 6 && childNodes.length >= 2;
+
+      const shortTitle = ev.title.length > 24 ? `${ev.title.slice(0, 23)}…` : ev.title;
+      const childBadge = (ev.child_count || 0) > 0 ? ` (${ev.child_count})` : '';
+      const labelText = `${ev.story_kind === 'umbrella' ? '☂️' : '📅'} ${shortTitle}${childBadge}`;
+      const estLabelW = Math.max(48, labelText.length * 5.2 + 8);
+      let lblAnchor: 'start' | 'end' = 'start';
+      let lblX = xStart;
+      let lblLeft = xStart;
+      let lblRight = xStart + estLabelW;
+      if (xEnd > svgW - padR - estLabelW - 8) {
+        lblAnchor = 'end';
+        lblX = xEnd;
+        lblLeft = Math.max(padL, xEnd - estLabelW);
+        lblRight = xEnd;
+      } else {
+        lblRight = Math.min(svgW - padR, xStart + estLabelW);
+      }
+
+      const occStart = Math.max(padL, Math.min(xStart, lblLeft) - 4);
+      const occEnd = Math.min(svgW - padR, Math.max(xEnd, lblRight) + 6);
+
+      visibleUmbrellas.push({
+        ev,
+        xStart,
+        xEnd,
+        startsBeforeView,
+        endsAfterView,
+        childNodes,
+        isDashedConstellation,
+        labelText,
+        lblX,
+        lblAnchor,
+        lblLeft,
+        lblRight,
+        occStart,
+        occEnd,
+        row: 0,
+      });
+    });
+  }
+
+  // Greedy row packing so overlapping canopy brackets never collide
+  visibleUmbrellas.sort((a, b) => {
+    if (a.xStart !== b.xStart) return a.xStart - b.xStart;
+    const spanDiff = (b.xEnd - b.xStart) - (a.xEnd - a.xStart);
+    if (spanDiff !== 0) return spanDiff;
+    return a.ev.story_id - b.ev.story_id;
+  });
+  const packedRows: Array<Array<{ occStart: number; occEnd: number }>> = [];
+  visibleUmbrellas.forEach(item => {
+    let assignedRow = -1;
+    for (let r = 0; r < packedRows.length; r++) {
+      const collides = packedRows[r].some(seg => !(item.occEnd < seg.occStart || item.occStart > seg.occEnd));
+      if (!collides) {
+        assignedRow = r;
+        break;
+      }
+    }
+    if (assignedRow === -1) {
+      assignedRow = packedRows.length;
+      packedRows.push([]);
+    }
+    item.row = assignedRow;
+    packedRows[assignedRow].push({ occStart: item.occStart, occEnd: item.occEnd });
+  });
+  const umbrellaRowCount = packedRows.length;
+
+  const umbrellaRowH = 18;
+  const umbrellaTop = 8;
+  const umbrellaH = umbrellaRowCount > 0 ? umbrellaRowCount * umbrellaRowH + 4 : 0;
+  const umbrellaBase = umbrellaTop + umbrellaH;
+
+  const v5Top = umbrellaH > 0 ? umbrellaBase + 6 : 12;
   const v5H = 34;
   const v5Base = v5Top + v5H;
 
@@ -839,7 +1014,7 @@ export function renderMediaTimelineChart(): void {
   const ongoingH = visibleOngoing.length > 0 ? visibleOngoing.length * ongoingRowH + 4 : 0;
   const ongoingBase = ongoingTop + ongoingH;
 
-  const featTop = ongoingH > 0 ? ongoingBase + 10 : 58;
+  const featTop = ongoingH > 0 ? ongoingBase + 10 : v5Base + 12;
   const featH = 40;
   const featBase = featTop + featH;
 
@@ -1024,8 +1199,100 @@ export function renderMediaTimelineChart(): void {
     );
   }).join('');
 
+  const umbrellaLaneHeaderSvg = umbrellaH > 0
+    ? `<text x="4" y="${umbrellaTop + 10}" fill="#60a5fa" font-size="8.6" font-family="ui-monospace, monospace">☂️ ${visibleUmbrellas.length}</text>` +
+      `<text x="4" y="${umbrellaBase - 2}" fill="#3b82f6" font-size="8" font-family="ui-monospace, monospace">Umbrellas</text>` +
+      `<line x1="${padL}" y1="${umbrellaBase}" x2="${svgW - padR}" y2="${umbrellaBase}" stroke="rgba(96,165,250,0.2)" stroke-width="1" />`
+    : '';
+
+  const umbrellaCanopiesSvg = visibleUmbrellas.map(item => {
+    const { ev, xStart, xEnd, startsBeforeView, endsAfterView, childNodes, isDashedConstellation, labelText, lblX, lblAnchor, lblLeft, lblRight, row } = item;
+    const isUmb = ev.story_kind === 'umbrella';
+    const color = isUmb ? '#60a5fa' : '#a78bfa';
+    const labelColor = isUmb ? '#bfdbfe' : '#ddd6fe';
+    const y = umbrellaTop + row * umbrellaRowH + 13;
+    const capH = 4;
+
+    const stemsSvg = childNodes
+      .map(cn => `<line class="tl-umb-stem" x1="${cn.x}" y1="${y}" x2="${cn.x}" y2="${v5Base}" stroke="${color}" stroke-width="1" stroke-dasharray="2,2" opacity="0.28" pointer-events="none" />`)
+      .join('');
+
+    const fillSvg = `<rect class="tl-umb-fill" x="${xStart}" y="${y}" width="${Math.max(4, xEnd - xStart)}" height="4" rx="1" fill="${color}" opacity="0.16" pointer-events="none" />`;
+
+    let bracketSvg = '';
+    if (isDashedConstellation) {
+      const leftTick = startsBeforeView
+        ? `<text x="${xStart + 1}" y="${y + 3}" fill="${color}" font-size="10" font-weight="700" font-family="ui-monospace, monospace">‹</text>`
+        : `<line x1="${xStart}" y1="${y - 1}" x2="${xStart}" y2="${y + capH}" stroke="${color}" stroke-width="1.6" />`;
+      const rightTick = endsAfterView
+        ? `<text x="${xEnd - 5}" y="${y + 3}" fill="${color}" font-size="10" font-weight="700" font-family="ui-monospace, monospace">›</text>`
+        : `<line x1="${xEnd}" y1="${y - 1}" x2="${xEnd}" y2="${y + capH}" stroke="${color}" stroke-width="1.6" />`;
+      bracketSvg =
+        `<line class="tl-umb-line" x1="${xStart}" y1="${y}" x2="${xEnd}" y2="${y}" stroke="${color}" stroke-width="1.7" stroke-dasharray="4,3" opacity="0.88" />` +
+        leftTick +
+        rightTick;
+    } else {
+      const dParts: string[] = [];
+      if (!startsBeforeView) {
+        dParts.push(`M ${xStart} ${y + capH} L ${xStart} ${y}`);
+      } else {
+        dParts.push(`M ${xStart} ${y}`);
+      }
+      dParts.push(`L ${xEnd} ${y}`);
+      if (!endsAfterView) {
+        dParts.push(`L ${xEnd} ${y + capH}`);
+      }
+      const leftClip = startsBeforeView
+        ? `<text x="${xStart + 1}" y="${y + 3}" fill="${color}" font-size="10" font-weight="700" font-family="ui-monospace, monospace">‹</text>`
+        : '';
+      const rightClip = endsAfterView
+        ? `<text x="${xEnd - 5}" y="${y + 3}" fill="${color}" font-size="10" font-weight="700" font-family="ui-monospace, monospace">›</text>`
+        : '';
+      bracketSvg =
+        `<path class="tl-umb-line" d="${dParts.join(' ')}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" opacity="0.9" />` +
+        leftClip +
+        rightClip;
+    }
+
+    const dotsSvg = childNodes
+      .map(cn => `<circle cx="${cn.x}" cy="${y}" r="2.6" fill="#f8fafc" stroke="${color}" stroke-width="1.3" pointer-events="none" />`)
+      .join('');
+
+    const hitX = Math.max(padL, Math.min(xStart, lblLeft) - 2);
+    const hitW = Math.max(16, Math.min(svgW - padR, Math.max(xEnd, lblRight) + 2) - hitX);
+    const childIdxsAttr = childNodes.map(cn => cn.bucketIdx).join(',');
+    const dateRange = ev.date_max && ev.date_max !== ev.date_min ? `${ev.date_min}..${ev.date_max}` : ev.date_min;
+    const tipParts = [
+      `${isUmb ? '☂️' : '📅'} ${ev.title}`,
+      dateRange,
+      (ev.child_count || 0) > 0 ? `${ev.child_count} child event${ev.child_count === 1 ? '' : 's'}` : '',
+      (ev.child_bound_assets_count || 0) > 0
+        ? `${ev.child_bound_assets_count} bound in children`
+        : ev.bound_assets_count > 0
+          ? `${ev.bound_assets_count} bound`
+          : '',
+      isDashedConstellation ? 'multi-year span' : '',
+      'Click canopy to preview assets',
+    ].filter(Boolean);
+    const tip = tipParts.join(' · ');
+
+    return (
+      `<g class="tl-umbrella-canopy" data-sid="${ev.story_id}" data-child-idxs="${escapeHtml(childIdxsAttr)}" data-tip="${escapeHtml(tip)}" style="cursor: pointer;">` +
+        `<title>${escapeHtml(tip)}</title>` +
+        stemsSvg +
+        fillSvg +
+        bracketSvg +
+        dotsSvg +
+        `<text x="${lblX}" y="${y - 3}" text-anchor="${lblAnchor}" fill="${labelColor}" font-size="8.4" font-weight="600" font-family="ui-monospace, monospace" style="paint-order: stroke; stroke: rgba(15,23,42,0.92); stroke-width: 3px;" pointer-events="none">${escapeHtml(labelText)}</text>` +
+        `<rect x="${hitX}" y="${y - 12}" width="${hitW}" height="18" fill="transparent" />` +
+      `</g>`
+    );
+  }).join('');
+
   chartEl.innerHTML = `
     <svg width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" style="display: block; min-width: 100%; user-select: none;">
+      ${umbrellaLaneHeaderSvg}
+
       <text x="4" y="${v5Top + 8}" font-size="8.6" font-family="ui-monospace, monospace"><tspan fill="#e879f9">▮${totalBoundEventsInView > 0 ? maxV5Bound.toLocaleString() : '0'}</tspan>${totalMilestonesInView > 0 ? `<tspan fill="#fbbf24"> ◆${totalMilestonesInView}</tspan>` : ''}</text>
       <text x="4" y="${v5Base - 2}" fill="#a21caf" font-size="8.2" font-family="ui-monospace, monospace">v5 Events</text>
       <line x1="${padL}" y1="${v5Base}" x2="${svgW - padR}" y2="${v5Base}" stroke="rgba(232,121,249,0.32)" stroke-width="1" />
@@ -1053,9 +1320,86 @@ export function renderMediaTimelineChart(): void {
       ${ticksSvg.join('')}
       ${barsSvg.join('')}
       ${v5EventHitsSvg.join('')}
+      ${umbrellaCanopiesSvg}
       ${ongoingLinesSvg}
     </svg>
   `;
+
+  chartEl.querySelectorAll<SVGGElement>('.tl-umbrella-canopy').forEach(ug => {
+    const sid = Number(ug.dataset.sid || '0');
+    const ev = mediaTimelineV5Events.find(x => x.story_id === sid);
+    if (!ev) return;
+    const childIdxs = (ug.dataset.childIdxs || '')
+      .split(',')
+      .map(s => s.trim())
+      .filter(Boolean);
+
+    ug.addEventListener('mousedown', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+    });
+    ug.addEventListener('mouseenter', () => {
+      if (mainDragState) return;
+      cancelHideV5EventHoverCard();
+      ug.querySelectorAll('.tl-umb-line').forEach(el => {
+        el.setAttribute('opacity', '1');
+        el.setAttribute('stroke-width', '2.5');
+      });
+      ug.querySelectorAll('.tl-umb-fill').forEach(el => {
+        el.setAttribute('opacity', '0.32');
+      });
+      ug.querySelectorAll('.tl-umb-stem').forEach(el => {
+        el.setAttribute('opacity', '0.88');
+      });
+      childIdxs.forEach(cIdx => {
+        const colG = chartEl.querySelector<SVGGElement>(`.tl-col[data-idx="${cIdx}"]`);
+        colG?.querySelectorAll('rect.tl-bar-v5').forEach(r => {
+          r.setAttribute('opacity', '1');
+          r.setAttribute('stroke', '#f8fafc');
+          r.setAttribute('stroke-width', '0.8');
+        });
+      });
+      if (readoutEl) {
+        const tip = ug.dataset.tip || '';
+        readoutEl.textContent = tip;
+        readoutEl.title = tip;
+        readoutEl.style.color = '#93c5fd';
+      }
+      showV5EventHoverCardForList(`umb:${ev.story_id}`, [ev], ev.date_min.slice(0, 7), ug.getBoundingClientRect());
+    });
+    ug.addEventListener('mouseleave', () => {
+      const isDashed = ug.querySelector('.tl-umb-line')?.getAttribute('stroke-dasharray');
+      ug.querySelectorAll('.tl-umb-line').forEach(el => {
+        el.setAttribute('opacity', isDashed ? '0.88' : '0.9');
+        el.setAttribute('stroke-width', isDashed ? '1.7' : '1.8');
+      });
+      ug.querySelectorAll('.tl-umb-fill').forEach(el => {
+        el.setAttribute('opacity', '0.16');
+      });
+      ug.querySelectorAll('.tl-umb-stem').forEach(el => {
+        el.setAttribute('opacity', '0.28');
+      });
+      childIdxs.forEach(cIdx => {
+        const colG = chartEl.querySelector<SVGGElement>(`.tl-col[data-idx="${cIdx}"]`);
+        const keepBright = colG?.dataset.selected === '1';
+        colG?.querySelectorAll('rect.tl-bar-v5').forEach(r => {
+          r.setAttribute('opacity', keepBright ? '1' : '0.92');
+          r.removeAttribute('stroke');
+          r.removeAttribute('stroke-width');
+        });
+      });
+      scheduleHideV5EventHoverCard(260);
+    });
+    ug.addEventListener('click', (e) => {
+      e.stopPropagation();
+      hideV5EventHoverCard();
+      selectV5EventForPreview(ev.story_id, true);
+      applyExactDateRange(ev.date_min, ev.date_max || ev.date_min, false);
+      window.setTimeout(() => {
+        document.getElementById('tl-v5-event-preview-host')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 160);
+    });
+  });
 
   chartEl.querySelectorAll<SVGGElement>('.tl-v5-event-hit').forEach(hitEl => {
     const idx = Number(hitEl.dataset.idx || '0');

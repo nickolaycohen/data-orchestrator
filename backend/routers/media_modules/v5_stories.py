@@ -241,6 +241,7 @@ def get_v5_range_preview(
     end_utc: str = "",
     anchor_utc: str = "",
     limit: int = 120,
+    offset: int = 0,
 ):
     """Lightweight chronological thumbnail preview for assets inside the selected UTC range (no dedup)."""
     conn, err = _open_rw_conn()
@@ -253,6 +254,7 @@ def get_v5_range_preview(
             end_utc=end_utc,
             anchor_utc=anchor_utc,
             limit=limit,
+            offset=offset,
         )
     except Exception as exc:
         return {"ok": False, "error": str(exc)}

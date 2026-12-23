@@ -18,6 +18,7 @@ import {
 let rangePreviewAbort: AbortController | null = null;
 let rangePreviewTimer: ReturnType<typeof setTimeout> | null = null;
 let rangePreviewLimit = 120;
+let rangePreviewOffset = 0;
 let lastRangeKey = '';
 
 export function cancelRangePreviewFetch(): void {
@@ -29,6 +30,7 @@ export function cancelRangePreviewFetch(): void {
   rangePreviewAbort = null;
   lastRangeKey = '';
   rangePreviewLimit = 120;
+  rangePreviewOffset = 0;
 }
 
 function scheduleRangePreviewFetch(
@@ -67,6 +69,7 @@ function scheduleRangePreviewFetch(
   if (rangeKey !== lastRangeKey) {
     lastRangeKey = rangeKey;
     rangePreviewLimit = 120;
+    rangePreviewOffset = 0;
   }
 
   const runFetch = async () => {
@@ -86,6 +89,7 @@ function scheduleRangePreviewFetch(
         end_utc: endVal,
         anchor_utc: anchorVal,
         limit: String(rangePreviewLimit),
+        offset: String(rangePreviewOffset),
       });
       const res = await fetch(`/api/media/v5/range-preview?${qs.toString()}`, {
         signal: ctrl.signal,
@@ -117,19 +121,50 @@ function scheduleRangePreviewFetch(
       const effE = (data.end_utc || '').slice(0, 16);
       const sameDay = Boolean(data.start_utc && data.end_utc && data.start_utc.slice(0, 10) === data.end_utc.slice(0, 10));
       const rangeLabel = sameDay ? `${data.start_utc!.slice(0, 10)} ${data.start_utc!.slice(11, 16)}..${data.end_utc!.slice(11, 16)}` : `${effS}..${effE}`;
-      const countLabel = data.truncated
-        ? `showing ${data.shown} of ${data.total.toLocaleString()}`
-        : `${data.total.toLocaleString()} asset${data.total === 1 ? '' : 's'}`;
-      const loadMoreBtn =
-        data.truncated && rangePreviewLimit < 240
-          ? `<button type="button" class="btn btn-xs btn-outline" id="v5-range-prev-load-more">Load 240</button>`
-          : '';
+      const viewStart = data.offset ?? rangePreviewOffset;
+      const viewEnd = viewStart + data.shown;
+      const countLabel = data.shown >= data.total
+        ? `${data.total.toLocaleString()} asset${data.total === 1 ? '' : 's'}`
+        : `showing ${(viewStart + 1).toLocaleString()}–${viewEnd.toLocaleString()} of ${data.total.toLocaleString()}`;
+      const canPrev = viewStart > 0;
+      const canNext = Boolean(data.has_more ?? viewEnd < data.total);
+      const loadAllTarget = Math.min(5000, data.total);
+      const controlsHtml = data.total > data.shown
+        ? `
+          <div style="display: inline-flex; align-items: center; gap: 0.25rem; flex-wrap: wrap;">
+            <button type="button" class="btn btn-xs btn-outline" id="v5-range-prev-page-back" ${canPrev ? '' : 'disabled'}>‹ Prev</button>
+            <button type="button" class="btn btn-xs btn-outline" id="v5-range-prev-page-next" ${canNext ? '' : 'disabled'}>Next ›</button>
+            ${rangePreviewOffset + rangePreviewLimit < data.total ? `<button type="button" class="btn btn-xs btn-outline" id="v5-range-prev-load-more">+240</button>` : ''}
+            <button type="button" class="btn btn-xs btn-purple" id="v5-range-prev-load-all" title="Load ${loadAllTarget === data.total ? 'all' : 'first'} ${loadAllTarget.toLocaleString()} assets in this range">Load ${loadAllTarget === data.total ? `All (${data.total.toLocaleString()})` : loadAllTarget.toLocaleString()}</button>
+          </div>
+        `
+        : '';
+
+      const dayCounts = data.day_counts || [];
+      const dayJumpHtml = dayCounts.length > 1
+        ? `
+          <div style="display: flex; align-items: center; gap: 0.25rem; overflow-x: auto; padding-bottom: 2px;">
+            <span class="font-mono text-muted" style="font-size: 0.6rem; flex-shrink: 0;">DAYS:</span>
+            ${dayCounts
+              .map(dc => {
+                const inView = dc.first_offset < viewEnd && dc.first_offset + dc.count > viewStart;
+                const shortD = (dc.day || '').slice(5, 10) || dc.day;
+                return `<button type="button" class="btn btn-xs ${inView ? 'btn-cyan' : 'btn-outline'} v5-range-day-jump" data-offset="${dc.first_offset}" style="font-size: 0.59rem; padding: 0.08rem 0.34rem; flex-shrink: 0;" title="Jump to ${escapeHtml(dc.day)} (${dc.count.toLocaleString()} assets)">${escapeHtml(shortD)} (${dc.count.toLocaleString()})</button>`;
+              })
+              .join('')}
+          </div>
+        `
+        : '';
 
       const spikes = data.timestamp_spikes || [];
+      const totalSpikeAssets = spikes.reduce((acc, sp) => acc + (sp.asset_count || 0), 0);
       const badDateHidden = data.bad_date_in_range_count || 0;
+      const spikesTogglePill = spikes.length
+        ? `<button type="button" class="btn btn-xs btn-amber" id="v5-range-spikes-toggle" style="font-size: 0.6rem; padding: 0.08rem 0.36rem;" title="Inspect exact-second timestamp spikes (likely bulk copy/corrupt dates)">⚠️ ${spikes.length} spike${spikes.length === 1 ? '' : 's'} (${totalSpikeAssets.toLocaleString()}) ▾</button>`
+        : '';
       const spikesHtml = spikes.length
         ? `
-          <div style="padding: 0.42rem 0.55rem; border-radius: 5px; background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(251, 191, 36, 0.42); display: flex; flex-direction: column; gap: 0.3rem;">
+          <div id="v5-range-spikes-panel" style="display: none; padding: 0.42rem 0.55rem; border-radius: 5px; background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(251, 191, 36, 0.42); flex-direction: column; gap: 0.3rem;">
             ${spikes
               .map(
                 (sp, i) => `
@@ -176,21 +211,32 @@ function scheduleRangePreviewFetch(
 
       target.innerHTML = `
         <div style="padding: 0.5rem 0.6rem; border-radius: 6px; background: rgba(2, 6, 23, 0.42); border: 1px solid rgba(148, 163, 184, 0.22); display: flex; flex-direction: column; gap: 0.4rem;">
-          ${spikesHtml}
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.45rem; flex-wrap: wrap;">
             <div style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap;">
               <span class="font-mono" style="font-size: 0.69rem; font-weight: 600; color: #e2e8f0;">🖼️ Assets in Selected Range</span>
               <span class="badge badge-xs badge-purple font-mono">${escapeHtml(countLabel)}</span>
               <span class="badge badge-xs badge-outline font-mono" style="font-size: 0.59rem;">${escapeHtml(rangeLabel)} UTC</span>
+              ${spikesTogglePill}
               ${badDateBadge}
             </div>
-            ${loadMoreBtn}
+            ${controlsHtml}
           </div>
-          <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 0.3rem; max-height: 200px; overflow-y: auto; padding-right: 2px;">
+          ${spikesHtml}
+          ${dayJumpHtml}
+          <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 0.3rem; max-height: ${data.shown > 240 ? '280px' : '200px'}; overflow-y: auto; padding-right: 2px;">
             ${thumbsHtml}
           </div>
         </div>
       `;
+
+      document.getElementById('v5-range-spikes-toggle')?.addEventListener('click', () => {
+        const panel = document.getElementById('v5-range-spikes-panel');
+        const btn = document.getElementById('v5-range-spikes-toggle');
+        if (!panel || !btn) return;
+        const isOpen = panel.style.display === 'flex';
+        panel.style.display = isOpen ? 'none' : 'flex';
+        btn.textContent = `⚠️ ${spikes.length} spike${spikes.length === 1 ? '' : 's'} (${totalSpikeAssets.toLocaleString()}) ${isOpen ? '▾' : '▴'}`;
+      });
 
       target.querySelectorAll<HTMLButtonElement>('.v5-range-mark-spike').forEach(btn => {
         btn.addEventListener('click', async () => {
@@ -227,9 +273,30 @@ function scheduleRangePreviewFetch(
         });
       });
 
-      document.getElementById('v5-range-prev-load-more')?.addEventListener('click', () => {
-        rangePreviewLimit = 240;
+      document.getElementById('v5-range-prev-page-back')?.addEventListener('click', () => {
+        rangePreviewOffset = Math.max(0, rangePreviewOffset - rangePreviewLimit);
         scheduleRangePreviewFetch(dr, initialAssetId, true);
+      });
+      document.getElementById('v5-range-prev-page-next')?.addEventListener('click', () => {
+        rangePreviewOffset = rangePreviewOffset + rangePreviewLimit;
+        scheduleRangePreviewFetch(dr, initialAssetId, true);
+      });
+      document.getElementById('v5-range-prev-load-more')?.addEventListener('click', () => {
+        rangePreviewLimit = Math.min(5000, rangePreviewLimit + 240);
+        scheduleRangePreviewFetch(dr, initialAssetId, true);
+      });
+      document.getElementById('v5-range-prev-load-all')?.addEventListener('click', () => {
+        rangePreviewOffset = 0;
+        rangePreviewLimit = Math.min(5000, Math.max(120, data.total));
+        scheduleRangePreviewFetch(dr, initialAssetId, true);
+      });
+      target.querySelectorAll<HTMLButtonElement>('.v5-range-day-jump').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const nextOff = Number(btn.dataset.offset || '0');
+          if (Number.isNaN(nextOff)) return;
+          rangePreviewOffset = nextOff;
+          scheduleRangePreviewFetch(dr, initialAssetId, true);
+        });
       });
 
       const allIds = data.assets.map(x => x.asset_id);

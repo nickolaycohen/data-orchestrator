@@ -938,12 +938,32 @@ class TestV5Stories(unittest.TestCase):
             self.assertEqual(anc["total"], 1)
             self.assertEqual(anc["assets"][0]["asset_id"], "R5")
 
-            # Single start_utc expands to full UTC day & limit truncates accurately
-            trunc = load_v5_range_preview_assets(conn, start_utc="2014-01-05", limit=2)
+            # Single start_utc expands to full UTC day & limit/offset paginate accurately
+            trunc = load_v5_range_preview_assets(conn, start_utc="2014-01-05", limit=2, offset=0)
             self.assertEqual(trunc["total"], 3)
             self.assertEqual(trunc["shown"], 2)
+            self.assertEqual(trunc["offset"], 0)
+            self.assertTrue(trunc["has_more"])
             self.assertTrue(trunc["truncated"])
             self.assertEqual([a["asset_id"] for a in trunc["assets"]], ["R1", "R2"])
+
+            page2 = load_v5_range_preview_assets(conn, start_utc="2014-01-05", limit=2, offset=2)
+            self.assertEqual(page2["shown"], 1)
+            self.assertFalse(page2["has_more"])
+            self.assertEqual([a["asset_id"] for a in page2["assets"]], ["R3"])
+
+            # limit=0 loads all assets across multiple days with accurate day_counts
+            multi = load_v5_range_preview_assets(conn, "2014-01-05", "2014-01-06", limit=0)
+            self.assertEqual(multi["total"], 4)
+            self.assertEqual(multi["shown"], 4)
+            self.assertFalse(multi["truncated"])
+            self.assertEqual(
+                multi["day_counts"],
+                [
+                    {"day": "2014-01-05", "count": 3, "first_offset": 0},
+                    {"day": "2014-01-06", "count": 1, "first_offset": 3},
+                ],
+            )
         finally:
             conn.close()
 
@@ -1273,11 +1293,14 @@ class TestBadDateQuarantine(unittest.TestCase):
                 )
                 """
             )
-            # 16 assets sharing exact minute 2014-01-05 00:15 + 1 explicit bound + 1 normal asset
+            # 16 assets sharing exact second 2014-01-05 00:15:10 + 18 normal burst assets (3/sec across 6s) + 1 normal asset
             rows = [
                 (f"SP{i:02d}", f"Scan_{i:02d}.jpg", "2014-01-05 00:15:10", "NIKON 1 J1" if i % 2 else "DSC-T300", "", 0.80, 0)
                 for i in range(16)
             ]
+            for sec in range(6):
+                for j in range(3):
+                    rows.append((f"BR{sec}_{j}", f"Burst_{sec}_{j}.heic", f"2014-01-05 14:20:{sec:02d}", "iPhone", "", 0.72, 0))
             rows.append(("OK1", "Real.jpg", "2014-01-05 12:00:00", "iPhone", "", 0.75, 0))
             conn.executemany("INSERT INTO assets VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
             conn.execute(
@@ -1293,7 +1316,7 @@ class TestBadDateQuarantine(unittest.TestCase):
 
             spikes = detect_timestamp_spikes_in_range(conn, "2014-01-05 00:00:00", "2014-01-05 23:59:59", min_count=15)
             self.assertEqual(len(spikes), 1)
-            self.assertEqual(spikes[0]["minute_utc"], "2014-01-05 00:15")
+            self.assertEqual(spikes[0]["minute_utc"], "2014-01-05 00:15:10")
             self.assertEqual(spikes[0]["asset_count"], 16)
             self.assertEqual(spikes[0]["camera_count"], 2)
 
@@ -1302,33 +1325,201 @@ class TestBadDateQuarantine(unittest.TestCase):
                 conn,
                 spikes[0]["asset_ids"],
                 date_status="incorrect_unknown",
-                reason="Timestamp spike 2014-01-05 00:15",
+                reason="Timestamp spike 2014-01-05 00:15:10",
             )
             self.assertTrue(m_res["ok"])
             self.assertEqual(m_res["updated_count"], 16)
             self.assertEqual(len(load_bad_date_overrides_map(conn)), 16)
 
-            # Spike disappears, range preview shows only OK1 + bad_date_in_range_count=16
+            # Spike disappears, range preview shows OK1 + 18 burst assets (total=19) + bad_date_in_range_count=16
             self.assertEqual(
                 detect_timestamp_spikes_in_range(conn, "2014-01-05 00:00:00", "2014-01-05 23:59:59", min_count=15),
                 [],
             )
             prev = load_v5_range_preview_assets(conn, "2014-01-05 00:00:00", "2014-01-05 23:59:59")
-            self.assertEqual(prev["total"], 1)
+            self.assertEqual(prev["total"], 19)
             self.assertEqual(prev["bad_date_in_range_count"], 16)
-            self.assertEqual([a["asset_id"] for a in prev["assets"]], ["OK1"])
+            self.assertIn("OK1", [a["asset_id"] for a in prev["assets"]])
+            self.assertNotIn("SP01", [a["asset_id"] for a in prev["assets"]])
 
-            # v5 event candidates hide SP01..SP15 but keep explicitly bound SP00 + OK1
+            # v5 event candidates hide SP01..SP15 but keep explicitly bound SP00 + OK1 + 18 burst assets
             cands = resolve_v5_story_candidates(conn, 1, sort_by="score")
-            self.assertEqual(sorted(c["asset_id"] for c in cands["candidates"]), ["OK1", "SP00"])
+            cand_ids = {c["asset_id"] for c in cands["candidates"]}
+            self.assertIn("OK1", cand_ids)
+            self.assertIn("SP00", cand_ids)
+            self.assertNotIn("SP01", cand_ids)
+            self.assertEqual(len(cand_ids), 20)
 
             # Clear 1 override restores it
             c_res = clear_assets_date_override(conn, ["SP01"])
             self.assertEqual(c_res["cleared_count"], 1)
             self.assertEqual(len(load_bad_date_overrides_map(conn)), 15)
             prev2 = load_v5_range_preview_assets(conn, "2014-01-05 00:00:00", "2014-01-05 23:59:59")
-            self.assertEqual(prev2["total"], 2)
+            self.assertEqual(prev2["total"], 20)
             self.assertEqual(prev2["bad_date_in_range_count"], 15)
+        finally:
+            conn.close()
+
+    def test_v5_umbrella_timeline_and_candidate_rollup(self) -> None:
+        from backend.routers.media_modules.v5_story_queries import mark_assets_date_override
+
+        conn = sqlite3.connect(":memory:")
+        try:
+            ensure_v5_story_tables(conn)
+            conn.execute(
+                """
+                CREATE TABLE assets (
+                    asset_id TEXT PRIMARY KEY,
+                    original_filename TEXT,
+                    date_created_utc TEXT,
+                    resolved_camera_model TEXT,
+                    carrier_device TEXT,
+                    aesthetic_score REAL,
+                    removed_from_source INTEGER DEFAULT 0
+                )
+                """
+            )
+            conn.executemany(
+                "INSERT INTO assets VALUES (?, ?, ?, ?, '', ?, 0)",
+                [
+                    ("a_feb", "FEB.HEIC", "2026-02-14 15:00:00", "iPhone", 0.85),
+                    ("a_mar", "MAR.HEIC", "2026-03-21 12:00:00", "iPhone", 0.80),
+                    ("a_bad", "BAD.HEIC", "2026-02-15 09:00:00", "iPhone", 0.75),
+                    ("a_out", "OUT.HEIC", "2026-05-01 10:00:00", "iPhone", 0.90),
+                    ("a_par", "PAR.HEIC", "2026-07-10 10:00:00", "iPhone", 0.88),
+                ],
+            )
+            # Mark a_bad as incorrect_unknown so candidate rollup excludes it
+            mark_assets_date_override(conn, ["a_bad"], date_status="incorrect_unknown", reason="Wrong date")
+
+            # Undated umbrella with 2 child events across 2026-02 and 2026-03
+            conn.execute(
+                """
+                INSERT INTO v5_stories (story_id, title, story_kind, timeline_significance, start_utc, end_utc)
+                VALUES (10, 'Canada 2026', 'umbrella', 'high', NULL, NULL)
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO v5_stories (story_id, parent_story_id, title, story_kind, timeline_significance, start_utc, end_utc)
+                VALUES (11, 10, 'Mont Tremblant Feb', 'event', 'high', '2026-02-14 00:00:00', '2026-02-15 23:59:59')
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO v5_stories (story_id, parent_story_id, title, story_kind, timeline_significance, start_utc, end_utc)
+                VALUES (12, 10, 'Mont Tremblant Mar', 'event', 'high', '2026-03-20 00:00:00', '2026-03-21 23:59:59')
+                """
+            )
+            conn.execute("INSERT INTO v5_story_assets (story_id, asset_id, binding_role) VALUES (11, 'a_feb', 'featured')")
+            conn.execute("INSERT INTO v5_story_assets (story_id, asset_id, binding_role) VALUES (12, 'a_mar', 'featured')")
+            # Also bind an out-of-window asset directly to child 12 to verify child-binding rollup
+            conn.execute("INSERT INTO v5_story_assets (story_id, asset_id, binding_role) VALUES (12, 'a_out', 'curated')")
+
+            # Undated empty umbrella with no children and no bound assets -> must be omitted
+            conn.execute(
+                """
+                INSERT INTO v5_stories (story_id, title, story_kind, timeline_significance, start_utc, end_utc)
+                VALUES (13, 'Empty Umbrella', 'umbrella', 'high', NULL, NULL)
+                """
+            )
+
+            # Dated parent event with a child event
+            conn.execute(
+                """
+                INSERT INTO v5_stories (story_id, title, story_kind, timeline_significance, start_utc, end_utc)
+                VALUES (20, 'Summer 2026', 'event', 'high', '2026-06-17 00:00:00', '2026-07-22 23:59:59')
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO v5_stories (story_id, parent_story_id, title, story_kind, timeline_significance, start_utc, end_utc)
+                VALUES (21, 20, 'Flight Home', 'event', 'high', '2026-07-21 00:00:00', '2026-07-22 23:59:59')
+                """
+            )
+            conn.execute("INSERT INTO v5_story_assets (story_id, asset_id, binding_role) VALUES (21, 'a_par', 'featured')")
+
+            events = load_v5_timeline_events(conn)
+            by_id = {e["story_id"]: e for e in events}
+
+            # Empty undated umbrella omitted
+            self.assertNotIn(13, by_id)
+
+            # Canada 2026 derived dates & child metadata
+            can = by_id[10]
+            self.assertFalse(can["has_explicit_dates"])
+            self.assertEqual(can["date_min"], "2026-02-14")
+            self.assertEqual(can["date_max"], "2026-03-21")
+            self.assertEqual(can["months"], ["2026-02", "2026-03"])
+            self.assertEqual(can["child_count"], 2)
+            self.assertEqual(can["child_story_ids"], [11, 12])
+            self.assertEqual(can["child_months"], ["2026-02", "2026-03"])
+            self.assertEqual(can["child_bound_assets_count"], 3)
+            self.assertEqual(can["cover_asset_id"], "a_feb")
+
+            # Dated parent event preserves explicit dates & counts child
+            par = by_id[20]
+            self.assertTrue(par["has_explicit_dates"])
+            self.assertEqual(par["date_min"], "2026-06-17")
+            self.assertEqual(par["date_max"], "2026-07-22")
+            self.assertEqual(par["child_count"], 1)
+            self.assertEqual(par["child_story_ids"], [21])
+            self.assertEqual(par["cover_asset_id"], "a_par")
+
+            # Candidate rollup on undated umbrella includes child windows + child bindings, excludes bad-date asset
+            cands = resolve_v5_story_candidates(conn, 10, sort_by="score")
+            self.assertTrue(cands["ok"])
+            cand_ids = {c["asset_id"] for c in cands["candidates"]}
+            self.assertEqual(cand_ids, {"a_feb", "a_mar", "a_out"})
+            self.assertNotIn("a_bad", cand_ids)
+
+            # Ongoing theme with a dated child event must NOT roll up child window assets
+            conn.execute(
+                """
+                INSERT INTO v5_stories (story_id, title, story_kind, timeline_significance, start_utc, end_utc)
+                VALUES (30, 'Fishing Theme', 'theme', 'low', NULL, NULL)
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO v5_stories (story_id, parent_story_id, title, story_kind, timeline_significance, start_utc, end_utc)
+                VALUES (31, 30, 'Inlet Trip', 'event', 'high', '2026-05-01 00:00:00', '2026-05-01 23:59:59')
+                """
+            )
+            conn.execute("INSERT INTO v5_story_assets (story_id, asset_id, binding_role) VALUES (30, 'a_par', 'featured')")
+            theme_cands = resolve_v5_story_candidates(conn, 30, sort_by="score")
+            self.assertTrue(theme_cands["ok"])
+            self.assertEqual({c["asset_id"] for c in theme_cands["candidates"]}, {"a_par"})
+
+            # Undated event with 1 bound asset falls back to bound asset date; empty undated event is omitted
+            conn.execute("INSERT INTO assets VALUES ('a_nh', 'IMG_8970.HEIC', '2023-05-07 00:08:41', 'iPhone', '', 0.77, 0)")
+            conn.execute(
+                """
+                INSERT INTO v5_stories (story_id, title, story_kind, timeline_significance, start_utc, end_utc)
+                VALUES (40, 'New Hope', 'event', 'high', NULL, NULL)
+                """
+            )
+            conn.execute("INSERT INTO v5_story_assets (story_id, asset_id, binding_role) VALUES (40, 'a_nh', 'example')")
+            conn.execute(
+                """
+                INSERT INTO v5_stories (story_id, title, story_kind, timeline_significance, start_utc, end_utc)
+                VALUES (41, 'Empty Undated Event', 'event', 'high', NULL, NULL)
+                """
+            )
+
+            events2 = {e["story_id"]: e for e in load_v5_timeline_events(conn)}
+            self.assertNotIn(41, events2)
+            nh = events2[40]
+            self.assertFalse(nh["has_explicit_dates"])
+            self.assertEqual(nh["date_min"], "2023-05-07")
+            self.assertEqual(nh["date_max"], "2023-05-07")
+            self.assertEqual(nh["months"], ["2023-05"])
+            self.assertEqual(nh["bound_assets_count"], 1)
+
+            monthly2 = load_v5_monthly_event_counts(conn)
+            self.assertIn("2023-05", monthly2)
+            self.assertEqual(monthly2["2023-05"]["v5_events"], 1)
+            self.assertIn("New Hope", monthly2["2023-05"]["v5_titles"])
         finally:
             conn.close()
 

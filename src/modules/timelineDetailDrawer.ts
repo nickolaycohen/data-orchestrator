@@ -66,6 +66,7 @@ let activePopupAnchorPct = 50;
 let clusterGapHours = 0; // 0 = Auto
 let clusterFilter: 'all' | 'unassigned' | 'assigned' = 'all';
 let clustersSectionExpanded = false;
+let spikesPanelExpanded = false;
 let clustersCardsExpanded = false;
 let activePopupClusterId: string | null = null;
 let activePopupClusterAnchorPct = 50;
@@ -831,28 +832,43 @@ export function renderTimelineDetailDrawer(data: TimelineDetailResponse): void {
 
   const v5Stories = data.v5_stories || [];
   const spikes = data.timestamp_spikes || [];
+  const totalSpikeAssets = spikes.reduce((acc, sp) => acc + (sp.asset_count || 0), 0);
   const badDateHiddenCnt = data.bad_date_in_period_count || 0;
   const spikesBannerHtml =
     spikes.length || badDateHiddenCnt > 0
       ? `
-        <div style="margin-bottom: 0.7rem; padding: 0.48rem 0.65rem; border-radius: var(--radius-sm); background: rgba(245, 158, 11, 0.08); border: 1px solid rgba(251, 191, 36, 0.38); display: flex; flex-direction: column; gap: 0.35rem;">
-          ${spikes
-            .map(
-              (sp, i) => `
-                <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;">
-                  <div class="font-mono" style="font-size: 0.68rem; color: #fde68a; min-width: 0; flex: 1;">
-                    ⚠️ Timestamp spike: <strong>${sp.asset_count.toLocaleString()}</strong> assets share <strong>${escapeHtml(sp.minute_utc)}</strong> (${sp.camera_count} cam${sp.camera_count === 1 ? '' : 's'})${sp.sample_filenames.length ? ` · <span class="text-muted">${escapeHtml(sp.sample_filenames.slice(0, 3).join(', '))}</span>` : ''}
-                  </div>
-                  <button type="button" class="btn btn-xs btn-amber tl-mark-spike-bad-date" data-spike-idx="${i}">📅⚠️ Mark all ${sp.asset_count} Bad Date</button>
-                </div>
-              `
-            )
-            .join('')}
-          ${badDateHiddenCnt > 0
-            ? `<div class="font-mono" style="font-size: 0.65rem; color: #fcd34d; display: flex; align-items: center; justify-content: space-between; gap: 0.4rem;">
-                <span>📅⚠️ ${badDateHiddenCnt.toLocaleString()} asset${badDateHiddenCnt === 1 ? '' : 's'} in this period quarantined as Incorrect Date (hidden from Timeline &amp; Top Assets).</span>
-                <button type="button" class="btn btn-xs btn-outline tl-open-bad-date-triage" style="font-size: 0.62rem;">Review Bad Date</button>
-              </div>`
+        <div style="margin-bottom: 0.7rem; padding: 0.38rem 0.6rem; border-radius: var(--radius-sm); background: rgba(245, 158, 11, 0.08); border: 1px solid rgba(251, 191, 36, 0.35); display: flex; flex-direction: column; gap: 0.32rem;">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.45rem; flex-wrap: wrap;">
+            <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
+              ${spikes.length
+                ? `<span class="font-mono" style="font-size: 0.66rem; color: #fde68a;">⚠️ <strong>${spikes.length}</strong> exact-second spike${spikes.length === 1 ? '' : 's'} (<strong>${totalSpikeAssets.toLocaleString()}</strong> assets)</span>`
+                : ''}
+              ${badDateHiddenCnt > 0
+                ? `<span class="font-mono" style="font-size: 0.64rem; color: #fcd34d;">📅⚠️ ${badDateHiddenCnt.toLocaleString()} bad-date hidden</span>`
+                : ''}
+            </div>
+            <div style="display: flex; align-items: center; gap: 0.3rem; flex-wrap: wrap;">
+              ${spikes.length
+                ? `<button type="button" class="btn btn-xs btn-amber" id="tl-toggle-spikes-panel" style="font-size: 0.61rem;">${spikesPanelExpanded ? '▴ Hide Spikes' : '▾ Show Spikes'}</button>`
+                : ''}
+              ${badDateHiddenCnt > 0
+                ? '<button type="button" class="btn btn-xs btn-outline tl-open-bad-date-triage" style="font-size: 0.61rem;">Review Bad Date</button>'
+                : ''}
+            </div>
+          </div>
+          ${spikes.length && spikesPanelExpanded
+            ? spikes
+                .map(
+                  (sp, i) => `
+                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; padding-top: 0.25rem; border-top: 1px solid rgba(251, 191, 36, 0.2);">
+                      <div class="font-mono" style="font-size: 0.66rem; color: #fde68a; min-width: 0; flex: 1;">
+                        ⚠️ <strong>${sp.asset_count.toLocaleString()}</strong> assets share <strong>${escapeHtml(sp.minute_utc)}</strong> (${sp.camera_count} cam${sp.camera_count === 1 ? '' : 's'})${sp.sample_filenames.length ? ` · <span class="text-muted">${escapeHtml(sp.sample_filenames.slice(0, 3).join(', '))}</span>` : ''}
+                      </div>
+                      <button type="button" class="btn btn-xs btn-amber tl-mark-spike-bad-date" data-spike-idx="${i}">📅⚠️ Mark all ${sp.asset_count} Bad Date</button>
+                    </div>
+                  `
+                )
+                .join('')
             : ''}
         </div>
       `
@@ -1207,6 +1223,10 @@ function wireDrawerEvents(
   };
   document.getElementById('tl-header-new-v5')?.addEventListener('click', openNewV5ForCurrentRange);
   document.getElementById('tl-btn-new-v5-event')?.addEventListener('click', openNewV5ForCurrentRange);
+  document.getElementById('tl-toggle-spikes-panel')?.addEventListener('click', () => {
+    spikesPanelExpanded = !spikesPanelExpanded;
+    renderTimelineDetailDrawer(data);
+  });
   detailEl.querySelectorAll<HTMLButtonElement>('.tl-open-bad-date-triage').forEach(btn => {
     btn.addEventListener('click', () => {
       void callbacks.getDeps().onOpenBadDateTriage?.();

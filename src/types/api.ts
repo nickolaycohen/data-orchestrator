@@ -1580,9 +1580,13 @@ export interface V5RangePreviewResponse {
   end_utc: string | null;
   total: number;
   shown: number;
+  offset?: number;
+  limit?: number;
+  has_more?: boolean;
   truncated: boolean;
   bad_date_in_range_count?: number;
   timestamp_spikes?: V5TimestampSpikeItem[];
+  day_counts?: Array<{ day: string; count: number; first_offset: number }>;
   assets: V5RangePreviewAssetItem[];
 }
 

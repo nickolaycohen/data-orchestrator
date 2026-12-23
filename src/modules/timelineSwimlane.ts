@@ -149,6 +149,12 @@ export interface TimelineV5EventSummary {
   cover_asset_id: string;
   device_filter: Array<{ owner_name: string; camera_model: string }>;
   rendered_story?: string;
+  child_story_ids?: number[];
+  child_count?: number;
+  child_titles?: string[];
+  child_months?: string[];
+  child_bound_assets_count?: number;
+  has_explicit_dates?: boolean;
 }
 
 export interface TimelineDetailResponse {

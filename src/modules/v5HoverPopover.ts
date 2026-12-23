@@ -76,11 +76,20 @@ export function scheduleHideV5EventHoverCard(delayMs = 260): void {
 
 export function buildHoverV5EventCardHtml(ev: TimelineV5EventSummary, showClose: boolean): string {
   const isMilestone = ev.story_kind === 'milestone';
-  const icon = isMilestone ? '🚩' : ev.story_kind === 'umbrella' ? '☂️' : '📅';
-  const badgeCls = isMilestone ? 'badge-amber' : 'badge-green';
-  const cardBorder = isMilestone ? 'rgba(245, 158, 11, 0.72)' : 'rgba(52, 211, 153, 0.65)';
+  const isUmbrella = ev.story_kind === 'umbrella';
+  const icon = isMilestone ? '🚩' : isUmbrella ? '☂️' : '📅';
+  const badgeCls = isMilestone ? 'badge-amber' : isUmbrella ? 'badge-cyan' : 'badge-green';
+  const cardBorder = isMilestone
+    ? 'rgba(245, 158, 11, 0.72)'
+    : isUmbrella
+      ? 'rgba(96, 165, 250, 0.72)'
+      : 'rgba(52, 211, 153, 0.65)';
   const cardBg = isMilestone ? 'rgba(28, 25, 23, 0.98)' : 'rgba(15, 23, 42, 0.98)';
-  const thumbBorder = isMilestone ? 'rgba(251, 191, 36, 0.4)' : 'rgba(52, 211, 153, 0.35)';
+  const thumbBorder = isMilestone
+    ? 'rgba(251, 191, 36, 0.4)'
+    : isUmbrella
+      ? 'rgba(96, 165, 250, 0.45)'
+      : 'rgba(52, 211, 153, 0.35)';
   const thumbHtml = ev.cover_asset_id
     ? `<img src="/api/media/cleanup/thumbnail/${encodeURIComponent(ev.cover_asset_id)}" alt="" loading="lazy" style="width: 42px; height: 42px; object-fit: cover; border-radius: 4px; flex-shrink: 0; border: 1px solid ${thumbBorder};" />`
     : '';
@@ -107,11 +116,25 @@ export function buildHoverV5EventCardHtml(ev: TimelineV5EventSummary, showClose:
         )
         .join('')}</div>`
     : '';
-  const hasChildren =
-    ev.story_kind === 'event' &&
-    v5EventsCatalog.some(c => c.parent_story_id === ev.story_id);
-  const parentBadge = hasChildren
+  const childStories = v5EventsCatalog.filter(c => c.parent_story_id === ev.story_id);
+  const childCount = ev.child_count || childStories.length;
+  const childCountBadge = childCount > 0
+    ? `<span class="badge badge-xs badge-purple font-mono">📅 ${childCount} event${childCount === 1 ? '' : 's'}</span>`
+    : '';
+  const parentBadge = !isUmbrella && childCount > 0
     ? '<span class="badge badge-xs badge-purple font-mono">☂️ parent</span>'
+    : '';
+  const boundCountText = (ev.child_bound_assets_count || 0) > 0
+    ? `🔗 ${ev.bound_assets_count || 0} bound · ${ev.child_bound_assets_count} in children`
+    : `🔗 ${ev.bound_assets_count || 0} bound`;
+  const childChipsHtml = childStories.length
+    ? `<div style="display: flex; align-items: center; gap: 0.28rem; flex-wrap: wrap;">${childStories
+        .slice(0, 8)
+        .map(
+          c =>
+            `<button type="button" class="btn btn-xs btn-outline tl-v5-hover-child" data-sid="${c.story_id}" data-dmin="${escapeHtml(c.date_min || '')}" data-dmax="${escapeHtml(c.date_max || c.date_min || '')}" style="border-color: rgba(96, 165, 250, 0.5); color: #bfdbfe; background: rgba(59, 130, 246, 0.12);" title="Open assets for child event '${escapeHtml(c.title)}'">📅 ${escapeHtml(c.title)}${c.date_min ? ` (${escapeHtml(c.date_min)})` : ''}</button>`
+        )
+        .join('')}${childStories.length > 8 ? `<span class="font-mono text-muted" style="font-size: 0.62rem;">+${childStories.length - 8} more</span>` : ''}</div>`
     : '';
   const rawSnippet = (ev.rendered_story || '').trim();
   const snippet = rawSnippet.slice(0, 180);
@@ -128,13 +151,15 @@ export function buildHoverV5EventCardHtml(ev: TimelineV5EventSummary, showClose:
           <div style="display: flex; align-items: center; gap: 0.28rem; flex-wrap: wrap; margin-top: 0.16rem;">
             <span class="badge badge-xs ${badgeCls} font-mono">v5 · ${escapeHtml(ev.story_kind)}</span>
             ${parentBadge}
+            ${childCountBadge}
             <span class="badge badge-xs badge-outline font-mono">${escapeHtml(dateRange)}</span>
-            <span class="font-mono text-muted" style="font-size: 0.62rem;">🔗 ${ev.bound_assets_count || 0} bound</span>
+            <span class="font-mono text-muted" style="font-size: 0.62rem;">${boundCountText}</span>
             ${devBadge}
           </div>
         </div>
       </div>
       ${snippet ? `<div class="text-muted" style="font-size: 0.68rem; line-height: 1.38;">${escapeHtml(snippet)}${rawSnippet.length > 180 ? '…' : ''}</div>` : ''}
+      ${childChipsHtml}
       ${ongoingChipsHtml}
       <div style="display: flex; align-items: center; gap: 0.3rem; flex-wrap: wrap;">
         <button type="button" class="btn btn-xs btn-cyan tl-v5-hover-assets" data-sid="${ev.story_id}" data-dmin="${escapeHtml(ev.date_min || '')}" data-dmax="${escapeHtml(ev.date_max || ev.date_min || '')}" title="Expand &amp; preview all assets belonging to this v5 ${escapeHtml(ev.story_kind)}">🖼️ Assets</button>
@@ -240,6 +265,19 @@ export function showV5EventHoverCardForList(
       hideV5EventHoverCard();
       if (dMin) {
         popoverCallbacks.onZoomDates(dMin, dMax);
+      }
+    });
+  });
+
+  pop.querySelectorAll<HTMLButtonElement>('.tl-v5-hover-child').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const sid = Number(btn.dataset.sid || '0');
+      const dMin = btn.dataset.dmin || '';
+      const dMax = btn.dataset.dmax || dMin;
+      hideV5EventHoverCard();
+      if (sid > 0) {
+        popoverCallbacks.onSelectEventAssets(sid, dMin, dMax, fallbackPeriod);
       }
     });
   });
