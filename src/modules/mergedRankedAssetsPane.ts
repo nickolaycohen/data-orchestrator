@@ -13,6 +13,7 @@ let isFetchingMerged = false;
 let mergedSort: 'score' | 'people' = 'score';
 let mergedFilter: 'all' | 'assigned' | 'subevent' | 'umbrella_only' | 'unassigned' = 'all';
 let mergedPipelineFilter: 'all' | 'v5' | 'non_v5' | 'v4' | 'personal' | 'non_v4' | 'v3' | 'non_v3' | 'bad_date' = 'all';
+let mergedHidePersonal = true;
 let mergedStageFilter: 'all' | 'M500' | 'non_M500' = 'all';
 let mergedFaceFilter: 'all' | 'with_faces' | 'named' | 'unnamed' | 'no_faces' | 'scanned' = 'all';
 let mergedPerson = '';
@@ -91,9 +92,22 @@ export function setupMergedRankedAssetsPane(
       document.querySelectorAll<HTMLButtonElement>('.merged-ranked-pipeline-btn').forEach(b => {
         b.classList.toggle('active', b.dataset.mrPipeline === p);
       });
+      const hideWrap = document.getElementById('merged-ranked-hide-personal-wrap');
+      if (hideWrap) hideWrap.style.opacity = p === 'personal' ? '0.52' : '1';
       void fetchMergedRankedAssets(false, 0);
     });
   });
+
+  const hidePersonalChk = document.getElementById('merged-ranked-hide-personal-chk') as HTMLInputElement | null;
+  if (hidePersonalChk) {
+    hidePersonalChk.checked = mergedHidePersonal;
+    hidePersonalChk.addEventListener('change', () => {
+      mergedHidePersonal = hidePersonalChk.checked;
+      mergedOffset = 0;
+      nextUnfeaturedLoaded = false;
+      void fetchMergedRankedAssets(false, 0);
+    });
+  }
 
   document.querySelectorAll<HTMLButtonElement>('.merged-ranked-stage-btn').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -321,7 +335,9 @@ function renderNextUnfeaturedBadge(nextAsset: NextUnfeaturedAssetSummary | null,
         : `⭐ ${nextAsset.score_normalized.toFixed(4)}`;
     btn.textContent = `⏭️ Next: #${nextAsset.rank} · ${nextAsset.original_filename} · ${scoreStr}`;
     const tipParts = [
-      `First ranked asset (${mergedSort === 'people' ? 'People Rank' : 'AI Score'}) not yet Featured or completed in v4 pipeline`,
+      mergedHidePersonal
+        ? `First ranked asset (${mergedSort === 'people' ? 'People Rank' : 'AI Score'}) not yet Featured in v4 or routed to Personal`
+        : `First ranked asset (${mergedSort === 'people' ? 'People Rank' : 'AI Score'}) not yet Featured in v4 (including Personal)`,
       `Position: #${nextAsset.rank}`,
       `Asset: ${nextAsset.original_filename}`,
       `AI Score: ${nextAsset.score_normalized.toFixed(4)}`,
@@ -351,6 +367,7 @@ export async function refreshMergedRankedNextUnfeatured(refresh = false): Promis
     const qs = new URLSearchParams({
       refresh: refresh ? 'true' : 'false',
       sort_by: mergedSort,
+      hide_personal: mergedHidePersonal ? 'true' : 'false',
     });
     const res = await fetch(`/api/media/planner/top-rated-next-unfeatured?${qs.toString()}`);
     const data = await res.json().catch(() => null);
@@ -434,6 +451,15 @@ async function jumpToNextUnfeaturedAsset(): Promise<void> {
   if (!row) {
     await fetchMergedRankedAssets(false, neededOffset);
     row = findTargetRow();
+  }
+  if (!row && neededOffset > 0) {
+    const prevOffset = Math.max(0, neededOffset - mergedLimit);
+    await fetchMergedRankedAssets(false, prevOffset);
+    row = findTargetRow();
+    if (!row && prevOffset > 0) {
+      await fetchMergedRankedAssets(false, 0);
+      row = findTargetRow();
+    }
   }
   if (row) {
     row.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -519,6 +545,7 @@ export async function fetchMergedRankedAssets(refresh = false, offsetOverride?: 
       sort_by: mergedSort,
       filter_status: mergedFilter,
       pipeline_filter: mergedPipelineFilter,
+      hide_personal: mergedHidePersonal ? 'true' : 'false',
       stage_filter: mergedStageFilter,
       face_filter: mergedFaceFilter,
       orientation: mergedOrientation,
@@ -622,6 +649,15 @@ export function renderMergedRankedAssets(data: TopRatedAssetsResponse): void {
     if (badDateBtn) {
       const bdCnt = s.total_bad_date_count ?? s.bad_date_count ?? 0;
       badDateBtn.textContent = bdCnt > 0 ? `📅⚠️ Bad Date (${bdCnt.toLocaleString()})` : '📅⚠️ Bad Date';
+    }
+    const hidePersLbl = document.getElementById('merged-ranked-hide-personal-label');
+    if (hidePersLbl) {
+      const pCnt = s.personal_count ?? 0;
+      hidePersLbl.textContent = pCnt > 0 ? `🔒 Hide Personal (${pCnt.toLocaleString()})` : '🔒 Hide Personal';
+    }
+    const hidePersWrap = document.getElementById('merged-ranked-hide-personal-wrap');
+    if (hidePersWrap) {
+      hidePersWrap.style.opacity = mergedPipelineFilter === 'personal' ? '0.52' : '1';
     }
     nextUnfeaturedLoaded = true;
     renderNextUnfeaturedBadge(s.next_unfeatured_asset ?? null, true);

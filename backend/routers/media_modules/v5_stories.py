@@ -15,6 +15,10 @@ from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
 from backend.routers.media_modules.media_core import MEDIA_DB_PATH
+from backend.routers.media_modules.v5_gis import (
+    lookup_v5_assets_gis,
+    reverse_geocode_osm_nominatim,
+)
 from backend.routers.media_modules.v5_story_queries import (
     VALID_BINDING_ROLES,
     VALID_DATE_PRECISION,
@@ -1009,3 +1013,36 @@ def get_v5_stories_for_asset(asset_id: str):
         return {"ok": False, "error": str(exc)}
     finally:
         conn.close()
+
+
+class V5GisLookupRequest(BaseModel):
+    asset_ids: list[str] = Field(default_factory=list)
+    start_utc: str = ""
+    end_utc: str = ""
+    anchor_utc: str = ""
+    cluster_radius_m: float = 500.0
+
+
+@router.post("/v5/gis-lookup")
+def post_v5_gis_lookup(req: V5GisLookupRequest):
+    conn, err = _open_rw_conn()
+    if not conn:
+        return {"ok": False, "error": err}
+    try:
+        return lookup_v5_assets_gis(
+            conn,
+            asset_ids=req.asset_ids,
+            start_utc=req.start_utc,
+            end_utc=req.end_utc,
+            anchor_utc=req.anchor_utc,
+            cluster_radius_m=req.cluster_radius_m,
+        )
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    finally:
+        conn.close()
+
+
+@router.get("/v5/gis-reverse-osm")
+def get_v5_gis_reverse_osm(lat: float, lon: float):
+    return reverse_geocode_osm_nominatim(lat, lon)

@@ -1,5 +1,7 @@
 import type {
   V5DeviceFilterEntry,
+  V5GisLookupResponse,
+  V5RangePreviewAssetItem,
   V5RangePreviewResponse,
   V5StoryCandidatesResponse,
   V5StoryItem,
@@ -20,6 +22,14 @@ let rangePreviewTimer: ReturnType<typeof setTimeout> | null = null;
 let rangePreviewLimit = 120;
 let rangePreviewOffset = 0;
 let lastRangeKey = '';
+const selectedRangeAssetIds = new Set<string>();
+let lastRangePreviewAssets: V5RangePreviewAssetItem[] = [];
+let gisLookupAbort: AbortController | null = null;
+let gisLastResult: V5GisLookupResponse | null = null;
+let gisActiveClusterIdx = 0;
+const GIS_ZOOM_STEPS = [0.003, 0.012, 0.045, 0.16];
+let gisMapZoomDelta = 0.012;
+const gisExtraOsmSuggestions = new Map<string, { display_name: string; suggestions: string[] }>();
 
 export function cancelRangePreviewFetch(): void {
   if (rangePreviewTimer !== null) {
@@ -28,15 +38,354 @@ export function cancelRangePreviewFetch(): void {
   }
   rangePreviewAbort?.abort();
   rangePreviewAbort = null;
+  gisLookupAbort?.abort();
+  gisLookupAbort = null;
   lastRangeKey = '';
   rangePreviewLimit = 120;
   rangePreviewOffset = 0;
+  selectedRangeAssetIds.clear();
+  lastRangePreviewAssets = [];
+  gisLastResult = null;
+  gisActiveClusterIdx = 0;
+  gisMapZoomDelta = 0.012;
+  gisExtraOsmSuggestions.clear();
+}
+
+function appendPlaceSuggestion(dr: V5StoryFormDraft, placeVal: string): void {
+  const clean = (placeVal || '').trim();
+  if (!clean) return;
+  const inp = document.getElementById('v5-slot-place') as HTMLInputElement | null;
+  const curRaw = (inp ? inp.value : dr.place) || '';
+  const parts = curRaw.split(',').map(s => s.trim()).filter(Boolean);
+  if (!parts.some(p => p.toLowerCase() === clean.toLowerCase())) {
+    parts.push(clean);
+  }
+  const nextVal = parts.join(', ');
+  dr.place = nextVal;
+  if (inp) inp.value = nextVal;
+}
+
+function syncRangeSelectionControls(): void {
+  const n = selectedRangeAssetIds.size;
+  const gisBtn = document.getElementById('v5-range-gis-lookup-btn');
+  if (gisBtn) {
+    gisBtn.textContent = n > 0 ? `📍 GIS Lookup (${n} selected)` : '📍 GIS Lookup';
+  }
+  const clrBtn = document.getElementById('v5-range-sel-clear');
+  if (clrBtn) {
+    clrBtn.style.display = n > 0 ? 'inline-flex' : 'none';
+    clrBtn.textContent = `Clear (${n})`;
+  }
+  const placeGisBtn = document.getElementById('v5-place-gis-btn');
+  if (placeGisBtn) {
+    placeGisBtn.textContent = n > 0 ? `📍 GIS (${n})` : '📍 GIS';
+  }
+}
+
+function renderGisPanel(ctx: V5EditorTabContext): void {
+  const panel = document.getElementById('v5-editor-gis-panel');
+  if (!panel) return;
+  const res = gisLastResult;
+  if (!res) {
+    panel.style.display = 'none';
+    panel.innerHTML = '';
+    return;
+  }
+
+  panel.style.display = 'block';
+  if (!res.ok) {
+    panel.innerHTML = `
+      <div style="padding: 0.5rem 0.65rem; border-radius: 6px; background: rgba(127, 29, 29, 0.25); border: 1px solid rgba(248, 113, 113, 0.35); display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;">
+        <span class="font-mono" style="font-size: 0.68rem; color: #fca5a5;">❌ GIS lookup failed: ${escapeHtml(res.error || 'Unknown error')}</span>
+        <button type="button" class="btn btn-xs btn-outline" id="v5-gis-close-btn">✕ Close</button>
+      </div>
+    `;
+    document.getElementById('v5-gis-close-btn')?.addEventListener('click', () => {
+      gisLastResult = null;
+      renderGisPanel(ctx);
+    });
+    return;
+  }
+
+  const scopeLabel =
+    res.scope === 'selection'
+      ? `Selected (${res.total_assets})`
+      : res.scope === 'range'
+        ? `Range (${res.total_assets})`
+        : 'Empty';
+
+  if (!res.clusters.length) {
+    panel.innerHTML = `
+      <div style="padding: 0.55rem 0.7rem; border-radius: 6px; background: rgba(15, 23, 42, 0.72); border: 1px solid rgba(56, 189, 248, 0.3); display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;">
+        <span class="font-mono text-muted" style="font-size: 0.69rem;">📍 GIS Location Lookup · <strong style="color: #cbd5e1;">0 / ${res.total_assets}</strong> assets have GPS coordinates in ${escapeHtml(scopeLabel)}.</span>
+        <button type="button" class="btn btn-xs btn-outline" id="v5-gis-close-btn">✕ Close</button>
+      </div>
+    `;
+    document.getElementById('v5-gis-close-btn')?.addEventListener('click', () => {
+      gisLastResult = null;
+      renderGisPanel(ctx);
+    });
+    return;
+  }
+
+  if (gisActiveClusterIdx < 0 || gisActiveClusterIdx >= res.clusters.length) {
+    gisActiveClusterIdx = 0;
+  }
+  const activeCl = res.clusters[gisActiveClusterIdx];
+  const dLat = Math.max(0.0015, Math.min(2.0, gisMapZoomDelta));
+  const cosLat = Math.max(0.25, Math.cos((activeCl.lat * Math.PI) / 180));
+  const dLon = dLat / cosLat;
+  const minLat = Math.max(-85, activeCl.lat - dLat).toFixed(6);
+  const maxLat = Math.min(85, activeCl.lat + dLat).toFixed(6);
+  const minLon = Math.max(-180, activeCl.lon - dLon).toFixed(6);
+  const maxLon = Math.min(180, activeCl.lon + dLon).toFixed(6);
+  const embedUrl = `https://www.openstreetmap.org/export/embed.html?bbox=${minLon},${minLat},${maxLon},${maxLat}&layer=mapnik&marker=${activeCl.lat.toFixed(6)},${activeCl.lon.toFixed(6)}`;
+
+  const clustersHtml = res.clusters
+    .map((cl, idx) => {
+      const isAct = idx === gisActiveClusterIdx;
+      const osmKey = `${cl.lat.toFixed(4)},${cl.lon.toFixed(4)}`;
+      const osmExtra = gisExtraOsmSuggestions.get(osmKey);
+      const mergedSuggestions = Array.from(
+        new Set([...(cl.place_suggestions || []), ...(osmExtra?.suggestions || [])])
+      );
+      const dateStr = cl.date_min
+        ? cl.date_max && cl.date_max.slice(0, 10) !== cl.date_min.slice(0, 10)
+          ? `${cl.date_min.slice(0, 10)}..${cl.date_max.slice(0, 10)}`
+          : cl.date_min.slice(0, 16)
+        : '';
+      const chipsHtml = mergedSuggestions.length
+        ? `<div style="display: flex; gap: 0.25rem; flex-wrap: wrap; margin-top: 0.28rem;">
+            ${mergedSuggestions
+              .map(
+                sg =>
+                  `<button type="button" class="btn btn-xs btn-outline v5-gis-add-place" data-place="${escapeHtml(sg)}" style="font-size: 0.59rem; padding: 0.08rem 0.34rem; border-color: rgba(52, 211, 153, 0.45); color: #a7f3d0;" title="Append '${escapeHtml(sg)}' to Place field">+ ${escapeHtml(sg)}</button>`
+              )
+              .join('')}
+          </div>`
+        : '';
+      const osmAddrLine = osmExtra?.display_name
+        ? `<div class="font-mono" style="font-size: 0.6rem; color: #7dd3fc; margin-top: 0.18rem; line-height: 1.3;">🌐 ${escapeHtml(osmExtra.display_name)}</div>`
+        : '';
+
+      return `
+        <div class="v5-gis-cluster-card" data-cidx="${idx}" style="padding: 0.45rem 0.55rem; border-radius: 6px; cursor: pointer; background: ${isAct ? 'rgba(56, 189, 248, 0.14)' : 'rgba(15, 23, 42, 0.68)'}; border: 1px solid ${isAct ? 'rgba(56, 189, 248, 0.72)' : 'rgba(148, 163, 184, 0.22)'}; display: flex; flex-direction: column; gap: 0.14rem;">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.35rem; flex-wrap: wrap;">
+            <strong style="font-size: 0.72rem; color: ${isAct ? '#f0f9ff' : '#e2e8f0'};">${isAct ? '📌 ' : '📍 '}${escapeHtml(cl.primary_label)}</strong>
+            <div style="display: inline-flex; align-items: center; gap: 0.22rem;">
+              ${cl.is_home ? '<span class="badge badge-xs badge-amber font-mono" style="font-size: 0.56rem;">🏠 Home</span>' : ''}
+              <span class="badge badge-xs badge-purple font-mono" style="font-size: 0.57rem;">${cl.asset_count} asset${cl.asset_count === 1 ? '' : 's'}</span>
+            </div>
+          </div>
+          <div class="font-mono text-muted" style="font-size: 0.6rem;">
+            ${cl.lat.toFixed(5)}, ${cl.lon.toFixed(5)}${dateStr ? ` · ${escapeHtml(dateStr)}` : ''}
+          </div>
+          ${cl.address ? `<div class="text-muted" style="font-size: 0.62rem; line-height: 1.3;">${escapeHtml(cl.address)}</div>` : ''}
+          ${osmAddrLine}
+          ${chipsHtml}
+          <div style="display: flex; align-items: center; gap: 0.28rem; flex-wrap: wrap; margin-top: 0.24rem;">
+            <button type="button" class="btn btn-xs btn-outline v5-gis-osm-btn" data-cidx="${idx}" style="font-size: 0.58rem; padding: 0.08rem 0.34rem; border-color: rgba(56, 189, 248, 0.4); color: #bae6fd;" title="Optional online reverse geocode via OpenStreetMap Nominatim">🌐 OSM Lookup</button>
+            <a href="${escapeHtml(cl.apple_maps_url)}" target="_blank" rel="noopener" class="btn btn-xs btn-outline v5-gis-ext-link" style="font-size: 0.58rem; padding: 0.08rem 0.34rem; text-decoration: none;">🗺️ Apple Maps ↗</a>
+            <a href="${escapeHtml(cl.google_maps_url)}" target="_blank" rel="noopener" class="btn btn-xs btn-outline v5-gis-ext-link" style="font-size: 0.58rem; padding: 0.08rem 0.34rem; text-decoration: none;">🗺️ Google Maps ↗</a>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  panel.innerHTML = `
+    <div style="padding: 0.55rem 0.68rem; border-radius: 6px; background: rgba(2, 6, 23, 0.58); border: 1px solid rgba(56, 189, 248, 0.38); display: flex; flex-direction: column; gap: 0.45rem;">
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.45rem; flex-wrap: wrap;">
+        <div style="display: flex; align-items: center; gap: 0.38rem; flex-wrap: wrap;">
+          <span class="font-mono" style="font-size: 0.7rem; font-weight: 600; color: #bae6fd;">📍 GIS Location Lookup</span>
+          <span class="badge badge-xs badge-cyan font-mono" style="font-size: 0.59rem;">${res.with_gps_count} / ${res.total_assets} GPS</span>
+          <span class="badge badge-xs badge-outline font-mono" style="font-size: 0.58rem;">${escapeHtml(scopeLabel)} · ${res.clusters.length} stop${res.clusters.length === 1 ? '' : 's'}</span>
+        </div>
+        <button type="button" class="btn btn-xs btn-outline" id="v5-gis-close-btn" style="font-size: 0.6rem;">✕ Close</button>
+      </div>
+      <div style="display: grid; grid-template-columns: minmax(220px, 1.15fr) minmax(240px, 1fr); gap: 0.55rem; align-items: stretch;">
+        <div style="display: flex; flex-direction: column; gap: 0.38rem; max-height: 240px; overflow-y: auto; padding-right: 2px;">
+          ${clustersHtml}
+        </div>
+        <div style="display: flex; flex-direction: column; border-radius: 6px; overflow: hidden; border: 1px solid rgba(148, 163, 184, 0.25); background: rgba(15, 23, 42, 0.85); min-height: 215px;">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.3rem; padding: 0.24rem 0.45rem; background: rgba(2, 6, 23, 0.72); border-bottom: 1px solid rgba(148, 163, 184, 0.2);">
+            <span class="font-mono" style="font-size: 0.6rem; color: #e2e8f0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(activeCl.primary_label)}</span>
+            <div style="display: inline-flex; align-items: center; gap: 0.2rem; flex-shrink: 0;">
+              <button type="button" class="btn btn-xs btn-outline" id="v5-gis-zoom-in" style="font-size: 0.58rem; padding: 0.04rem 0.28rem;" title="Zoom in">+</button>
+              <button type="button" class="btn btn-xs btn-outline" id="v5-gis-zoom-out" style="font-size: 0.58rem; padding: 0.04rem 0.28rem;" title="Zoom out">−</button>
+              <a href="${escapeHtml(activeCl.osm_url)}" target="_blank" rel="noopener" class="btn btn-xs btn-outline" style="font-size: 0.58rem; padding: 0.04rem 0.28rem; text-decoration: none;">OSM ↗</a>
+            </div>
+          </div>
+          <iframe
+            src="${escapeHtml(embedUrl)}"
+            loading="lazy"
+            referrerpolicy="no-referrer"
+            title="GIS Minimap Preview for ${escapeHtml(activeCl.primary_label)}"
+            style="width: 100%; flex: 1; min-height: 190px; border: 0; display: block; background: #0f172a;"
+          ></iframe>
+        </div>
+      </div>
+    </div>
+  `;
+
+  document.getElementById('v5-gis-close-btn')?.addEventListener('click', () => {
+    gisLastResult = null;
+    renderGisPanel(ctx);
+  });
+
+  document.getElementById('v5-gis-zoom-in')?.addEventListener('click', () => {
+    const curIdx = GIS_ZOOM_STEPS.indexOf(gisMapZoomDelta);
+    const nextIdx = curIdx > 0 ? curIdx - 1 : 0;
+    gisMapZoomDelta = GIS_ZOOM_STEPS[nextIdx];
+    renderGisPanel(ctx);
+  });
+
+  document.getElementById('v5-gis-zoom-out')?.addEventListener('click', () => {
+    const curIdx = GIS_ZOOM_STEPS.indexOf(gisMapZoomDelta);
+    const nextIdx = curIdx >= 0 && curIdx < GIS_ZOOM_STEPS.length - 1 ? curIdx + 1 : GIS_ZOOM_STEPS.length - 1;
+    gisMapZoomDelta = GIS_ZOOM_STEPS[nextIdx];
+    renderGisPanel(ctx);
+  });
+
+  panel.querySelectorAll<HTMLElement>('.v5-gis-ext-link').forEach(a => {
+    a.addEventListener('click', e => e.stopPropagation());
+  });
+
+  panel.querySelectorAll<HTMLButtonElement>('.v5-gis-add-place').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const val = btn.dataset.place || '';
+      appendPlaceSuggestion(ctx.draft, val);
+      ctx.setStatus(`Added "${val}" to Place.`, 'ok');
+    });
+  });
+
+  panel.querySelectorAll<HTMLButtonElement>('.v5-gis-osm-btn').forEach(btn => {
+    btn.addEventListener('click', async e => {
+      e.stopPropagation();
+      const cIdx = Number(btn.dataset.cidx ?? '-1');
+      const cl = res.clusters[cIdx];
+      if (!cl) return;
+      btn.disabled = true;
+      btn.textContent = '⏳ Looking up...';
+      try {
+        const qs = new URLSearchParams({ lat: String(cl.lat), lon: String(cl.lon) });
+        const oRes = await fetch(`/api/media/v5/gis-reverse-osm?${qs.toString()}`);
+        const od = await oRes.json().catch(() => null);
+        if (!oRes.ok || !od?.ok) {
+          ctx.setStatus(`OSM lookup failed: ${od?.error || `HTTP ${oRes.status}`}`, 'err');
+          btn.disabled = false;
+          btn.textContent = '🌐 OSM Lookup';
+          return;
+        }
+        const osmKey = `${cl.lat.toFixed(4)},${cl.lon.toFixed(4)}`;
+        gisExtraOsmSuggestions.set(osmKey, {
+          display_name: od.display_name || '',
+          suggestions: Array.isArray(od.place_suggestions) ? od.place_suggestions : [],
+        });
+        gisActiveClusterIdx = cIdx;
+        renderGisPanel(ctx);
+      } catch (err: any) {
+        ctx.setStatus(`OSM lookup error: ${err?.message || 'Network error'}`, 'err');
+        btn.disabled = false;
+        btn.textContent = '🌐 OSM Lookup';
+      }
+    });
+  });
+
+  panel.querySelectorAll<HTMLElement>('.v5-gis-cluster-card').forEach(card => {
+    card.addEventListener('click', () => {
+      const cIdx = Number(card.dataset.cidx ?? '0');
+      if (cIdx === gisActiveClusterIdx) return;
+      gisActiveClusterIdx = cIdx;
+      renderGisPanel(ctx);
+    });
+  });
+}
+
+async function runV5GisLookup(ctx: V5EditorTabContext): Promise<void> {
+  const panel = document.getElementById('v5-editor-gis-panel');
+  if (!panel) return;
+  const dr = ctx.draft;
+
+  let payload: Record<string, any> | null = null;
+  if (selectedRangeAssetIds.size > 0) {
+    payload = { asset_ids: Array.from(selectedRangeAssetIds) };
+  } else if (dr.story_kind !== 'theme' && (dr.start_utc.trim() || dr.end_utc.trim() || dr.anchor_utc.trim())) {
+    payload = {
+      start_utc: dr.start_utc.trim(),
+      end_utc: dr.end_utc.trim(),
+      anchor_utc: dr.anchor_utc.trim(),
+    };
+  } else if (ctx.editingBoundAssets.length > 0) {
+    payload = { asset_ids: ctx.editingBoundAssets.map(b => b.asset_id) };
+  } else if (ctx.editorOpts.initialAssetId) {
+    payload = { asset_ids: [ctx.editorOpts.initialAssetId] };
+  }
+
+  if (!payload) {
+    ctx.setStatus('Select asset(s) or enter UTC dates before running GIS lookup.', 'err');
+    return;
+  }
+
+  gisLookupAbort?.abort();
+  const ctrl = new AbortController();
+  gisLookupAbort = ctrl;
+  panel.style.display = 'block';
+  panel.innerHTML = `
+    <div class="font-mono text-muted" style="font-size: 0.68rem; padding: 0.5rem 0.65rem; border-radius: 6px; background: rgba(2, 6, 23, 0.5); border: 1px solid rgba(56, 189, 248, 0.3);">
+      ⏳ Looking up GPS coordinates &amp; offline reverse-geocoded places...
+    </div>
+  `;
+
+  try {
+    const res = await fetch('/api/media/v5/gis-lookup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: ctrl.signal,
+    });
+    const data: V5GisLookupResponse | null = await res.json().catch(() => null);
+    if (ctrl.signal.aborted) return;
+    if (!res.ok || !data) {
+      gisLastResult = {
+        ok: false,
+        error: data?.error || `HTTP ${res.status}`,
+        scope: 'empty',
+        total_assets: 0,
+        with_gps_count: 0,
+        without_gps_count: 0,
+        clusters: [],
+        bounds: null,
+        place_suggestions: [],
+      };
+    } else {
+      gisLastResult = data;
+    }
+    gisActiveClusterIdx = 0;
+    renderGisPanel(ctx);
+  } catch (err: any) {
+    if (err?.name === 'AbortError' || ctrl.signal.aborted) return;
+    gisLastResult = {
+      ok: false,
+      error: err?.message || 'Network error',
+      scope: 'empty',
+      total_assets: 0,
+      with_gps_count: 0,
+      without_gps_count: 0,
+      clusters: [],
+      bounds: null,
+      place_suggestions: [],
+    };
+    renderGisPanel(ctx);
+  }
 }
 
 function scheduleRangePreviewFetch(
   dr: V5StoryFormDraft,
   initialAssetId?: string,
-  immediate = false
+  immediate = false,
+  ctxRef?: V5EditorTabContext
 ): void {
   if (rangePreviewTimer !== null) {
     clearTimeout(rangePreviewTimer);
@@ -70,6 +419,8 @@ function scheduleRangePreviewFetch(
     lastRangeKey = rangeKey;
     rangePreviewLimit = 120;
     rangePreviewOffset = 0;
+    selectedRangeAssetIds.clear();
+    syncRangeSelectionControls();
   }
 
   const runFetch = async () => {
@@ -194,16 +545,33 @@ function scheduleRangePreviewFetch(
         return;
       }
 
+      lastRangePreviewAssets = data.assets || [];
+      const selCount = selectedRangeAssetIds.size;
+      const gisControlsHtml = `
+        <div style="display: inline-flex; align-items: center; gap: 0.25rem; flex-wrap: wrap;">
+          <button type="button" class="btn btn-xs btn-cyan" id="v5-range-gis-lookup-btn" style="font-size: 0.6rem;" title="Lookup GPS coordinates, place suggestions &amp; inline minimap for selected assets (or full range if none selected)">${selCount > 0 ? `📍 GIS Lookup (${selCount} selected)` : '📍 GIS Lookup'}</button>
+          <button type="button" class="btn btn-xs btn-outline" id="v5-range-sel-clear" style="display: ${selCount > 0 ? 'inline-flex' : 'none'}; font-size: 0.6rem;">Clear (${selCount})</button>
+        </div>
+      `;
+
       const thumbsHtml = data.assets
         .map(a => {
           const isInit = Boolean(initialAssetId && a.asset_id === initialAssetId);
+          const isSel = selectedRangeAssetIds.has(a.asset_id);
           const timeChip = sameDay ? (a.date_created_utc || '').slice(11, 16) : (a.date_created_utc || '').slice(5, 10);
-          const tip = `${a.original_filename} · ${a.date_created_utc} · ${a.owner_name} · ★ ${a.score_normalized.toFixed(3)}`;
+          const tip = `${a.original_filename} · ${a.date_created_utc} · ${a.owner_name} · ★ ${a.score_normalized.toFixed(3)}${a.has_gps ? ' · 📍 GPS' : ''}`;
+          const tileBorder = isSel
+            ? '2px solid #38bdf8; box-shadow: 0 0 0 1px rgba(56,189,248,0.55)'
+            : isInit
+              ? '2px solid #34d399'
+              : '1px solid rgba(148, 163, 184, 0.22)';
           return `
-            <div class="v5-range-prev-tile" data-aid="${escapeHtml(a.asset_id)}" title="${escapeHtml(tip)}" style="position: relative; aspect-ratio: 1; border-radius: 4px; overflow: hidden; cursor: pointer; background: rgba(15, 23, 42, 0.85); border: ${isInit ? '2px solid #34d399' : '1px solid rgba(148, 163, 184, 0.22)'};">
+            <div class="v5-range-prev-tile" data-aid="${escapeHtml(a.asset_id)}" title="${escapeHtml(tip)}" style="position: relative; aspect-ratio: 1; border-radius: 4px; overflow: hidden; cursor: pointer; background: rgba(15, 23, 42, 0.85); border: ${tileBorder};">
               <img src="/api/media/cleanup/thumbnail/${encodeURIComponent(a.asset_id)}" alt="${escapeHtml(a.original_filename)}" loading="lazy" style="width: 100%; height: 100%; object-fit: cover; display: block;" />
+              <input type="checkbox" class="v5-range-select-cb" data-aid="${escapeHtml(a.asset_id)}" ${isSel ? 'checked' : ''} title="Select for GIS lookup" style="position: absolute; top: 2px; left: 2px; margin: 0; width: 13px; height: 13px; cursor: pointer; accent-color: #38bdf8; z-index: 2;" />
               ${a.media_type === 'video' ? '<span style="position: absolute; top: 2px; right: 2px; padding: 0 3px; border-radius: 3px; background: rgba(2,6,23,0.82); color: #e2e8f0; font-size: 0.54rem; line-height: 1.3;">🎬</span>' : ''}
               ${timeChip ? `<span class="font-mono" style="position: absolute; bottom: 2px; left: 2px; padding: 0 3px; border-radius: 3px; background: rgba(2,6,23,0.82); color: #cbd5e1; font-size: 0.52rem; line-height: 1.35;">${escapeHtml(timeChip)}</span>` : ''}
+              ${a.has_gps ? '<span style="position: absolute; bottom: 2px; right: 2px; padding: 0 2px; border-radius: 3px; background: rgba(2,6,23,0.78); font-size: 0.52rem; line-height: 1.3;" title="Has GPS coordinates">📍</span>' : ''}
             </div>
           `;
         })
@@ -219,7 +587,10 @@ function scheduleRangePreviewFetch(
               ${spikesTogglePill}
               ${badDateBadge}
             </div>
-            ${controlsHtml}
+            <div style="display: inline-flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">
+              ${gisControlsHtml}
+              ${controlsHtml}
+            </div>
           </div>
           ${spikesHtml}
           ${dayJumpHtml}
@@ -228,6 +599,48 @@ function scheduleRangePreviewFetch(
           </div>
         </div>
       `;
+
+      document.getElementById('v5-range-gis-lookup-btn')?.addEventListener('click', () => {
+        if (ctxRef) void runV5GisLookup(ctxRef);
+      });
+      document.getElementById('v5-range-sel-clear')?.addEventListener('click', () => {
+        selectedRangeAssetIds.clear();
+        target.querySelectorAll<HTMLInputElement>('.v5-range-select-cb').forEach(cb => {
+          cb.checked = false;
+          const tile = cb.closest<HTMLElement>('.v5-range-prev-tile');
+          if (tile) {
+            const isInit = Boolean(initialAssetId && cb.dataset.aid === initialAssetId);
+            tile.style.border = isInit ? '2px solid #34d399' : '1px solid rgba(148, 163, 184, 0.22)';
+            tile.style.boxShadow = '';
+          }
+        });
+        syncRangeSelectionControls();
+      });
+
+      target.querySelectorAll<HTMLInputElement>('.v5-range-select-cb').forEach(cb => {
+        cb.addEventListener('click', e => e.stopPropagation());
+        cb.addEventListener('change', e => {
+          e.stopPropagation();
+          const aid = cb.dataset.aid || '';
+          if (!aid) return;
+          const tile = cb.closest<HTMLElement>('.v5-range-prev-tile');
+          if (cb.checked) {
+            selectedRangeAssetIds.add(aid);
+            if (tile) {
+              tile.style.border = '2px solid #38bdf8';
+              tile.style.boxShadow = '0 0 0 1px rgba(56,189,248,0.55)';
+            }
+          } else {
+            selectedRangeAssetIds.delete(aid);
+            if (tile) {
+              const isInit = Boolean(initialAssetId && aid === initialAssetId);
+              tile.style.border = isInit ? '2px solid #34d399' : '1px solid rgba(148, 163, 184, 0.22)';
+              tile.style.boxShadow = '';
+            }
+          }
+          syncRangeSelectionControls();
+        });
+      });
 
       document.getElementById('v5-range-spikes-toggle')?.addEventListener('click', () => {
         const panel = document.getElementById('v5-range-spikes-panel');
@@ -264,7 +677,7 @@ function scheduleRangePreviewFetch(
               return;
             }
             window.dispatchEvent(new CustomEvent('v5-stories-mutated'));
-            scheduleRangePreviewFetch(dr, initialAssetId, true);
+            scheduleRangePreviewFetch(dr, initialAssetId, true, ctxRef);
           } catch (err: any) {
             window.alert(`Network error: ${err?.message || 'Unknown error'}`);
             btn.disabled = false;
@@ -275,27 +688,27 @@ function scheduleRangePreviewFetch(
 
       document.getElementById('v5-range-prev-page-back')?.addEventListener('click', () => {
         rangePreviewOffset = Math.max(0, rangePreviewOffset - rangePreviewLimit);
-        scheduleRangePreviewFetch(dr, initialAssetId, true);
+        scheduleRangePreviewFetch(dr, initialAssetId, true, ctxRef);
       });
       document.getElementById('v5-range-prev-page-next')?.addEventListener('click', () => {
         rangePreviewOffset = rangePreviewOffset + rangePreviewLimit;
-        scheduleRangePreviewFetch(dr, initialAssetId, true);
+        scheduleRangePreviewFetch(dr, initialAssetId, true, ctxRef);
       });
       document.getElementById('v5-range-prev-load-more')?.addEventListener('click', () => {
         rangePreviewLimit = Math.min(5000, rangePreviewLimit + 240);
-        scheduleRangePreviewFetch(dr, initialAssetId, true);
+        scheduleRangePreviewFetch(dr, initialAssetId, true, ctxRef);
       });
       document.getElementById('v5-range-prev-load-all')?.addEventListener('click', () => {
         rangePreviewOffset = 0;
         rangePreviewLimit = Math.min(5000, Math.max(120, data.total));
-        scheduleRangePreviewFetch(dr, initialAssetId, true);
+        scheduleRangePreviewFetch(dr, initialAssetId, true, ctxRef);
       });
       target.querySelectorAll<HTMLButtonElement>('.v5-range-day-jump').forEach(btn => {
         btn.addEventListener('click', () => {
           const nextOff = Number(btn.dataset.offset || '0');
           if (Number.isNaN(nextOff)) return;
           rangePreviewOffset = nextOff;
-          scheduleRangePreviewFetch(dr, initialAssetId, true);
+          scheduleRangePreviewFetch(dr, initialAssetId, true, ctxRef);
         });
       });
 
@@ -551,7 +964,13 @@ export function renderStoryEditorTab(bodyEl: HTMLElement, ctx: V5EditorTabContex
     <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.45rem;">
       <label class="font-mono text-muted" style="font-size: 0.66rem;">Who (comma-sep)<input type="text" id="v5-slot-who" class="form-control" value="${escapeHtml(dr.who)}" placeholder="Benny, Roberto" style="margin-top: 0.16rem; font-size: 0.72rem;" /></label>
       <label class="font-mono text-muted" style="font-size: 0.66rem;">Passion / Activity<input type="text" id="v5-slot-passion" class="form-control" value="${escapeHtml(dr.passion)}" placeholder="fishing, plant flowers" style="margin-top: 0.16rem; font-size: 0.72rem;" /></label>
-      <label class="font-mono text-muted" style="font-size: 0.66rem;">Place<input type="text" id="v5-slot-place" class="form-control" value="${escapeHtml(dr.place)}" placeholder="our Garden, Colonial Lake" style="margin-top: 0.16rem; font-size: 0.72rem;" /></label>
+      <label class="font-mono text-muted" style="font-size: 0.66rem;">
+        <span style="display: inline-flex; align-items: center; gap: 0.3rem; width: 100%; justify-content: space-between;">
+          <span>Place</span>
+          <button type="button" class="btn btn-xs btn-outline" id="v5-place-gis-btn" style="font-size: 0.56rem; padding: 0.02rem 0.3rem; border-color: rgba(56, 189, 248, 0.45); color: #bae6fd;" title="Lookup GPS location, place chips &amp; inline minimap">${selectedRangeAssetIds.size > 0 ? `📍 GIS (${selectedRangeAssetIds.size})` : '📍 GIS'}</button>
+        </span>
+        <input type="text" id="v5-slot-place" class="form-control" value="${escapeHtml(dr.place)}" placeholder="our Garden, Colonial Lake" style="margin-top: 0.16rem; font-size: 0.72rem;" />
+      </label>
       <label class="font-mono text-muted" style="font-size: 0.66rem;">Context / When<input type="text" id="v5-slot-context" class="form-control" value="${escapeHtml(dr.context)}" placeholder="Summer 2022, visiting USA" style="margin-top: 0.16rem; font-size: 0.72rem;" /></label>
       <label class="font-mono text-muted" style="font-size: 0.66rem;">Qualifiers<input type="text" id="v5-slot-qualifier" class="form-control" value="${escapeHtml(dr.qualifier)}" placeholder="multiday, four of us" style="margin-top: 0.16rem; font-size: 0.72rem;" /></label>
     </div>
@@ -565,6 +984,7 @@ export function renderStoryEditorTab(bodyEl: HTMLElement, ctx: V5EditorTabContex
       <button type="button" class="btn btn-sm btn-purple" id="v5-btn-save-story">${editingStoryId ? '💾 Save Changes' : '✨ Create v5 Story'}</button>
     </div>
 
+    <div id="v5-editor-gis-panel" style="display: none;"></div>
     ${isTemporal ? '<div id="v5-editor-range-preview"></div>' : ''}
   `;
 
@@ -595,15 +1015,20 @@ export function renderStoryEditorTab(bodyEl: HTMLElement, ctx: V5EditorTabContex
   });
   document.getElementById('v5-story-start')?.addEventListener('input', e => {
     dr.start_utc = (e.target as HTMLInputElement).value;
-    scheduleRangePreviewFetch(dr, ctx.editorOpts.initialAssetId, false);
+    scheduleRangePreviewFetch(dr, ctx.editorOpts.initialAssetId, false, ctx);
   });
   document.getElementById('v5-story-end')?.addEventListener('input', e => {
     dr.end_utc = (e.target as HTMLInputElement).value;
-    scheduleRangePreviewFetch(dr, ctx.editorOpts.initialAssetId, false);
+    scheduleRangePreviewFetch(dr, ctx.editorOpts.initialAssetId, false, ctx);
   });
   document.getElementById('v5-story-anchor')?.addEventListener('input', e => {
     dr.anchor_utc = (e.target as HTMLInputElement).value;
-    scheduleRangePreviewFetch(dr, ctx.editorOpts.initialAssetId, false);
+    scheduleRangePreviewFetch(dr, ctx.editorOpts.initialAssetId, false, ctx);
+  });
+  document.getElementById('v5-place-gis-btn')?.addEventListener('click', e => {
+    e.preventDefault();
+    e.stopPropagation();
+    void runV5GisLookup(ctx);
   });
   document.getElementById('v5-story-prec')?.addEventListener('change', e => {
     dr.date_precision = (e.target as HTMLSelectElement).value as V5StoryFormDraft['date_precision'];
@@ -790,7 +1215,10 @@ export function renderStoryEditorTab(bodyEl: HTMLElement, ctx: V5EditorTabContex
     await ctx.onStoryDeleted();
   });
 
+  if (gisLastResult) {
+    renderGisPanel(ctx);
+  }
   if (isTemporal) {
-    scheduleRangePreviewFetch(dr, ctx.editorOpts.initialAssetId, true);
+    scheduleRangePreviewFetch(dr, ctx.editorOpts.initialAssetId, true, ctx);
   }
 }

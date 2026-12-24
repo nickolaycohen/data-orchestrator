@@ -21,23 +21,34 @@ _top_rated_assets_cache: dict = {
 }
 
 
-def _find_next_unfeatured_from_rows(rows: list[dict], sort_by: str = "score") -> dict | None:
-    """Return the first ranked asset not yet in v4 Featured or Personal branch."""
+def _is_personal_asset(item: dict) -> bool:
+    return item.get("pipeline_version") == "personal" or bool(item.get("personal_album"))
+
+
+def _find_next_unfeatured_from_rows(
+    rows: list[dict],
+    sort_by: str = "score",
+    hide_personal: bool = True,
+) -> dict | None:
+    """Return the first ranked asset not yet in v4 Featured (and not Personal when `hide_personal` is True)."""
     use_people = (sort_by or "").strip().lower() == "people"
     for item in rows:
-        if item.get("pipeline_version") not in ("v4", "personal"):
-            return {
-                "rank": item.get("people_rank", item["rank"]) if use_people else item["rank"],
-                "asset_id": item["asset_id"],
-                "original_filename": item["original_filename"],
-                "score_normalized": item["score_normalized"],
-                "people_rank_score": item.get("people_rank_score"),
-                "has_faces": bool(item.get("has_faces")),
-                "recognized_people": item.get("recognized_people") or [],
-                "moment_name": item.get("subevent") or item.get("organizer_moment_name") or item.get("moment_name"),
-                "pipeline_version": item.get("pipeline_version"),
-                "pipeline_label": item.get("pipeline_label"),
-            }
+        if item.get("pipeline_version") == "v4":
+            continue
+        if hide_personal and _is_personal_asset(item):
+            continue
+        return {
+            "rank": item.get("people_rank", item["rank"]) if use_people else item["rank"],
+            "asset_id": item["asset_id"],
+            "original_filename": item["original_filename"],
+            "score_normalized": item["score_normalized"],
+            "people_rank_score": item.get("people_rank_score"),
+            "has_faces": bool(item.get("has_faces")),
+            "recognized_people": item.get("recognized_people") or [],
+            "moment_name": item.get("subevent") or item.get("organizer_moment_name") or item.get("moment_name"),
+            "pipeline_version": item.get("pipeline_version"),
+            "pipeline_label": item.get("pipeline_label"),
+        }
     return None
 
 
@@ -62,8 +73,8 @@ def _find_next_unpublished_hfp_from_rows(hfp_rows: list[dict]) -> dict | None:
 
 
 @router.get("/planner/top-rated-next-unfeatured")
-def get_top_rated_next_unfeatured(refresh: bool = False, sort_by: str = "score"):
-    """Lightweight check for the first ranked asset not yet Featured (v4) or Personal."""
+def get_top_rated_next_unfeatured(refresh: bool = False, sort_by: str = "score", hide_personal: bool = True):
+    """Lightweight check for the first ranked asset not yet Featured (v4), optionally skipping Personal."""
     if not MEDIA_DB_PATH or not MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}
 
@@ -78,12 +89,16 @@ def get_top_rated_next_unfeatured(refresh: bool = False, sort_by: str = "score")
         return {
             "ok": True,
             "sort_by": sort_mode,
-            "next_unfeatured_asset": _find_next_unfeatured_from_rows(cached_rows, sort_by=sort_mode),
+            "next_unfeatured_asset": _find_next_unfeatured_from_rows(
+                cached_rows, sort_by=sort_mode, hide_personal=hide_personal
+            ),
         }
 
     # If People sort is requested on cold cache, warm the unified cache once so People ranking is exact
     if sort_mode == "people":
-        warm = get_top_rated_assets_status(limit=1, sort_by="people", refresh=refresh)
+        warm = get_top_rated_assets_status(
+            limit=1, sort_by="people", hide_personal=hide_personal, refresh=refresh
+        )
         if not warm.get("ok"):
             return {"ok": False, "error": warm.get("error") or "Failed to load people ranking"}
         return {
@@ -164,7 +179,7 @@ def get_top_rated_next_unfeatured(refresh: bool = False, sort_by: str = "score")
                 if aid_str in ig_ids:
                     continue
                 rank += 1
-                if aid_str not in feat_ids and aid_str not in pers_ids:
+                if aid_str not in feat_ids and (not hide_personal or aid_str not in pers_ids):
                     next_asset = {
                         "rank": rank,
                         "asset_id": aid_str,
@@ -194,6 +209,7 @@ def get_top_rated_assets_status(
     face_filter: str = "all",
     person: str = "",
     orientation: str = "all",
+    hide_personal: bool = True,
     refresh: bool = False,
 ):
     """Return top-rated assets ordered by score_normalized or People Rank with Event, Face, and Shutterfly status."""
@@ -756,6 +772,8 @@ def get_top_rated_assets_status(
         elif f_mode == "umbrella_only" and not (has_umb and not has_sub):
             continue
         p_ver = item.get("pipeline_version")
+        if hide_personal and p_mode != "personal" and _is_personal_asset(item):
+            continue
         if p_mode == "bad_date":
             if item["asset_id"] not in bad_date_map:
                 continue
@@ -864,7 +882,9 @@ def get_top_rated_assets_status(
             "named_total": face_stats["named_total"],
             "unnamed_total": face_stats["unnamed_total"],
             "filtered_total": len(filtered),
-            "next_unfeatured_asset": _find_next_unfeatured_from_rows(active_rows, sort_by=sort_mode),
+            "next_unfeatured_asset": _find_next_unfeatured_from_rows(
+                active_rows, sort_by=sort_mode, hide_personal=hide_personal
+            ),
         },
         "limit": safe_limit,
         "offset": safe_offset,

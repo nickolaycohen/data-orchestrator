@@ -1563,6 +1563,46 @@ export interface V5RangePreviewAssetItem {
   owner_name: string;
   score_normalized: number;
   media_type?: 'photo' | 'video';
+  has_gps?: boolean;
+}
+
+export interface V5GisClusterItem {
+  lat: number;
+  lon: number;
+  asset_count: number;
+  sample_asset_ids: string[];
+  sample_filenames: string[];
+  date_min: string;
+  date_max: string;
+  primary_label: string;
+  address: string;
+  city: string;
+  state: string;
+  country: string;
+  country_code: string;
+  is_home: boolean;
+  has_reverse_geo: boolean;
+  place_suggestions: string[];
+  apple_maps_url: string;
+  google_maps_url: string;
+  osm_url: string;
+}
+
+export interface V5GisLookupResponse {
+  ok: boolean;
+  error?: string;
+  scope: 'selection' | 'range' | 'empty';
+  total_assets: number;
+  with_gps_count: number;
+  without_gps_count: number;
+  clusters: V5GisClusterItem[];
+  bounds: {
+    min_lat: number;
+    max_lat: number;
+    min_lon: number;
+    max_lon: number;
+  } | null;
+  place_suggestions: string[];
 }
 
 export interface V5TimestampSpikeItem {

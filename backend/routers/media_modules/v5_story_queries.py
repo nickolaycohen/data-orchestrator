@@ -1856,13 +1856,19 @@ def load_v5_range_preview_assets(
             day_counts.append({"day": str(d_str or ""), "count": cnt_i, "first_offset": running_off})
             running_off += cnt_i
 
+        has_zasset = _table_exists(conn, "ZASSET")
+        z_join = "LEFT JOIN ZASSET za ON za.ZUUID = a.asset_id" if has_zasset else ""
+        lat_col = "za.ZLATITUDE" if has_zasset else "NULL"
+        lon_col = "za.ZLONGITUDE" if has_zasset else "NULL"
         rows = conn.execute(
             f"""
             SELECT a.asset_id, COALESCE(a.original_filename, ''), COALESCE(a.date_created_utc, ''),
                    COALESCE(NULLIF(TRIM(a.resolved_camera_model), ''), a.carrier_device, ''),
-                   {score_expr.replace('score_normalized', 'a.score_normalized').replace('aesthetic_score', 'a.aesthetic_score')}
+                   {score_expr.replace('score_normalized', 'a.score_normalized').replace('aesthetic_score', 'a.aesthetic_score')},
+                   {lat_col}, {lon_col}
             FROM assets a
             {ado_join}
+            {z_join}
             WHERE a.date_created_utc BETWEEN ? AND ?
               AND COALESCE(a.removed_from_source, 0) = 0
               {ado_filter}
@@ -1871,7 +1877,9 @@ def load_v5_range_preview_assets(
             """,
             (eff_start, eff_end, safe_limit, safe_offset),
         ).fetchall()
-        for aid, fn, dt_u, cam, score in rows:
+        from backend.routers.media_modules.v5_gis import is_valid_gps
+
+        for aid, fn, dt_u, cam, score, lat_v, lon_v in rows:
             fn_s = str(fn or "")
             dt_s = str(dt_u or "")[:19]
             cam_s = str(cam or "Unknown").strip() or "Unknown"
@@ -1884,6 +1892,7 @@ def load_v5_range_preview_assets(
                     "owner_name": _resolve_owner_for_asset(owner_lookup, cam_s, dt_s),
                     "score_normalized": round(float(score or 0.0), 4),
                     "media_type": _media_type_for_filename(fn_s),
+                    "has_gps": bool(is_valid_gps(lat_v, lon_v)),
                 }
             )
 

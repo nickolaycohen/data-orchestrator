@@ -456,6 +456,18 @@ class TestAssetFaceMaps(unittest.TestCase):
             },
             {
                 "rank": 2,
+                "people_rank": 5,
+                "asset_id": "pers_one",
+                "original_filename": "PERS.HEIC",
+                "score_normalized": 0.91,
+                "people_rank_score": 1.06,
+                "has_faces": True,
+                "recognized_people": ["Eve"],
+                "pipeline_version": "personal",
+                "pipeline_label": "🔒 Personal",
+            },
+            {
+                "rank": 3,
                 "people_rank": 7,
                 "asset_id": "next_one",
                 "original_filename": "NEXT.HEIC",
@@ -473,10 +485,19 @@ class TestAssetFaceMaps(unittest.TestCase):
         self.assertIsNotNone(by_people)
         assert by_score is not None and by_people is not None
         self.assertEqual(by_score["asset_id"], "next_one")
-        self.assertEqual(by_score["rank"], 2)
+        self.assertEqual(by_score["rank"], 3)
         self.assertEqual(by_people["rank"], 7)
         self.assertEqual(by_people["people_rank_score"], 1.02)
         self.assertEqual(by_people["recognized_people"], ["Bob"])
+
+        # With hide_personal=False, the personal row is returned
+        by_score_inc = _find_next_unfeatured_from_rows(rows, sort_by="score", hide_personal=False)
+        by_people_inc = _find_next_unfeatured_from_rows(rows, sort_by="people", hide_personal=False)
+        assert by_score_inc is not None and by_people_inc is not None
+        self.assertEqual(by_score_inc["asset_id"], "pers_one")
+        self.assertEqual(by_score_inc["rank"], 2)
+        self.assertEqual(by_people_inc["asset_id"], "pers_one")
+        self.assertEqual(by_people_inc["rank"], 5)
 
 
 class TestV5Stories(unittest.TestCase):
@@ -1563,6 +1584,127 @@ class TestBadDateQuarantine(unittest.TestCase):
             self.assertTrue(par_cands["ok"])
             self.assertEqual({c["asset_id"] for c in par_cands["candidates"]}, {"a_mid_vac", "a_par"})
             self.assertEqual(par_cands["included_events"], [])
+        finally:
+            conn.close()
+
+
+class TestV5GisLookup(unittest.TestCase):
+    """Verify offline Apple reverse-location plist decoding and GPS clustering."""
+
+    def test_decode_apple_reverse_location_and_macro_filter(self) -> None:
+        import plistlib
+        from backend.routers.media_modules.v5_gis import decode_apple_reverse_location
+
+        objs: list = [
+            "$null",
+            {
+                "isHome": False,
+                "addressString": plistlib.UID(2),
+                "countryCode": plistlib.UID(3),
+                "postalAddress": plistlib.UID(4),
+                "mapItem": plistlib.UID(10),
+            },
+            "Woodland Ave, Smyrna, DE  19977, United States",
+            "US",
+            {
+                "_street": plistlib.UID(5),
+                "_city": plistlib.UID(6),
+                "_state": plistlib.UID(7),
+                "_postalCode": plistlib.UID(8),
+                "_country": plistlib.UID(9),
+                "_ISOCountryCode": plistlib.UID(3),
+                "_subAdministrativeArea": plistlib.UID(15),
+                "_subLocality": plistlib.UID(0),
+            },
+            "Woodland Ave",
+            "Smyrna",
+            "DE",
+            "19977",
+            "United States",
+            {"sortedPlaceInfos": plistlib.UID(11), "finalPlaceInfos": plistlib.UID(12)},
+            {"NS.objects": [plistlib.UID(13), plistlib.UID(14)]},
+            {"NS.objects": []},
+            {"name": plistlib.UID(16), "placeType": 2, "area": 2685452032.0},
+            {"name": plistlib.UID(17), "placeType": 2, "area": 999999999999.0},
+            "Kent County",
+            "Delaware Bay",
+            "Eastern United States",
+        ]
+        blob = plistlib.dumps({"$version": 100000, "$archiver": "NSKeyedArchiver", "$top": {"root": plistlib.UID(1)}, "$objects": objs}, fmt=plistlib.FMT_BINARY)
+        dec = decode_apple_reverse_location(blob)
+        self.assertTrue(dec["has_reverse_geo"])
+        self.assertFalse(dec["is_home"])
+        self.assertEqual(dec["city"], "Smyrna")
+        self.assertEqual(dec["state"], "DE")
+        self.assertIn("Delaware Bay", dec["pois"])
+        self.assertNotIn("Eastern United States", dec["pois"])
+        self.assertIn("Delaware Bay", dec["place_suggestions"])
+        self.assertIn("Smyrna, DE", dec["place_suggestions"])
+
+    def test_lookup_v5_assets_gis_clustering_and_filters(self) -> None:
+        from backend.routers.media_modules.v5_gis import is_valid_gps, lookup_v5_assets_gis
+        from backend.routers.media_modules.v5_story_queries import mark_assets_date_override
+
+        self.assertFalse(is_valid_gps(-180.0, -180.0))
+        self.assertFalse(is_valid_gps(0.0, 0.0))
+        self.assertFalse(is_valid_gps(None, -75.0))
+        self.assertTrue(is_valid_gps(39.332, -75.472))
+
+        conn = sqlite3.connect(":memory:")
+        try:
+            ensure_v5_story_tables(conn)
+            conn.execute(
+                "CREATE TABLE assets (asset_id TEXT PRIMARY KEY, original_filename TEXT, date_created_utc TEXT, removed_from_source INTEGER DEFAULT 0)"
+            )
+            conn.execute(
+                "CREATE TABLE ZASSET (ZUUID TEXT PRIMARY KEY, ZLATITUDE REAL, ZLONGITUDE REAL, ZADDITIONALATTRIBUTES INTEGER)"
+            )
+            conn.execute(
+                "CREATE TABLE ZADDITIONALASSETATTRIBUTES (Z_PK INTEGER PRIMARY KEY, ZREVERSELOCATIONDATA BLOB)"
+            )
+            conn.executemany(
+                "INSERT INTO assets VALUES (?, ?, ?, 0)",
+                [
+                    ("a1", "P1.HEIC", "2026-05-23 21:19:00"),
+                    ("a2", "P2.HEIC", "2026-05-23 21:22:00"),
+                    ("a3", "P3.HEIC", "2026-05-23 22:10:00"),
+                    ("a_nogps", "NO.HEIC", "2026-05-23 22:15:00"),
+                    ("a_zero", "ZERO.HEIC", "2026-05-23 22:16:00"),
+                    ("a_bad", "BAD.HEIC", "2026-05-23 22:17:00"),
+                ],
+            )
+            conn.executemany(
+                "INSERT INTO ZASSET VALUES (?, ?, ?, NULL)",
+                [
+                    ("a1", 39.3318, -75.4720),
+                    ("a2", 39.3321, -75.4719),
+                    ("a3", 40.7131, -74.0131),
+                    ("a_nogps", -180.0, -180.0),
+                    ("a_zero", 0.0, 0.0),
+                    ("a_bad", 38.0, -76.0),
+                ],
+            )
+            mark_assets_date_override(conn, ["a_bad"], date_status="incorrect_unknown", reason="Bad date")
+
+            # Range mode excludes bad-date asset a_bad and groups a1+a2 together, a3 separate
+            res = lookup_v5_assets_gis(conn, start_utc="2026-05-23 21:00:00", end_utc="2026-05-23 23:59:59")
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["scope"], "range")
+            self.assertEqual(res["total_assets"], 5)
+            self.assertEqual(res["with_gps_count"], 3)
+            self.assertEqual(res["without_gps_count"], 2)
+            self.assertEqual(len(res["clusters"]), 2)
+            self.assertEqual(res["clusters"][0]["asset_count"], 2)
+            self.assertEqual(res["clusters"][1]["asset_count"], 1)
+
+            # Selection mode queries strictly specified asset_ids
+            sel = lookup_v5_assets_gis(conn, asset_ids=["a3"])
+            self.assertTrue(sel["ok"])
+            self.assertEqual(sel["scope"], "selection")
+            self.assertEqual(sel["total_assets"], 1)
+            self.assertEqual(sel["with_gps_count"], 1)
+            self.assertEqual(len(sel["clusters"]), 1)
+            self.assertAlmostEqual(sel["clusters"][0]["lat"], 40.7131, places=3)
         finally:
             conn.close()
 
