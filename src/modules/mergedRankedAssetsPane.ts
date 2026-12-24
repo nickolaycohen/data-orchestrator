@@ -14,6 +14,7 @@ let mergedSort: 'score' | 'people' = 'score';
 let mergedFilter: 'all' | 'assigned' | 'subevent' | 'umbrella_only' | 'unassigned' = 'all';
 let mergedPipelineFilter: 'all' | 'v5' | 'non_v5' | 'v4' | 'personal' | 'non_v4' | 'v3' | 'non_v3' | 'bad_date' = 'all';
 let mergedHidePersonal = true;
+let mergedCollapseDups = true;
 let mergedStageFilter: 'all' | 'M500' | 'non_M500' = 'all';
 let mergedFaceFilter: 'all' | 'with_faces' | 'named' | 'unnamed' | 'no_faces' | 'scanned' = 'all';
 let mergedPerson = '';
@@ -105,6 +106,16 @@ export function setupMergedRankedAssetsPane(
       mergedHidePersonal = hidePersonalChk.checked;
       mergedOffset = 0;
       nextUnfeaturedLoaded = false;
+      void fetchMergedRankedAssets(false, 0);
+    });
+  }
+
+  const collapseDupsChk = document.getElementById('merged-ranked-collapse-dups-chk') as HTMLInputElement | null;
+  if (collapseDupsChk) {
+    collapseDupsChk.checked = mergedCollapseDups;
+    collapseDupsChk.addEventListener('change', () => {
+      mergedCollapseDups = collapseDupsChk.checked;
+      mergedOffset = 0;
       void fetchMergedRankedAssets(false, 0);
     });
   }
@@ -546,6 +557,7 @@ export async function fetchMergedRankedAssets(refresh = false, offsetOverride?: 
       filter_status: mergedFilter,
       pipeline_filter: mergedPipelineFilter,
       hide_personal: mergedHidePersonal ? 'true' : 'false',
+      collapse_duplicates: mergedCollapseDups ? 'true' : 'false',
       stage_filter: mergedStageFilter,
       face_filter: mergedFaceFilter,
       orientation: mergedOrientation,
@@ -658,6 +670,15 @@ export function renderMergedRankedAssets(data: TopRatedAssetsResponse): void {
     const hidePersWrap = document.getElementById('merged-ranked-hide-personal-wrap');
     if (hidePersWrap) {
       hidePersWrap.style.opacity = mergedPipelineFilter === 'personal' ? '0.52' : '1';
+    }
+    const colDupsLbl = document.getElementById('merged-ranked-collapse-dups-label');
+    if (colDupsLbl) {
+      const cdCnt = s.collapsed_duplicates_count ?? 0;
+      colDupsLbl.textContent = cdCnt > 0 ? `🃏 Collapse Dups (-${cdCnt.toLocaleString()})` : '🃏 Collapse Dups';
+    }
+    const colDupsWrap = document.getElementById('merged-ranked-collapse-dups-wrap');
+    if (colDupsWrap) {
+      colDupsWrap.style.opacity = mergedPipelineFilter === 'bad_date' ? '0.52' : '1';
     }
     nextUnfeaturedLoaded = true;
     renderNextUnfeaturedBadge(s.next_unfeatured_asset ?? null, true);

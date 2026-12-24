@@ -385,6 +385,38 @@ export function setupTimelineChart(initDeps: TimelineChartDeps): void {
   document.getElementById('media-timeline-bad-date-pill')?.addEventListener('click', () => {
     void deps.onOpenBadDateTriage?.();
   });
+
+  window.addEventListener('v5-focus-event-in-timeline', (ev: Event) => {
+    const detail = (ev as CustomEvent<{ storyId?: number; dateMin?: string; dateMax?: string }>).detail || {};
+    const storyId = Number(detail.storyId || '0');
+    if (storyId <= 0) return;
+
+    const tlWrap = document.getElementById('media-timeline-collapsible');
+    const tlBody = document.getElementById('media-timeline-body');
+    const tlToggleBtn = document.getElementById('btn-toggle-media-timeline') as HTMLButtonElement | null;
+    if (tlBody?.classList.contains('collapsed')) {
+      tlBody.classList.remove('collapsed');
+      tlWrap?.classList.remove('is-collapsed');
+      if (tlToggleBtn) {
+        tlToggleBtn.textContent = '▴ Minimize';
+        tlToggleBtn.setAttribute('aria-expanded', 'true');
+      }
+    }
+
+    const catalogEv = mediaTimelineV5Events.find(x => x.story_id === storyId);
+    const dMin = (detail.dateMin || catalogEv?.date_min || '').trim();
+    const dMax = (detail.dateMax || catalogEv?.date_max || dMin).trim();
+    selectV5EventForPreview(storyId, true);
+    if (dMin) {
+      applyExactDateRange(dMin, dMax || dMin, false);
+    }
+    window.setTimeout(() => {
+      const target =
+        document.getElementById('tl-v5-event-preview-host') ||
+        document.getElementById('media-stats-timeline-detail');
+      target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 220);
+  });
 }
 
 export function setMediaTimelineData(

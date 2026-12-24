@@ -1271,6 +1271,7 @@ export interface FaceRankedAssetItem {
   shutterfly_scope?: 'asset' | 'moment' | '';
   shutterfly_label?: string;
   v5_stories?: V5StoryBadge[];
+  v5_matching_events?: V5MatchingEventItem[];
   bad_date_status?: string | null;
   bad_date_reason?: string | null;
 }
@@ -1343,6 +1344,14 @@ export interface TimeframeDevicesResponse {
   assets: TimeframeDeviceAssetItem[];
 }
 
+export interface V5MatchingEventItem {
+  story_id: number;
+  title: string;
+  story_kind: 'event';
+  date_min: string;
+  date_max: string;
+}
+
 export interface TopRatedAssetStatusItem {
   rank: number;
   score_rank?: number;
@@ -1386,6 +1395,10 @@ export interface TopRatedAssetStatusItem {
   shutterfly_scope?: 'asset' | 'moment' | '';
   shutterfly_label?: string;
   v5_stories?: V5StoryBadge[];
+  v5_matching_events?: V5MatchingEventItem[];
+  duplicate_count?: number;
+  duplicate_asset_ids?: string[];
+  duplicate_filenames?: string[];
   bad_date_status?: string | null;
   bad_date_reason?: string | null;
 }
@@ -1418,6 +1431,7 @@ export interface TopRatedAssetsResponse {
     personal_count?: number;
     bad_date_count?: number;
     total_bad_date_count?: number;
+    collapsed_duplicates_count?: number;
     scanned_total?: number;
     with_faces_total?: number;
     named_total?: number;

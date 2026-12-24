@@ -42,6 +42,7 @@ from backend.routers.media_modules.v5_story_queries import (
     find_duplicate_v5_story,
     load_bad_date_overrides_map,
     load_v5_bound_asset_ids,
+    load_v5_matching_events_for_assets,
     load_v5_monthly_event_counts,
     load_v5_ongoing_stories,
     load_v5_range_preview_assets,

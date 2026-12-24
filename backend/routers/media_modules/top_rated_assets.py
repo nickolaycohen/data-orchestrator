@@ -25,6 +25,63 @@ def _is_personal_asset(item: dict) -> bool:
     return item.get("pipeline_version") == "personal" or bool(item.get("personal_album"))
 
 
+def _exact_dup_key(item: dict) -> tuple[str, int, int, float] | None:
+    """Return exact-duplicate key `(YYYY-MM-DD HH:MM:SS, width, height, score_4dp)` or None if incomplete."""
+    dt = str(item.get("date_created_utc") or "").strip()[:19]
+    try:
+        w = int(item.get("width") or 0)
+        h = int(item.get("height") or 0)
+    except (TypeError, ValueError):
+        return None
+    if len(dt) < 19 or w <= 0 or h <= 0:
+        return None
+    try:
+        sc = round(float(item.get("score_normalized") or 0.0), 4)
+    except (TypeError, ValueError):
+        sc = 0.0
+    return (dt, w, h, sc)
+
+
+def _collapse_exact_duplicates(
+    rows: list[dict],
+    v5_bound_aids: set[str] | None = None,
+) -> tuple[list[dict], int]:
+    """Collapse exact-duplicate rows preserving rank order and preferring v5-bound representatives."""
+    bound_set = v5_bound_aids or set()
+    groups: dict[tuple[str, int, int, float], list[dict]] = {}
+    order: list[tuple[str, int, int, float] | dict] = []
+    for it in rows:
+        k = _exact_dup_key(it)
+        if k is None:
+            order.append(it)
+            continue
+        if k not in groups:
+            groups[k] = [it]
+            order.append(k)
+        else:
+            groups[k].append(it)
+
+    out: list[dict] = []
+    for entry in order:
+        if isinstance(entry, dict):
+            out.append(entry)
+            continue
+        grp = groups[entry]
+        if len(grp) == 1:
+            out.append(grp[0])
+            continue
+        rep = next((g for g in grp if g.get("asset_id") in bound_set), grp[0])
+        out.append(
+            {
+                **rep,
+                "duplicate_count": len(grp),
+                "duplicate_asset_ids": [str(g.get("asset_id") or "") for g in grp],
+                "duplicate_filenames": [str(g.get("original_filename") or "") for g in grp[:8]],
+            }
+        )
+    return out, max(0, len(rows) - len(out))
+
+
 def _find_next_unfeatured_from_rows(
     rows: list[dict],
     sort_by: str = "score",
@@ -210,6 +267,7 @@ def get_top_rated_assets_status(
     person: str = "",
     orientation: str = "all",
     hide_personal: bool = True,
+    collapse_duplicates: bool = True,
     refresh: bool = False,
 ):
     """Return top-rated assets ordered by score_normalized or People Rank with Event, Face, and Shutterfly status."""
@@ -756,6 +814,13 @@ def get_top_rated_assets_status(
                 v5_fconn.close()
         except Exception:
             v5_bound_aids = set()
+    v5_bound_dup_keys: set[tuple[str, int, int, float]] = set()
+    if collapse_duplicates and p_mode == "non_v5" and v5_bound_aids:
+        for it in active_rows:
+            if it["asset_id"] in v5_bound_aids:
+                dk = _exact_dup_key(it)
+                if dk is not None:
+                    v5_bound_dup_keys.add(dk)
     filtered: list[dict] = []
     scan_pool = source_rows if p_mode == "bad_date" else active_rows
     for item in scan_pool:
@@ -779,8 +844,11 @@ def get_top_rated_assets_status(
                 continue
         elif p_mode == "v5" and item["asset_id"] not in v5_bound_aids:
             continue
-        elif p_mode == "non_v5" and item["asset_id"] in v5_bound_aids:
-            continue
+        elif p_mode == "non_v5":
+            if item["asset_id"] in v5_bound_aids:
+                continue
+            if collapse_duplicates and v5_bound_dup_keys and _exact_dup_key(item) in v5_bound_dup_keys:
+                continue
         elif p_mode == "v4" and p_ver != "v4":
             continue
         elif p_mode == "personal" and p_ver != "personal":
@@ -831,28 +899,44 @@ def get_top_rated_assets_status(
                 continue
         filtered.append(item)
 
+    collapsed_dups_count = 0
+    if collapse_duplicates and p_mode != "bad_date":
+        filtered, collapsed_dups_count = _collapse_exact_duplicates(filtered, v5_bound_aids=v5_bound_aids)
+
     safe_limit = max(1, min(1000, int(limit or 100)))
     safe_offset = max(0, int(offset or 0))
     page_slice = filtered[safe_offset : safe_offset + safe_limit]
     v5_map: dict[str, list[dict]] = {}
+    v5_matching_map: dict[str, list[dict]] = {}
     if page_slice:
         try:
-            from .v5_stories import load_v5_story_badges_for_assets
+            from .v5_stories import load_v5_matching_events_for_assets, load_v5_story_badges_for_assets
 
             v5_conn = sqlite3.connect(f"file:{MEDIA_DB_PATH}?mode=ro", uri=True, timeout=10)
             try:
                 v5_map = load_v5_story_badges_for_assets(
                     v5_conn, [it["asset_id"] for it in page_slice if it.get("asset_id")]
                 )
+                v5_matching_map = load_v5_matching_events_for_assets(
+                    v5_conn,
+                    [
+                        (it["asset_id"], str(it.get("date_created_utc") or ""))
+                        for it in page_slice
+                        if it.get("asset_id")
+                    ],
+                    bound_badges_by_aid=v5_map,
+                )
             finally:
                 v5_conn.close()
         except Exception:
             v5_map = {}
+            v5_matching_map = {}
     def _decorate_item(it: dict, rank_override: int | None = None) -> dict:
         bd_info = bad_date_map.get(it["asset_id"])
         out = {
             **it,
             "v5_stories": v5_map.get(it["asset_id"], []),
+            "v5_matching_events": v5_matching_map.get(it["asset_id"], []),
             "bad_date_status": bd_info["date_status"] if bd_info else None,
             "bad_date_reason": bd_info["reason"] if bd_info else None,
         }
@@ -877,6 +961,7 @@ def get_top_rated_assets_status(
             "personal_count": personal_cnt,
             "bad_date_count": bad_date_ranked_count,
             "total_bad_date_count": len(bad_date_map),
+            "collapsed_duplicates_count": collapsed_dups_count,
             "scanned_total": face_stats["scanned_total"],
             "with_faces_total": face_stats["with_faces_total"],
             "named_total": face_stats["named_total"],

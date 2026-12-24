@@ -499,6 +499,30 @@ class TestAssetFaceMaps(unittest.TestCase):
         self.assertEqual(by_people_inc["asset_id"], "pers_one")
         self.assertEqual(by_people_inc["rank"], 5)
 
+    def test_collapse_exact_duplicates(self) -> None:
+        from backend.routers.media_modules.top_rated_assets import _collapse_exact_duplicates
+
+        rows = [
+            {"asset_id": "d1", "original_filename": "P069.jpg", "date_created_utc": "2006-02-22 07:18:38", "width": 3072, "height": 2048, "score_normalized": 0.6712},
+            {"asset_id": "d2", "original_filename": "P069 (2).jpg", "date_created_utc": "2006-02-22 07:18:38", "width": 3072, "height": 2048, "score_normalized": 0.6712},
+            {"asset_id": "d3", "original_filename": "P069 (3).jpg", "date_created_utc": "2006-02-22 07:18:38", "width": 3072, "height": 2048, "score_normalized": 0.6712},
+            {"asset_id": "d4", "original_filename": "P069 (4).jpg", "date_created_utc": "2006-02-22 07:18:38", "width": 3072, "height": 2048, "score_normalized": 0.6712},
+            # Different score in same second -> NOT collapsed
+            {"asset_id": "b1", "original_filename": "BURST.jpg", "date_created_utc": "2006-02-22 07:18:38", "width": 3072, "height": 2048, "score_normalized": 0.6800},
+            # Missing dimensions -> NOT collapsed
+            {"asset_id": "m1", "original_filename": "NODIM1.jpg", "date_created_utc": "2006-02-22 07:18:38", "width": 0, "height": 0, "score_normalized": 0.5000},
+            {"asset_id": "m2", "original_filename": "NODIM2.jpg", "date_created_utc": "2006-02-22 07:18:38", "width": 0, "height": 0, "score_normalized": 0.5000},
+        ]
+        collapsed, count = _collapse_exact_duplicates(rows, v5_bound_aids={"d3"})
+        self.assertEqual(count, 3)
+        self.assertEqual(len(collapsed), 4)
+        self.assertEqual(collapsed[0]["asset_id"], "d3")  # prefers v5-bound representative
+        self.assertEqual(collapsed[0]["duplicate_count"], 4)
+        self.assertEqual(collapsed[0]["duplicate_asset_ids"], ["d1", "d2", "d3", "d4"])
+        self.assertEqual(collapsed[1]["asset_id"], "b1")
+        self.assertEqual(collapsed[2]["asset_id"], "m1")
+        self.assertEqual(collapsed[3]["asset_id"], "m2")
+
 
 class TestV5Stories(unittest.TestCase):
     """Verify v5 schema creation, UTC normalization, story rendering, and parallel-event device filtering."""
@@ -641,6 +665,46 @@ class TestV5Stories(unittest.TestCase):
         period_stories = load_v5_stories_for_period(conn, "2026-07-01", "2026-07-31")
         self.assertEqual(len(period_stories), 1)
         self.assertEqual(period_stories[0]["bound_assets_count"], 1)
+
+    def test_load_v5_matching_events_for_assets(self) -> None:
+        from backend.routers.media_modules.v5_story_queries import load_v5_matching_events_for_assets
+
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        ensure_v5_story_tables(conn)
+        # 35-day parent event, 2-day child event, and an umbrella (should never match)
+        conn.execute(
+            """
+            INSERT INTO v5_stories (story_id, title, story_kind, timeline_significance, start_utc, end_utc)
+            VALUES (1, 'Vacation Summer 2026', 'event', 'high', '2026-06-17 00:00:00', '2026-07-22 23:59:59')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO v5_stories (story_id, parent_story_id, title, story_kind, timeline_significance, start_utc, end_utc)
+            VALUES (2, 1, 'Flying Back Home', 'event', 'high', '2026-07-21 00:00:00', '2026-07-22 23:59:59')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO v5_stories (story_id, title, story_kind, timeline_significance, start_utc, end_utc)
+            VALUES (3, 'Some Umbrella', 'umbrella', 'high', '2026-06-01 00:00:00', '2026-08-01 23:59:59')
+            """
+        )
+        res = load_v5_matching_events_for_assets(
+            conn,
+            [
+                ("a_both", "2026-07-21 12:00:00"),
+                ("a_child_bound", "2026-07-21 14:00:00"),
+                ("a_outside", "2026-09-01 10:00:00"),
+            ],
+            bound_badges_by_aid={
+                "a_child_bound": [{"story_id": 2, "binding_role": "featured"}],
+            },
+        )
+        self.assertEqual([e["story_id"] for e in res["a_both"]], [2, 1])
+        self.assertEqual([e["story_id"] for e in res["a_child_bound"]], [1])
+        self.assertNotIn("a_outside", res)
 
     def test_load_v5_monthly_event_counts(self) -> None:
         conn = sqlite3.connect(":memory:")

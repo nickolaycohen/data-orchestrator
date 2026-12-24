@@ -150,6 +150,8 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
     });
   });
 
+  const itemsById = new Map(items.map(it => [it.asset_id, it]));
+
   listEl.innerHTML = items
     .map(a => {
       const hasSub = Boolean(a.subevent);
@@ -328,11 +330,26 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
           ? `<div style="margin-top: 0.12rem; display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">${badDatePill}${v5StoryPills}${featuredFolderPills}${pipelinePill}${personalAlbumPill}${featuredKindPill}${assetFeaturedTagPills}${allMediaThirdLinePill}${orgFolders}</div>`
           : '';
 
+      const dupCopiesBadge = (a.duplicate_count || 0) > 1
+        ? `<button type="button" class="badge badge-xs badge-cyan font-mono btn-asset-status-dup-copies" data-asset-id="${escapeHtml(a.asset_id)}" title="${escapeHtml(`${(a.duplicate_filenames || []).join('\n')}\nClick to compare all ${a.duplicate_count} exact copies`)}" style="cursor: pointer; border: none;">🃏 ${a.duplicate_count} copies</button>`
+        : '';
+
       const defaultPersonalAlbum = a.subevent || a.organizer_moment_name || a.moment_name || 'Unsorted';
-      const createMomentBtn =
-        !a.personal_album && openResolveDisjointModal
-          ? `<button type="button" class="btn btn-xs btn-cyan btn-asset-status-create-moment" data-asset-id="${escapeHtml(a.asset_id)}" data-filename="${escapeHtml(a.original_filename)}" data-date="${escapeHtml((a.date_created_utc || '').slice(0, 10))}" title="Create a new Moment seeded with just this 1 asset (instead of an Asset Featured folder), then add same-day assets during Curation" style="padding: 0.18rem 0.45rem; font-size: 0.68rem;">✨ New Moment</button>`
-          : '';
+      const activeV5StoryIds = new Set(activeV5Stories.map(vs => vs.story_id));
+      const matchV5Ev = onOpenV5Story
+        ? (a.v5_matching_events || []).find(ev => !activeV5StoryIds.has(ev.story_id))
+        : undefined;
+      const openV5EvBtn = matchV5Ev
+        ? (() => {
+            const shortMatchTitle =
+              matchV5Ev.title.length > 22 ? `${matchV5Ev.title.slice(0, 21)}…` : matchV5Ev.title;
+            const dateRange =
+              matchV5Ev.date_max && matchV5Ev.date_max !== matchV5Ev.date_min
+                ? `${matchV5Ev.date_min}..${matchV5Ev.date_max}`
+                : matchV5Ev.date_min;
+            return `<button type="button" class="btn btn-xs btn-cyan btn-asset-status-open-v5-event" data-asset-id="${escapeHtml(a.asset_id)}" data-story-id="${matchV5Ev.story_id}" data-date-min="${escapeHtml(matchV5Ev.date_min || '')}" data-date-max="${escapeHtml(matchV5Ev.date_max || matchV5Ev.date_min || '')}" title="${escapeHtml(`Open v5 Event "${matchV5Ev.title}" (${dateRange}) in deduplicated Card Deck preview to curate & bind unique shots`)}" style="padding: 0.18rem 0.48rem; font-size: 0.68rem; max-width: 230px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">🖼️ Open ${escapeHtml(shortMatchTitle)}</button>`;
+          })()
+        : '';
       const personalActionBtn = a.personal_album
         ? `<button type="button" class="btn btn-xs btn-outline btn-asset-status-unroute-personal" data-asset-id="${escapeHtml(a.asset_id)}" data-filename="${escapeHtml(a.original_filename)}" title="Remove from Personal Outbox routing" style="padding: 0.18rem 0.42rem; font-size: 0.68rem;">↩️</button>`
         : a.pipeline_version !== 'v4'
@@ -365,10 +382,10 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
             : '');
       const rightActionHtml =
         a.personal_album
-          ? `${v5ActionBtn}${personalActionBtn}${badDateActionBtn}`
+          ? `${openV5EvBtn}${v5ActionBtn}${personalActionBtn}${badDateActionBtn}`
           : isInCuratedMoment && targetCuratedMoment
-            ? `${v5ActionBtn}${createMomentBtn}<button type="button" class="badge badge-xs ${isTargetSubevent ? 'badge-purple' : 'badge-blue'} font-mono btn-asset-status-focus-pill" data-moment-name="${escapeHtml(targetCuratedMoment)}" title="Included in Curated assets for '${escapeHtml(targetCuratedMoment)}' — Asset Publishing disabled. Click to jump to this Moment in Moment Picker to Feature the Moment instead." style="cursor: pointer; border: none;">${isTargetSubevent ? '🌿' : '🏷️'} ${escapeHtml(targetCuratedMoment)}</button>${personalActionBtn}${badDateActionBtn}`
-            : `${v5ActionBtn}${createMomentBtn}<button type="button" class="btn btn-xs btn-purple btn-asset-status-publish-v4" data-mode="asset" data-asset-id="${escapeHtml(a.asset_id)}" data-moment-name="${escapeHtml(a.organizer_moment_name || a.moment_name || '')}" data-filename="${escapeHtml(a.original_filename)}" title="Open Asset Preview &amp; Tagging to confirm Featured tag and publish to Featured/[Category]" style="padding: 0.18rem 0.48rem; font-size: 0.68rem;">🌟 Asset Publish</button>${personalActionBtn}${badDateActionBtn}`;
+            ? `${openV5EvBtn}${v5ActionBtn}<button type="button" class="badge badge-xs ${isTargetSubevent ? 'badge-purple' : 'badge-blue'} font-mono btn-asset-status-focus-pill" data-moment-name="${escapeHtml(targetCuratedMoment)}" title="Included in Curated assets for '${escapeHtml(targetCuratedMoment)}' — Asset Publishing disabled. Click to jump to this Moment in Moment Picker to Feature the Moment instead." style="cursor: pointer; border: none;">${isTargetSubevent ? '🌿' : '🏷️'} ${escapeHtml(targetCuratedMoment)}</button>${personalActionBtn}${badDateActionBtn}`
+            : `${openV5EvBtn}${v5ActionBtn}<button type="button" class="btn btn-xs btn-purple btn-asset-status-publish-v4" data-mode="asset" data-asset-id="${escapeHtml(a.asset_id)}" data-moment-name="${escapeHtml(a.organizer_moment_name || a.moment_name || '')}" data-filename="${escapeHtml(a.original_filename)}" title="Open Asset Preview &amp; Tagging to confirm Featured tag and publish to Featured/[Category]" style="padding: 0.18rem 0.48rem; font-size: 0.68rem;">🌟 Asset Publish</button>${personalActionBtn}${badDateActionBtn}`;
 
       return `
         <div class="publish-asset-row${hasEvent || hasSub || hasUmb ? ' is-selected' : ' is-unselected-grey'}" data-asset-id="${escapeHtml(a.asset_id)}" style="justify-content: space-between; gap: 0.65rem;">
@@ -384,6 +401,7 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
                 ${scoreMetricsHtml}
                 <span class="font-mono text-muted" style="font-size: 0.68rem;">${escapeHtml(a.date_created_utc)}</span>
                 ${a.device ? `<span class="badge badge-xs badge-outline font-mono">${escapeHtml(a.device)}</span>` : ''}
+                ${dupCopiesBadge}
                 ${statusPill}
                 ${umbPill}
                 ${subPill}
@@ -468,17 +486,35 @@ export function renderAssetStatusList(opts: RenderAssetStatusListOptions): void 
     });
   });
 
-  listEl.querySelectorAll<HTMLButtonElement>('.btn-asset-status-create-moment').forEach(btn => {
+  listEl.querySelectorAll<HTMLButtonElement>('.btn-asset-status-dup-copies').forEach(btn => {
     btn.addEventListener('click', () => {
       const aid = btn.dataset.assetId || '';
-      const fn = btn.dataset.filename || '';
-      const dt = btn.dataset.date || 'Event';
-      if (!aid || !openResolveDisjointModal) return;
-      void openResolveDisjointModal(`New Moment ${dt} (${fn || aid.slice(0, 8)})`, '', {
-        assetIds: [aid],
-        isUnassignedCluster: true,
-        defaultTimeframeDays: 0,
+      const asset = itemsById.get(aid);
+      if (!aid || !asset) return;
+      const copyIds = asset.duplicate_asset_ids && asset.duplicate_asset_ids.length ? asset.duplicate_asset_ids : [aid];
+      openCleanupPreviewModal(aid, {
+        assetIds: copyIds,
+        groupLabel: `Exact Copies (${asset.duplicate_count || copyIds.length})`,
+        hideMarkRemoved: true,
+        onClose: (mutated) => {
+          if (mutated && onRefresh) onRefresh();
+        },
       });
+    });
+  });
+
+  listEl.querySelectorAll<HTMLButtonElement>('.btn-asset-status-open-v5-event').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const aid = btn.dataset.assetId || '';
+      const sid = Number(btn.dataset.storyId || '0');
+      const dMin = btn.dataset.dateMin || '';
+      const dMax = btn.dataset.dateMax || dMin;
+      if (sid <= 0) return;
+      window.dispatchEvent(
+        new CustomEvent('v5-focus-event-in-timeline', {
+          detail: { storyId: sid, dateMin: dMin, dateMax: dMax, assetId: aid },
+        })
+      );
     });
   });
 

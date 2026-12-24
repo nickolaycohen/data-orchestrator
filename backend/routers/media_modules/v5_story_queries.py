@@ -2157,3 +2157,90 @@ def _list_compact_stories(conn: sqlite3.Connection) -> tuple[list[dict], list[di
     all_s = [_story_row_to_dict(r, slots=slots_map.get(int(r[0]), [])) for r in rows]
     milestones = [s for s in all_s if s["story_kind"] == "milestone"]
     return all_s, milestones
+
+
+def load_v5_matching_events_for_assets(
+    conn: sqlite3.Connection,
+    asset_dates: list[tuple[str, str]],
+    bound_badges_by_aid: dict[str, list[dict]] | None = None,
+) -> dict[str, list[dict]]:
+    """Find unbound v5 Events whose UTC timeframe contains each asset's capture timestamp.
+
+    Prioritizes specific child events (non-parent) and shorter spans first so a 2-day
+    sub-event ranks ahead of a 35-day parent trip.
+    """
+    if not asset_dates or not _table_exists(conn, "v5_stories"):
+        return {}
+
+    rows = conn.execute(
+        """
+        SELECT story_id, title, start_utc, end_utc, parent_story_id
+        FROM v5_stories
+        WHERE story_kind = 'event'
+          AND start_utc IS NOT NULL
+        """
+    ).fetchall()
+    if not rows:
+        return {}
+
+    parent_ids = {int(r[4]) for r in rows if r[4] is not None}
+    events: list[tuple[int, str, str, str, bool, float, str, str]] = []
+    for sid, title, start_u, end_u, _pid in rows:
+        s_ts = normalize_utc_timestamp(start_u, end_of_day=False)
+        if not s_ts:
+            continue
+        e_ts = (
+            normalize_utc_timestamp(end_u, end_of_day=True)
+            if end_u
+            else (normalize_utc_timestamp(s_ts[:10], end_of_day=True) or s_ts)
+        )
+        if not e_ts or e_ts < s_ts:
+            e_ts = s_ts
+        try:
+            span_secs = (
+                datetime.strptime(e_ts, "%Y-%m-%d %H:%M:%S")
+                - datetime.strptime(s_ts, "%Y-%m-%d %H:%M:%S")
+            ).total_seconds()
+        except ValueError:
+            span_secs = 0.0
+        sid_i = int(sid)
+        is_parent = sid_i in parent_ids
+        events.append((sid_i, str(title or f"Event #{sid_i}"), s_ts, e_ts, is_parent, span_secs, s_ts[:10], e_ts[:10]))
+
+    if not events:
+        return {}
+
+    out: dict[str, list[dict]] = {}
+    badges_map = bound_badges_by_aid or {}
+    for aid_raw, dt_raw in asset_dates:
+        aid = str(aid_raw or "").strip()
+        if not aid:
+            continue
+        dt = str(dt_raw or "").strip()[:19]
+        if len(dt) < 10:
+            continue
+        if len(dt) == 10:
+            dt = f"{dt} 12:00:00"
+        active_bound = {
+            int(b["story_id"])
+            for b in badges_map.get(aid, [])
+            if b.get("story_id") is not None and b.get("binding_role") != "exclude"
+        }
+        matches = [
+            ev for ev in events
+            if ev[2] <= dt <= ev[3] and ev[0] not in active_bound
+        ]
+        if not matches:
+            continue
+        matches.sort(key=lambda ev: (ev[4], ev[5], ev[0]))
+        out[aid] = [
+            {
+                "story_id": ev[0],
+                "title": ev[1],
+                "story_kind": "event",
+                "date_min": ev[6],
+                "date_max": ev[7],
+            }
+            for ev in matches[:3]
+        ]
+    return out
