@@ -1773,5 +1773,21 @@ class TestV5GisLookup(unittest.TestCase):
             conn.close()
 
 
+    def test_v5_module_split_reexports(self) -> None:
+        from backend.routers.media_modules import v5_candidates, v5_date_overrides, v5_story_queries
+
+        for name in (
+            "VALID_DATE_OVERRIDE_STATUSES",
+            "clear_assets_date_override",
+            "detect_timestamp_spikes_in_range",
+            "load_bad_date_overrides_map",
+            "load_v5_range_preview_assets",
+            "mark_assets_date_override",
+        ):
+            self.assertIs(getattr(v5_story_queries, name), getattr(v5_date_overrides, name))
+        for name in ("_load_candidate_face_metrics", "resolve_v5_story_candidates"):
+            self.assertIs(getattr(v5_story_queries, name), getattr(v5_candidates, name))
+
+
 if __name__ == "__main__":
     unittest.main()

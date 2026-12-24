@@ -1,6 +1,8 @@
 """v5 Timeline Stories, Events, Themes, Milestones & Asset Bindings FastAPI Router (DB-only).
 
-Schema, loaders, narrative rendering, and candidate resolution live in `v5_story_queries.py`.
+Schema, loaders, and narrative rendering live in `v5_story_queries.py`;
+candidate resolution lives in `v5_candidates.py`; bad-date quarantine, spike detection,
+and range thumbnail previews live in `v5_date_overrides.py`.
 Public symbols are re-exported here for backwards compatibility.
 """
 
@@ -15,6 +17,14 @@ from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
 from backend.routers.media_modules.media_core import MEDIA_DB_PATH
+from backend.routers.media_modules.v5_candidates import resolve_v5_story_candidates
+from backend.routers.media_modules.v5_date_overrides import (
+    clear_assets_date_override,
+    detect_timestamp_spikes_in_range,
+    load_bad_date_overrides_map,
+    load_v5_range_preview_assets,
+    mark_assets_date_override,
+)
 from backend.routers.media_modules.v5_gis import (
     lookup_v5_assets_gis,
     reverse_geocode_osm_nominatim,
@@ -35,24 +45,18 @@ from backend.routers.media_modules.v5_story_queries import (
     _safe_json_loads,
     _story_row_to_dict,
     _table_exists,
-    clear_assets_date_override,
     compute_season_label,
-    detect_timestamp_spikes_in_range,
     ensure_v5_story_tables,
     find_duplicate_v5_story,
-    load_bad_date_overrides_map,
     load_v5_bound_asset_ids,
     load_v5_matching_events_for_assets,
     load_v5_monthly_event_counts,
     load_v5_ongoing_stories,
-    load_v5_range_preview_assets,
     load_v5_stories_for_period,
     load_v5_story_badges_for_assets,
     load_v5_timeline_events,
-    mark_assets_date_override,
     normalize_utc_timestamp,
     render_v5_story_text,
-    resolve_v5_story_candidates,
 )
 
 router = APIRouter()

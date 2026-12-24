@@ -759,7 +759,7 @@ def get_top_rated_assets_status(
 
     bad_date_map: dict[str, dict] = {}
     try:
-        from .v5_story_queries import load_bad_date_overrides_map
+        from .v5_date_overrides import load_bad_date_overrides_map
 
         bd_conn = sqlite3.connect(f"file:{MEDIA_DB_PATH}?mode=ro", uri=True, timeout=10)
         try:

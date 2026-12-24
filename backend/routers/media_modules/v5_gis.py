@@ -13,9 +13,9 @@ import urllib.request
 from typing import Any
 
 from backend.routers.media_modules.media_core import _haversine_meters
+from backend.routers.media_modules.v5_date_overrides import load_bad_date_overrides_map
 from backend.routers.media_modules.v5_story_queries import (
     _table_exists,
-    load_bad_date_overrides_map,
     normalize_utc_timestamp,
 )
 

@@ -11,6 +11,7 @@ const V5_STORIES_FILES = new Set([
   'v5StoryModal.ts',
   'v5StoryBindTab.ts',
   'v5StoryEditorTab.ts',
+  'v5GisPanel.ts',
   'v5StoryModalHelpers.ts',
   'v5AssetCard.ts',
   'v5HoverPopover.ts',
@@ -34,6 +35,7 @@ const CURATION_MODALS_FILES = new Set([
 
 const TIMELINE_FILES = new Set([
   'timelineChart.ts',
+  'timelineSvgRenderers.ts',
   'timelineDetailDrawer.ts',
   'timelineSync.ts'
 ]);
