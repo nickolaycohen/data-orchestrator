@@ -4,11 +4,13 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
+import time
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter
 from pydantic import BaseModel
@@ -37,14 +39,287 @@ PRIVATE_MBP_LIBRARY_PATH = Path(
 )
 
 
+_SSH_PROBE_CACHE: dict[str, Any] = {"ts": 0.0, "online": False, "error": ""}
+_SSH_PROBE_TTL_SEC = 20.0
+
+
 def _resolve_outbox_root() -> Path:
-    """Prefer SMB-mounted MBP ~/Pictures/Personal Outbox; fall back to LaCie when offline."""
+    """Always stage into canonical local LaCie Outbox (unless PERSONAL_OUTBOX_ROOT overrides it)."""
     override = (os.environ.get("PERSONAL_OUTBOX_ROOT") or "").strip()
     if override:
         return Path(override)
-    if MBP_OUTBOX_ROOT.parent.exists():
-        return MBP_OUTBOX_ROOT
     return LACIE_OUTBOX_ROOT
+
+
+def _check_mbp_ssh_online(force_refresh: bool = False) -> tuple[bool, str]:
+    """Fast cached SSH reachability check against MBP (never hangs summary requests)."""
+    now = time.monotonic()
+    if not force_refresh and (now - float(_SSH_PROBE_CACHE.get("ts") or 0.0)) < _SSH_PROBE_TTL_SEC:
+        return bool(_SSH_PROBE_CACHE.get("online")), str(_SSH_PROBE_CACHE.get("error") or "")
+    try:
+        proc = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=2", MBP_SSH_TARGET, "true"],
+            capture_output=True,
+            text=True,
+            timeout=4,
+        )
+        if proc.returncode == 0:
+            online, err = True, ""
+        else:
+            stderr_lc = (proc.stderr or "").lower()
+            online, err = False, ("auth_required" if "permission denied" in stderr_lc else "offline")
+    except Exception:
+        online, err = False, "offline"
+    _SSH_PROBE_CACHE["ts"] = now
+    _SSH_PROBE_CACHE["online"] = online
+    _SSH_PROBE_CACHE["error"] = err
+    return online, err
+
+
+def _pull_remote_json_file(remote_filename: str, local_dest: Path) -> tuple[bool, str]:
+    """Fetch a JSON file from MBP_REMOTE_OUTBOX_PATH over SSH and atomically persist it locally."""
+    safe_name = os.path.basename(remote_filename)
+    remote_cmd = f'cat "{MBP_REMOTE_OUTBOX_PATH}/{safe_name}"'
+    try:
+        proc = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", MBP_SSH_TARGET, remote_cmd],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except Exception as exc:
+        return False, str(exc)
+    if proc.returncode != 0:
+        err_txt = (proc.stderr or "").strip()
+        if "no such file" in err_txt.lower():
+            return False, "missing"
+        return False, err_txt or f"SSH exit {proc.returncode}"
+    raw = (proc.stdout or "").strip()
+    if not raw:
+        return False, "empty"
+    try:
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            return False, "invalid_json"
+    except Exception as exc:
+        return False, f"invalid_json: {exc}"
+    try:
+        local_dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = local_dest.with_suffix(local_dest.suffix + ".tmp")
+        tmp.write_text(json.dumps(parsed, indent=2), encoding="utf-8")
+        tmp.replace(local_dest)
+    except Exception as exc:
+        return False, f"write_failed: {exc}"
+    return True, "ok"
+
+
+def _read_cached_inventory_map(
+    outbox_root: Path,
+) -> tuple[int, dict[tuple[str, str], tuple[str, str]], set[str]]:
+    """Read local personal_inventory.json cache into (count, {(fn_lc, dt_min): (uuid, album)}, {fn_lc})."""
+    inv_path = outbox_root / "personal_inventory.json"
+    if not inv_path.exists():
+        return 0, {}, set()
+    by_key: dict[tuple[str, str], tuple[str, str]] = {}
+    filenames_lc: set[str] = set()
+    try:
+        inv_data = json.loads(inv_path.read_text(encoding="utf-8"))
+        items = inv_data.get("items") or []
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            fn_lc = str(it.get("original_filename") or "").strip().lower()
+            dt_m = str(it.get("date_created_min") or "").strip()
+            pu = str(it.get("private_asset_uuid") or "").strip()
+            al = str(it.get("album_name") or "").strip()
+            if fn_lc:
+                filenames_lc.add(fn_lc)
+            if fn_lc and dt_m and pu:
+                by_key.setdefault((fn_lc, dt_m), (pu, al))
+        return int(inv_data.get("count") or len(items)), by_key, filenames_lc
+    except Exception:
+        return 0, {}, set()
+
+
+def _scan_outbox_disk_files(outbox_root: Path) -> list[dict]:
+    """Scan non-hidden, non-underscore album subfolders in outbox_root for physical media files."""
+    if not outbox_root.exists() or not outbox_root.is_dir():
+        return []
+    found: list[dict] = []
+    try:
+        for sub in sorted(outbox_root.iterdir()):
+            if not sub.is_dir() or sub.name.startswith(("_", ".")):
+                continue
+            for fpath in sorted(sub.iterdir()):
+                if fpath.is_file() and not fpath.name.startswith("."):
+                    found.append(
+                        {
+                            "album_name": sub.name,
+                            "filename": fpath.name,
+                            "relpath": f"{sub.name}/{fpath.name}",
+                            "path": fpath,
+                        }
+                    )
+    except OSError:
+        return found
+    return found
+
+
+def _find_stranded_outbox_files(cur: sqlite3.Cursor, outbox_root: Path) -> list[dict]:
+    """Return physical files sitting in outbox album folders that are not tracked as queued/exported."""
+    disk_files = _scan_outbox_disk_files(outbox_root)
+    if not disk_files:
+        return []
+    pending_paths: set[str] = set()
+    pending_keys: set[tuple[str, str]] = set()
+    for alb, st_path, orig_fn in cur.execute(
+        """
+        SELECT p.album_name, COALESCE(p.staged_path, ''), COALESCE(a.original_filename, '')
+        FROM personal_library_routing p
+        LEFT JOIN assets a ON a.asset_id = p.asset_id
+        WHERE p.status IN ('queued', 'exported')
+        """
+    ).fetchall():
+        alb_lc = str(alb or "").strip().lower()
+        if st_path:
+            try:
+                pending_paths.add(str(Path(st_path).resolve()))
+            except OSError:
+                pending_paths.add(str(st_path))
+            pending_keys.add((alb_lc, Path(str(st_path)).name.lower()))
+        if orig_fn:
+            pending_keys.add((alb_lc, str(orig_fn).strip().lower()))
+    stranded: list[dict] = []
+    for df in disk_files:
+        try:
+            r_str = str(df["path"].resolve())
+        except OSError:
+            r_str = str(df["path"])
+        key = (df["album_name"].lower(), df["filename"].lower())
+        if r_str not in pending_paths and key not in pending_keys:
+            stranded.append(df)
+    return stranded
+
+
+def _archive_verified_local_files(
+    outbox_root: Path,
+    cur: sqlite3.Cursor,
+    receipt_items: list[dict],
+    inv_filenames_lc: set[str],
+) -> int:
+    """Move verified local Outbox files into _Imported/<Album>/ without deleting unverified files."""
+    disk_files = _scan_outbox_disk_files(outbox_root)
+    if not disk_files:
+        return 0
+
+    verified_keys: set[tuple[str, str]] = set()
+    verified_paths: set[str] = set()
+    for it in receipt_items or []:
+        if not isinstance(it, dict):
+            continue
+        alb_lc = str(it.get("album_name") or "").strip().lower()
+        fn_lc = str(it.get("filename") or "").strip().lower()
+        if alb_lc and fn_lc:
+            verified_keys.add((alb_lc, fn_lc))
+
+    for st_path in cur.execute(
+        """
+        SELECT COALESCE(staged_path, '')
+        FROM personal_library_routing
+        WHERE status = 'imported' AND TRIM(COALESCE(staged_path, '')) != ''
+        """
+    ).fetchall():
+        sp = str(st_path[0] or "").strip()
+        if not sp:
+            continue
+        # Only archive DB-imported staged paths when receipt or inventory corroborates
+        p = Path(sp)
+        if p.name.lower() in inv_filenames_lc:
+            try:
+                verified_paths.add(str(p.resolve()))
+            except OSError:
+                verified_paths.add(sp)
+
+    archived = 0
+    touched_dirs: set[Path] = set()
+    for df in disk_files:
+        fpath: Path = df["path"]
+        alb_name: str = df["album_name"]
+        fn_lc = df["filename"].lower()
+        try:
+            r_str = str(fpath.resolve())
+        except OSError:
+            r_str = str(fpath)
+        is_verified = (
+            (alb_name.lower(), fn_lc) in verified_keys
+            or fn_lc in inv_filenames_lc
+            or r_str in verified_paths
+        )
+        if not is_verified:
+            continue
+        arch_dir = outbox_root / "_Imported" / alb_name
+        try:
+            arch_dir.mkdir(parents=True, exist_ok=True)
+            dest = arch_dir / fpath.name
+            if dest.exists():
+                stem, ext = Path(fpath.name).stem, Path(fpath.name).suffix
+                dest = arch_dir / f"{stem}_{int(time.time())}{ext}"
+            shutil.move(str(fpath), str(dest))
+            archived += 1
+            touched_dirs.add(fpath.parent)
+        except OSError:
+            continue
+
+    for d in touched_dirs:
+        try:
+            if d.is_dir() and d != outbox_root and not any(x for x in d.iterdir() if not x.name.startswith(".")):
+                d.rmdir()
+        except OSError:
+            pass
+    return archived
+
+
+def _export_pending_queued_rows(cur: sqlite3.Cursor, outbox_root: Path) -> tuple[int, list[str]]:
+    """Stage any DB rows marked queued (or exported with a missing local file) into outbox_root."""
+    rows = cur.execute(
+        """
+        SELECT p.asset_id, p.album_name, p.status, COALESCE(p.staged_path, ''), COALESCE(a.original_filename, '')
+        FROM personal_library_routing p
+        LEFT JOIN assets a ON a.asset_id = p.asset_id
+        WHERE p.status IN ('queued', 'exported')
+        """
+    ).fetchall()
+    need_stage: list[tuple[str, str, str]] = []
+    for aid, alb, st, st_path, orig_fn in rows:
+        if not aid:
+            continue
+        if st == "queued" or not st_path or not Path(str(st_path)).is_file():
+            need_stage.append((str(aid), _sanitize_album_name(str(alb or ""), fallback="Unsorted"), str(orig_fn or "")))
+    if not need_stage:
+        return 0, []
+
+    orig_map = _resolve_originals_with_fallback(cur, [x[0] for x in need_stage])
+    exported = 0
+    missing: list[str] = []
+    for aid, alb, orig_fn_db in need_stage:
+        info = orig_map.get(aid)
+        if not info:
+            missing.append(orig_fn_db or aid)
+            continue
+        src_file, orig_fn = info
+        dest = _stage_file_to_outbox(outbox_root, alb, aid, src_file, orig_fn or orig_fn_db)
+        cur.execute(
+            """
+            UPDATE personal_library_routing
+            SET status = 'exported',
+                staged_path = ?,
+                exported_at_utc = datetime('now')
+            WHERE asset_id = ?
+            """,
+            (str(dest), aid),
+        )
+        exported += 1
+    return exported, missing
 
 
 class RoutePersonalAssetRequest(BaseModel):
@@ -69,6 +344,7 @@ class UnroutePersonalRequest(BaseModel):
 class ReconcilePersonalRequest(BaseModel):
     album_name: Optional[str] = None
     mark_all_exported: bool = False
+    sync_ssh: bool = True
 
 
 class OpenPersonalOutboxRequest(BaseModel):
@@ -289,6 +565,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -388,17 +665,22 @@ end run
 """
 
 
-def _detect_photos_library() -> str:
+def _get_running_photos_library() -> tuple[bool, str]:
     try:
         pids_proc = subprocess.run(["pgrep", "-x", "Photos"], capture_output=True, text=True, timeout=5)
         pids = [p.strip() for p in pids_proc.stdout.splitlines() if p.strip().isdigit()]
-        if pids:
-            proc = subprocess.run(["lsof", "-p", ",".join(pids)], capture_output=True, text=True, timeout=5)
-            for line in proc.stdout.splitlines():
-                if ".photoslibrary" in line:
-                    return line.strip()
+        if not pids:
+            return False, ""
+        proc = subprocess.run(["lsof", "-p", ",".join(pids)], capture_output=True, text=True, timeout=5)
+        for line in proc.stdout.splitlines():
+            if ".photoslibrary" in line:
+                return True, line.strip()
+        return True, ""
     except Exception:
-        pass
+        return False, ""
+
+
+def _get_default_photos_library_pref() -> str:
     for cmd in (
         ["defaults", "read", "com.apple.Photos", "IPXDefaultLibraryURL"],
         [
@@ -415,6 +697,13 @@ def _detect_photos_library() -> str:
         except Exception:
             pass
     return ""
+
+
+def _detect_photos_library() -> str:
+    running, lib = _get_running_photos_library()
+    if running and lib:
+        return lib
+    return _get_default_photos_library_pref()
 
 
 def _resolve_local_library_db(detected: str) -> Optional[Path]:
@@ -489,8 +778,25 @@ def _save_receipt(receipt: dict) -> None:
     tmp.replace(RECEIPT_PATH)
 
 
+def _write_inventory_file(local_db: Optional[Path]) -> int:
+    _by_key, inv_records = _load_local_inventory(local_db)
+    if not inv_records:
+        return 0
+    payload = {
+        "exported_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+        "library_db": str(local_db),
+        "count": len(inv_records),
+        "items": inv_records,
+    }
+    tmp = INVENTORY_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    tmp.replace(INVENTORY_PATH)
+    return len(inv_records)
+
+
 def _collect_albums() -> dict[str, list[dict]]:
     by_album: dict[str, list[dict]] = {}
+    seen_paths: set[str] = set()
     if MANIFEST_PATH.exists():
         try:
             manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
@@ -501,6 +807,10 @@ def _collect_albums() -> dict[str, list[dict]]:
                     continue
                 fpath = OUTBOX_ROOT / rel
                 if fpath.is_file():
+                    resolved_str = str(fpath.resolve())
+                    if resolved_str in seen_paths:
+                        continue
+                    seen_paths.add(resolved_str)
                     by_album.setdefault(alb, []).append(
                         {
                             "asset_id": item.get("asset_id") or "",
@@ -512,21 +822,25 @@ def _collect_albums() -> dict[str, list[dict]]:
                     )
         except Exception as exc:
             print(f"Warning: could not parse manifest.json ({exc}); falling back to directory scan.")
-    if not by_album:
-        for sub in sorted(OUTBOX_ROOT.iterdir()):
-            if not sub.is_dir() or sub.name.startswith(("_", ".")):
-                continue
-            for fpath in sorted(sub.iterdir()):
-                if fpath.is_file() and not fpath.name.startswith("."):
-                    by_album.setdefault(sub.name, []).append(
-                        {
-                            "asset_id": "",
-                            "album_name": sub.name,
-                            "filename": fpath.name,
-                            "date_created_min": "",
-                            "path": fpath,
-                        }
-                    )
+    # Always merge any additional/stranded files sitting directly in album subfolders
+    for sub in sorted(OUTBOX_ROOT.iterdir()):
+        if not sub.is_dir() or sub.name.startswith(("_", ".")):
+            continue
+        for fpath in sorted(sub.iterdir()):
+            if fpath.is_file() and not fpath.name.startswith("."):
+                resolved_str = str(fpath.resolve())
+                if resolved_str in seen_paths:
+                    continue
+                seen_paths.add(resolved_str)
+                by_album.setdefault(sub.name, []).append(
+                    {
+                        "asset_id": "",
+                        "album_name": sub.name,
+                        "filename": fpath.name,
+                        "date_created_min": "",
+                        "path": fpath,
+                    }
+                )
     return by_album
 
 
@@ -537,11 +851,29 @@ def main() -> int:
     parser.add_argument("--export-inventory", action="store_true", help="Write personal_inventory.json from local Private.photoslibrary")
     args = parser.parse_args()
 
-    detected = _detect_photos_library()
+    is_running, running_lib = _get_running_photos_library()
+    detected = running_lib if (is_running and running_lib) else _get_default_photos_library_pref()
     detected_lc = detected.lower()
     if any(bad in detected_lc for bad in ("all-media.photoslibrary", "media organizer.photoslibrary")):
         print(f"ABORTED: Wrong Photos library active ({detected}). Switch Photos.app to Private.photoslibrary first.")
         return 1
+
+    if not is_running and not args.dry_run and not args.export_inventory:
+        target_lib = next((cand for cand in DEFAULT_LOCAL_LIBRARIES if (cand / "database" / "Photos.sqlite").exists()), None)
+        if target_lib is not None:
+            print(f"Photos.app is not running — opening {target_lib.name}...")
+            subprocess.Popen(["open", "-a", "Photos", str(target_lib)])
+            for _ in range(15):
+                time.sleep(1)
+                is_running, running_lib = _get_running_photos_library()
+                r_lc = (running_lib or "").lower()
+                if any(bad in r_lc for bad in ("all-media.photoslibrary", "media organizer.photoslibrary")):
+                    print(f"ABORTED: Wrong Photos library opened ({running_lib}).")
+                    return 1
+                if is_running and any(ok in r_lc for ok in ("private.photoslibrary", "personal.photoslibrary")):
+                    detected = running_lib
+                    detected_lc = r_lc
+                    break
 
     local_db = _resolve_local_library_db(detected)
     inv_by_key, inv_records = _load_local_inventory(local_db)
@@ -550,16 +882,8 @@ def main() -> int:
         if not inv_records:
             print("Could not locate local Private.photoslibrary/database/Photos.sqlite to export inventory.")
             return 1
-        payload = {
-            "exported_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
-            "library_db": str(local_db),
-            "count": len(inv_records),
-            "items": inv_records,
-        }
-        tmp = INVENTORY_PATH.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        tmp.replace(INVENTORY_PATH)
-        print(f"Exported {len(inv_records)} inventory item(s) to {INVENTORY_PATH}")
+        written = _write_inventory_file(local_db)
+        print(f"Exported {written} inventory item(s) to {INVENTORY_PATH}")
         return 0
 
     if not args.force and not args.dry_run and not any(ok in detected_lc for ok in ("private.photoslibrary", "personal.photoslibrary")):
@@ -673,6 +997,11 @@ def main() -> int:
                 alb_dir.rmdir()
         except OSError:
             pass
+
+    try:
+        _write_inventory_file(local_db)
+    except Exception:
+        pass
 
     print(f"Done: {imported_cnt} imported, {linked_cnt} existing linked into Personal/[Album], {error_cnt} error(s). Receipt: {RECEIPT_PATH}")
     return 0 if error_cnt == 0 else 1
@@ -790,8 +1119,8 @@ def _count_pending_receipt_items(cur: sqlite3.Cursor, outbox_root: Path) -> int:
 
 
 @router.get("/personal/summary")
-def get_personal_summary():
-    """Return Personal Library Branch (MBP Outbox) summary & album breakdown."""
+def get_personal_summary(probe_ssh: bool = True, force_probe: bool = False):
+    """Return Personal Library Branch (Outbox) summary, SSH reachability & stranded file info."""
     if not MEDIA_DB_PATH or not MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}
 
@@ -826,10 +1155,25 @@ def get_personal_summary():
             for r in rows
         ]
         outbox_root = _resolve_outbox_root()
+        outbox_location = (
+            "lacie"
+            if outbox_root == LACIE_OUTBOX_ROOT
+            else ("mbp" if outbox_root == MBP_OUTBOX_ROOT else "custom")
+        )
         pending_receipt = _count_pending_receipt_items(cur, outbox_root)
+        stranded = _find_stranded_outbox_files(cur, outbox_root)
+        queued_cnt = sum(a["queued_count"] for a in albums)
+        exported_cnt = sum(a["exported_count"] for a in albums)
+        imported_cnt = sum(a["imported_count"] for a in albums)
+
+        mbp_ssh_online, mbp_ssh_error = (
+            _check_mbp_ssh_online(force_refresh=force_probe) if probe_ssh else (False, "")
+        )
+
         priv_db = PRIVATE_MBP_LIBRARY_PATH / "database" / "Photos.sqlite"
         mbp_online = False
         mbp_assets = 0
+        mbp_inventory_source = "none"
         if priv_db.exists():
             try:
                 c_pr = sqlite3.connect(f"file:{priv_db}?mode=ro&immutable=1", uri=True, timeout=5)
@@ -839,23 +1183,40 @@ def get_personal_summary():
                         or 0
                     )
                     mbp_online = True
+                    mbp_inventory_source = "smb"
                 finally:
                     c_pr.close()
             except Exception:
                 pass
+        if not mbp_online:
+            cached_cnt, _cached_map, _cached_fns = _read_cached_inventory_map(outbox_root)
+            if cached_cnt > 0:
+                mbp_assets = cached_cnt
+                mbp_inventory_source = "inventory_cache"
+
         return {
             "ok": True,
             "outbox_root": str(outbox_root),
+            "outbox_location": outbox_location,
             "outbox_exists": _outbox_parent_mounted(outbox_root),
             "outbox_on_mbp": outbox_root == MBP_OUTBOX_ROOT,
             "mbp_ssh_target": MBP_SSH_TARGET,
+            "mbp_ssh_online": mbp_ssh_online,
+            "mbp_ssh_error": mbp_ssh_error,
             "mbp_library_path": str(PRIVATE_MBP_LIBRARY_PATH),
             "mbp_library_online": mbp_online,
             "mbp_library_assets": mbp_assets,
+            "mbp_inventory_source": mbp_inventory_source,
             "total_assets": sum(a["total_count"] for a in albums),
-            "queued_count": sum(a["queued_count"] for a in albums),
-            "exported_count": sum(a["exported_count"] for a in albums),
-            "imported_count": sum(a["imported_count"] for a in albums),
+            "queued_count": queued_cnt,
+            "exported_count": exported_cnt,
+            "imported_count": imported_cnt,
+            "pending_push_count": queued_cnt + exported_cnt + len(stranded),
+            "stranded_files_count": len(stranded),
+            "stranded_files": [
+                {"album_name": f["album_name"], "filename": f["filename"], "relpath": f["relpath"]}
+                for f in stranded[:20]
+            ],
             "receipt_pending_count": pending_receipt,
             "albums": albums,
         }
@@ -1181,31 +1542,55 @@ def unroute_personal_assets(req: UnroutePersonalRequest):
 
 @router.post("/personal/reconcile-imported")
 def reconcile_personal_imported(req: ReconcilePersonalRequest):
-    """Mark Personal assets as imported using <OUTBOX>/imported_receipt.json or explicit mark_all_exported."""
+    """Mark Personal assets as imported using verified receipt / MBP inventory (optionally pulled via SSH)."""
     if not MEDIA_DB_PATH or not MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}
 
     try:
+        outbox_root = _resolve_outbox_root()
+        receipt_path = outbox_root / "imported_receipt.json"
+        inventory_path = outbox_root / "personal_inventory.json"
+        mbp_ssh_online = False
+
+        if req.sync_ssh:
+            mbp_ssh_online, _ssh_err = _check_mbp_ssh_online(force_refresh=True)
+            if mbp_ssh_online:
+                exp_cmd = (
+                    f'if [ -f "{MBP_REMOTE_OUTBOX_PATH}/import_to_personal_photos.py" ]; then '
+                    f'python3 "{MBP_REMOTE_OUTBOX_PATH}/import_to_personal_photos.py" --export-inventory; fi'
+                )
+                try:
+                    subprocess.run(
+                        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", MBP_SSH_TARGET, exp_cmd],
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                    )
+                except Exception:
+                    pass
+                _pull_remote_json_file("imported_receipt.json", receipt_path)
+                _pull_remote_json_file("personal_inventory.json", inventory_path)
+        else:
+            mbp_ssh_online = bool(_SSH_PROBE_CACHE.get("online"))
+
         with _planner_db_lock("Reconcile Personal Imported Receipt"), contextlib.closing(
             _open_rw_media_db(60.0)
         ) as conn:
             cur = conn.cursor()
             _ensure_personal_routing_schema(cur)
-            outbox_root = _resolve_outbox_root()
-            receipt_path = outbox_root / "imported_receipt.json"
-            inventory_path = outbox_root / "personal_inventory.json"
             reconciled = 0
             updated_existing = 0
             seeded_from_mbp = 0
+            receipt_items: list[dict] = []
 
             if receipt_path.exists():
                 try:
                     data = json.loads(receipt_path.read_text(encoding="utf-8"))
-                    items = data.get("items") or []
+                    receipt_items = [it for it in (data.get("items") or []) if isinstance(it, dict)]
                     by_id = {
                         str(it["asset_id"]).strip(): str(it.get("personal_asset_uuid") or "").strip()
-                        for it in items
-                        if isinstance(it, dict) and it.get("asset_id")
+                        for it in receipt_items
+                        if it.get("asset_id")
                     }
                     if by_id:
                         for batch in _iter_id_chunks(list(by_id.keys()), 500):
@@ -1228,18 +1613,11 @@ def reconcile_personal_imported(req: ReconcilePersonalRequest):
 
             # Scan mounted Private.photoslibrary (read-only immutable=1) + offline personal_inventory.json fallback
             mbp_online, _, inv_by_key = _read_private_library_inventory(PRIVATE_MBP_LIBRARY_PATH)
-            if not inv_by_key and inventory_path.exists():
-                try:
-                    inv_data = json.loads(inventory_path.read_text(encoding="utf-8"))
-                    for it in inv_data.get("items") or []:
-                        fn_lc = str(it.get("original_filename") or "").strip().lower()
-                        dt_m = str(it.get("date_created_min") or "").strip()
-                        pu = str(it.get("private_asset_uuid") or "").strip()
-                        al = str(it.get("album_name") or "").strip()
-                        if fn_lc and dt_m and pu:
-                            inv_by_key.setdefault((fn_lc, dt_m), (pu, al))
-                except Exception:
-                    pass
+            inv_filenames_lc: set[str] = {k[0] for k in inv_by_key.keys() if k and k[0]}
+            if not inv_by_key:
+                _cnt, cached_by_key, cached_fns = _read_cached_inventory_map(outbox_root)
+                inv_by_key = cached_by_key
+                inv_filenames_lc |= cached_fns
 
             if inv_by_key:
                 existing_routed = {
@@ -1314,6 +1692,17 @@ def reconcile_personal_imported(req: ReconcilePersonalRequest):
                 reconciled += cur.rowcount
                 updated_existing += cur.rowcount
 
+            archived_local_files = _archive_verified_local_files(
+                outbox_root, cur, receipt_items, inv_filenames_lc
+            )
+            remaining_pending_count = int(
+                cur.execute(
+                    "SELECT COUNT(*) FROM personal_library_routing WHERE status IN ('queued', 'exported')"
+                ).fetchone()[0]
+                or 0
+            )
+            stranded_after = _find_stranded_outbox_files(cur, outbox_root)
+
             _commit_with_retry(conn)
             _write_outbox_manifest_and_importer(cur, outbox_root)
             _invalidate_caches()
@@ -1322,8 +1711,12 @@ def reconcile_personal_imported(req: ReconcilePersonalRequest):
                 "reconciled_count": reconciled,
                 "seeded_from_mbp": seeded_from_mbp,
                 "updated_existing": updated_existing,
+                "archived_local_files": archived_local_files,
                 "mbp_library_online": mbp_online,
+                "mbp_ssh_online": mbp_ssh_online,
                 "receipt_exists": receipt_path.exists(),
+                "remaining_pending_count": remaining_pending_count,
+                "stranded_files_count": len(stranded_after),
             }
     except Exception as e:
         return {"ok": False, "error": str(e)}
@@ -1331,29 +1724,102 @@ def reconcile_personal_imported(req: ReconcilePersonalRequest):
 
 @router.post("/personal/push-mbp")
 def push_personal_to_mbp(req: PushPersonalMbpRequest):
-    """Ensure Outbox on mounted MBP is up to date, run import_to_personal_photos.py over SSH, and auto-reconcile."""
+    """Stage queued rows locally, rsync Outbox to MBP over SSH (no SMB needed), run importer, pull receipt & reconcile."""
     if not MEDIA_DB_PATH or not MEDIA_DB_PATH.exists():
         return {"ok": False, "error": "Media database unavailable"}
 
     outbox_root = _resolve_outbox_root()
-    if outbox_root != MBP_OUTBOX_ROOT or not _outbox_parent_mounted(MBP_OUTBOX_ROOT):
+    if not _outbox_parent_mounted(outbox_root):
         return {
             "ok": False,
-            "error": f"MBP SMB share is not mounted at '{MBP_OUTBOX_ROOT.parent}'. Mount Nickolay's MacBook Pro first.",
+            "error": f"Local Outbox parent '{outbox_root.parent}' is not mounted.",
         }
 
-    # Ensure manifest.json & import_to_personal_photos.py are refreshed on MBP before SSH call
+    # 1. Auto-export queued rows & regenerate manifest.json + import_to_personal_photos.py
+    auto_exported_count = 0
+    missing_originals: list[str] = []
+    stranded_count = 0
     try:
-        conn = sqlite3.connect(str(MEDIA_DB_PATH), timeout=20)
-        try:
+        with _planner_db_lock("Prepare Personal Outbox for MBP Push"), contextlib.closing(
+            _open_rw_media_db(60.0)
+        ) as conn:
             cur = conn.cursor()
             _ensure_personal_routing_schema(cur)
-            _write_outbox_manifest_and_importer(cur, MBP_OUTBOX_ROOT)
-        finally:
-            conn.close()
+            auto_exported_count, missing_originals = _export_pending_queued_rows(cur, outbox_root)
+            _commit_with_retry(conn)
+            _write_outbox_manifest_and_importer(cur, outbox_root)
+            stranded_count = len(_find_stranded_outbox_files(cur, outbox_root))
     except Exception as exc:
-        return {"ok": False, "error": f"Failed preparing MBP Outbox: {exc}"}
+        return {"ok": False, "error": f"Failed preparing local Outbox: {exc}"}
 
+    # 2. SSH pre-flight: ensure remote Outbox folder exists & resolve absolute path
+    preflight_cmd = f'mkdir -p "{MBP_REMOTE_OUTBOX_PATH}" && cd "{MBP_REMOTE_OUTBOX_PATH}" && pwd'
+    try:
+        pf_proc = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", MBP_SSH_TARGET, preflight_cmd],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+    except Exception as exc:
+        _SSH_PROBE_CACHE.update({"ts": time.monotonic(), "online": False, "error": "offline"})
+        return {"ok": False, "ssh_target": MBP_SSH_TARGET, "error": f"SSH error reaching {MBP_SSH_TARGET}: {exc}"}
+
+    if pf_proc.returncode != 0:
+        err_combined = f"{(pf_proc.stderr or '').strip()}\n{(pf_proc.stdout or '').strip()}".strip()
+        is_auth = "permission denied" in err_combined.lower()
+        _SSH_PROBE_CACHE.update(
+            {"ts": time.monotonic(), "online": False, "error": "auth_required" if is_auth else "offline"}
+        )
+        if is_auth:
+            return {
+                "ok": False,
+                "ssh_target": MBP_SSH_TARGET,
+                "error": (
+                    f"Passwordless SSH to {MBP_SSH_TARGET} denied. "
+                    f"Run once in Mac mini Terminal:\n  ssh-copy-id {MBP_SSH_TARGET}"
+                ),
+            }
+        return {
+            "ok": False,
+            "ssh_target": MBP_SSH_TARGET,
+            "error": f"Could not reach {MBP_SSH_TARGET} over SSH (is MBP awake on the network?).\n\n{err_combined}",
+        }
+
+    remote_abs_dir = (pf_proc.stdout or "").strip().splitlines()[-1].strip()
+    if not remote_abs_dir:
+        return {"ok": False, "ssh_target": MBP_SSH_TARGET, "error": "Failed resolving remote Outbox path on MBP."}
+
+    # 3. rsync local Outbox -> MBP (never --delete so remote _Imported/ & receipts stay safe)
+    remote_dest = f"{MBP_SSH_TARGET}:{shlex.quote(remote_abs_dir.rstrip('/') + '/')}"
+    rsync_cmd = [
+        "rsync",
+        "-az",
+        "-e",
+        "ssh -o BatchMode=yes -o ConnectTimeout=8",
+        "--exclude=_Imported",
+        "--exclude=_Imported/**",
+        "--exclude=imported_receipt.json",
+        "--exclude=personal_inventory.json",
+        "--exclude=.DS_Store",
+        "--exclude=*.tmp",
+        f"{str(outbox_root).rstrip('/')}/",
+        remote_dest,
+    ]
+    try:
+        rs_proc = subprocess.run(rsync_cmd, capture_output=True, text=True, timeout=300)
+    except Exception as exc:
+        return {"ok": False, "ssh_target": MBP_SSH_TARGET, "error": f"rsync error transferring to MBP: {exc}"}
+
+    if rs_proc.returncode != 0:
+        rs_err = f"{(rs_proc.stderr or '').strip()}\n{(rs_proc.stdout or '').strip()}".strip()
+        return {
+            "ok": False,
+            "ssh_target": MBP_SSH_TARGET,
+            "error": f"rsync to MBP failed (code {rs_proc.returncode}):\n\n{rs_err}",
+        }
+
+    # 4. Run importer on MBP over SSH (auto-opens Private.photoslibrary if Photos.app is closed)
     flags = []
     if req.force:
         flags.append("--force")
@@ -1370,23 +1836,12 @@ def push_personal_to_mbp(req: PushPersonalMbpRequest):
             timeout=300,
         )
     except Exception as exc:
-        return {"ok": False, "error": f"SSH execution error ({MBP_SSH_TARGET}): {exc}"}
+        return {"ok": False, "ssh_target": MBP_SSH_TARGET, "error": f"SSH execution error ({MBP_SSH_TARGET}): {exc}"}
 
     stdout = (proc.stdout or "").strip()
     stderr = (proc.stderr or "").strip()
     if proc.returncode != 0:
         combined = f"{stderr}\n{stdout}".strip()
-        if "permission denied" in combined.lower():
-            return {
-                "ok": False,
-                "ssh_target": MBP_SSH_TARGET,
-                "error": (
-                    f"Passwordless SSH to {MBP_SSH_TARGET} denied. "
-                    f"Run once in Mac mini Terminal:\n  ssh-copy-id {MBP_SSH_TARGET}"
-                ),
-                "stdout": stdout,
-                "stderr": stderr,
-            }
         return {
             "ok": False,
             "ssh_target": MBP_SSH_TARGET,
@@ -1395,13 +1850,24 @@ def push_personal_to_mbp(req: PushPersonalMbpRequest):
             "stderr": stderr,
         }
 
+    _SSH_PROBE_CACHE.update({"ts": time.monotonic(), "online": True, "error": ""})
+
+    # 5. Pull receipt + inventory back to local Outbox and reconcile strictly from verified data
     reconcile_res = None
     if not req.dry_run:
-        reconcile_res = reconcile_personal_imported(ReconcilePersonalRequest())
+        _pull_remote_json_file("imported_receipt.json", outbox_root / "imported_receipt.json")
+        _pull_remote_json_file("personal_inventory.json", outbox_root / "personal_inventory.json")
+        reconcile_res = reconcile_personal_imported(
+            ReconcilePersonalRequest(sync_ssh=False, mark_all_exported=False)
+        )
 
     return {
         "ok": True,
         "ssh_target": MBP_SSH_TARGET,
+        "remote_outbox": remote_abs_dir,
+        "auto_exported_count": auto_exported_count,
+        "missing_originals": missing_originals[:20],
+        "stranded_transferred_count": stranded_count,
         "stdout": stdout,
         "stderr": stderr,
         "reconcile": reconcile_res,

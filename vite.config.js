@@ -45,6 +45,7 @@ const GROUPINGS_FILES = new Set([
   'allGroupingsExpanded.ts',
   'mergedRankedAssetsPane.ts',
   'topRatedAssetsPane.ts',
+  'personalOutboxBar.ts',
   'faceRecognitionPane.ts',
   'historicalFeaturedPane.ts'
 ]);

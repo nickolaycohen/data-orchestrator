@@ -1789,5 +1789,116 @@ class TestV5GisLookup(unittest.TestCase):
             self.assertIs(getattr(v5_story_queries, name), getattr(v5_candidates, name))
 
 
+class TestPersonalBranchResilience(unittest.TestCase):
+    def test_resolve_outbox_root_prefers_lacie_canonical(self) -> None:
+        import os
+        from pathlib import Path
+        from unittest import mock
+
+        from backend.routers.media_modules import personal_branch
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PERSONAL_OUTBOX_ROOT", None)
+            self.assertEqual(personal_branch._resolve_outbox_root(), personal_branch.LACIE_OUTBOX_ROOT)
+
+        with mock.patch.dict(os.environ, {"PERSONAL_OUTBOX_ROOT": "/tmp/custom-outbox"}, clear=False):
+            self.assertEqual(personal_branch._resolve_outbox_root(), Path("/tmp/custom-outbox"))
+
+    def test_stranded_scan_and_verified_local_archive(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        from backend.routers.media_modules.personal_branch import (
+            _archive_verified_local_files,
+            _ensure_personal_routing_schema,
+            _find_stranded_outbox_files,
+            _scan_outbox_disk_files,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home_dir = root / "Home"
+            home_dir.mkdir()
+            (home_dir / "IMG_7345.jpeg").write_bytes(b"img1")
+            (home_dir / "IMG_9999.jpeg").write_bytes(b"img2")
+            (home_dir / "IMG_UNVERIFIED.jpeg").write_bytes(b"img3")
+            (root / "_Imported" / "Home").mkdir(parents=True)
+            (root / "_Imported" / "Home" / "OLD.jpeg").write_bytes(b"old")
+
+            conn = sqlite3.connect(":memory:")
+            try:
+                cur = conn.cursor()
+                _ensure_personal_routing_schema(cur)
+                conn.execute("CREATE TABLE assets (asset_id TEXT PRIMARY KEY, original_filename TEXT)")
+                conn.execute("INSERT INTO assets VALUES ('a1', 'IMG_7345.jpeg')")
+                conn.execute(
+                    "INSERT INTO personal_library_routing (asset_id, album_name, status, staged_path) VALUES (?, ?, ?, ?)",
+                    ("a1", "Home", "exported", str(home_dir / "IMG_7345.jpeg")),
+                )
+                conn.execute(
+                    "INSERT INTO personal_library_routing (asset_id, album_name, status, staged_path) VALUES (?, ?, ?, ?)",
+                    ("a2", "Home", "imported", str(home_dir / "IMG_9999.jpeg")),
+                )
+
+                scanned = _scan_outbox_disk_files(root)
+                self.assertEqual([x["filename"] for x in scanned], ["IMG_7345.jpeg", "IMG_9999.jpeg", "IMG_UNVERIFIED.jpeg"])
+
+                stranded = _find_stranded_outbox_files(cur, root)
+                self.assertEqual([x["filename"] for x in stranded], ["IMG_9999.jpeg", "IMG_UNVERIFIED.jpeg"])
+
+                archived = _archive_verified_local_files(
+                    root,
+                    cur,
+                    receipt_items=[{"asset_id": "a1", "album_name": "Home", "filename": "IMG_7345.jpeg"}],
+                    inv_filenames_lc={"img_9999.jpeg"},
+                )
+                self.assertEqual(archived, 2)
+                self.assertFalse((home_dir / "IMG_7345.jpeg").exists())
+                self.assertFalse((home_dir / "IMG_9999.jpeg").exists())
+                self.assertTrue((home_dir / "IMG_UNVERIFIED.jpeg").exists())
+                self.assertTrue((root / "_Imported" / "Home" / "IMG_7345.jpeg").exists())
+                self.assertTrue((root / "_Imported" / "Home" / "IMG_9999.jpeg").exists())
+            finally:
+                conn.close()
+
+    def test_mbp_importer_script_compiles_and_collects_manifest_plus_stranded(self) -> None:
+        import json
+        import tempfile
+        from pathlib import Path
+
+        from backend.routers.media_modules.personal_branch import _MBP_IMPORTER_SCRIPT
+
+        code = compile(_MBP_IMPORTER_SCRIPT, "import_to_personal_photos.py", "exec")
+        ns: dict = {"__name__": "test_mbp_importer"}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home_dir = root / "Home"
+            home_dir.mkdir()
+            (home_dir / "A_MANIFEST.jpeg").write_bytes(b"a")
+            (home_dir / "B_STRANDED.jpeg").write_bytes(b"b")
+            (root / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "items": [
+                            {
+                                "asset_id": "aid-1",
+                                "album_name": "Home",
+                                "staged_relpath": "Home/A_MANIFEST.jpeg",
+                                "original_filename": "A_MANIFEST.jpeg",
+                                "date_created_utc": "2020-06-17 16:45:00",
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            ns["__file__"] = str(root / "import_to_personal_photos.py")
+            exec(code, ns)
+            albums = ns["_collect_albums"]()
+            self.assertIn("Home", albums)
+            names = [it["filename"] for it in albums["Home"]]
+            self.assertEqual(names, ["A_MANIFEST.jpeg", "B_STRANDED.jpeg"])
+
+
 if __name__ == "__main__":
     unittest.main()

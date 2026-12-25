@@ -1,11 +1,23 @@
 import type { NextUnfeaturedAssetSummary, TopRatedAssetsResponse } from '../types/api.ts';
 import { escapeHtml, renderPaneLoadingProgress } from '../utils/formatters.ts';
 import {
-  openPersonalOutboxFolder,
   renderAssetStatusList,
   type OpenResolveDisjointModalFn,
 } from './assetStatusList.ts';
+import {
+  type PersonalOutboxBarIds,
+  refreshPersonalOutboxBar,
+  wirePersonalOutboxBar,
+} from './personalOutboxBar.ts';
 import { openV5AssetBindModal } from './v5StoryModal.ts';
+
+const MERGED_PERSONAL_BAR_IDS: PersonalOutboxBarIds = {
+  barId: 'merged-ranked-personal-outbox-bar',
+  pillId: 'merged-ranked-personal-outbox-pill',
+  openBtnId: 'btn-merged-ranked-open-personal-outbox',
+  pushBtnId: 'btn-merged-ranked-push-mbp',
+  reconcileBtnId: 'btn-merged-ranked-reconcile-personal',
+};
 
 let mergedExpanded = false;
 let mergedLoaded = false;
@@ -176,136 +188,17 @@ export function setupMergedRankedAssetsPane(
     void jumpToNextUnfeaturedAsset();
   });
 
-  document.getElementById('btn-merged-ranked-open-personal-outbox')?.addEventListener('click', () => {
-    const btn = document.getElementById('btn-merged-ranked-open-personal-outbox') as HTMLButtonElement | null;
-    void openPersonalOutboxFolder(null, btn);
-  });
-
-  document.getElementById('btn-merged-ranked-push-mbp')?.addEventListener('click', async () => {
-    const btn = document.getElementById('btn-merged-ranked-push-mbp') as HTMLButtonElement | null;
-    const origTxt = btn?.textContent || '🚀 Push to MBP';
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = '⏳ Pushing to MBP...';
-    }
-    try {
-      const res = await fetch('/api/media/personal/push-mbp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ force: false, dry_run: false }),
-      });
-      const d = await res.json();
-      if (!res.ok || !d?.ok) {
-        alert(`Push to MBP failed:\n\n${d?.error || `HTTP ${res.status}`}`);
-        return;
-      }
-      const rec = d.reconcile || {};
-      const lines = [
-        d.stdout || 'MBP import completed.',
-        rec.ok ? `DB Reconciled: ${rec.reconciled_count ?? 0} asset(s)` : '',
-      ].filter(Boolean);
-      alert(`✅ MBP Import Complete (${d.ssh_target}):\n\n${lines.join('\n\n')}`);
-      await refreshMergedPersonalOutboxSummary();
+  wirePersonalOutboxBar(MERGED_PERSONAL_BAR_IDS, {
+    isExpanded: () => mergedExpanded,
+    onAfterMutation: async () => {
       await fetchMergedRankedAssets(true);
       if (mergedOnRefreshGroupings) void mergedOnRefreshGroupings();
-    } catch (err: any) {
-      alert(`Network error pushing to MBP: ${err?.message || 'Unknown error'}`);
-    } finally {
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = origTxt;
-      }
-    }
-  });
-
-  document.getElementById('btn-merged-ranked-reconcile-personal')?.addEventListener('click', async () => {
-    const btn = document.getElementById('btn-merged-ranked-reconcile-personal') as HTMLButtonElement | null;
-    if (btn) btn.disabled = true;
-    try {
-      let markAll = false;
-      const sumRes = await fetch('/api/media/personal/summary');
-      const sumData = await sumRes.json().catch(() => null);
-      if (sumData?.ok && !sumData.mbp_library_online && !sumData.receipt_pending_count && sumData.exported_count > 0) {
-        markAll = window.confirm(
-          `MBP Private.photoslibrary is not mounted and no new imported_receipt.json entries were found, but ${sumData.exported_count} exported asset(s) are staged.\n\nClick OK to mark all exported assets as imported into Personal (or Cancel to skip).`
-        );
-        if (!markAll) return;
-      }
-      const res = await fetch('/api/media/personal/reconcile-imported', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mark_all_exported: markAll }),
-      });
-      const d = await res.json();
-      if (!res.ok || !d?.ok) {
-        alert(`Reconcile failed: ${d?.error || `HTTP ${res.status}`}`);
-        return;
-      }
-      const details = [
-        `Total reconciled: ${d.reconciled_count ?? 0}`,
-        d.seeded_from_mbp ? `Seeded from MBP Private.photoslibrary: ${d.seeded_from_mbp}` : '',
-        d.updated_existing ? `Updated existing staged: ${d.updated_existing}` : '',
-      ].filter(Boolean);
-      alert(`Personal Library reconciliation complete.\n\n• ${details.join('\n• ')}`);
-      await refreshMergedPersonalOutboxSummary();
-      await fetchMergedRankedAssets(true);
-      if (mergedOnRefreshGroupings) void mergedOnRefreshGroupings();
-    } catch (err: any) {
-      alert(`Network error: ${err?.message || 'Unknown error'}`);
-    } finally {
-      if (btn) btn.disabled = false;
-    }
+    },
   });
 }
 
-export async function refreshMergedPersonalOutboxSummary(): Promise<void> {
-  const barEl = document.getElementById('merged-ranked-personal-outbox-bar');
-  const pillEl = document.getElementById('merged-ranked-personal-outbox-pill');
-  const pushBtn = document.getElementById('btn-merged-ranked-push-mbp') as HTMLButtonElement | null;
-  const recBtn = document.getElementById('btn-merged-ranked-reconcile-personal') as HTMLButtonElement | null;
-  if (!barEl || !pillEl) return;
-  try {
-    const res = await fetch('/api/media/personal/summary');
-    const d = await res.json();
-    if (!res.ok || !d?.ok) return;
-    const tot = Number(d.total_assets || 0);
-    const exp = Number(d.exported_count || 0);
-    const q = Number(d.queued_count || 0);
-    const imp = Number(d.imported_count || 0);
-    const recPend = Number(d.receipt_pending_count || 0);
-    const mbpOnline = Boolean(d.mbp_library_online);
-    const mbpAssets = Number(d.mbp_library_assets || 0);
-    const outboxOnMbp = Boolean(d.outbox_on_mbp);
-    barEl.style.display = tot > 0 || mbpOnline || mergedExpanded ? 'flex' : 'none';
-    const parts: string[] = [];
-    if (exp > 0) parts.push(`${exp} staged`);
-    if (q > 0) parts.push(`${q} queued`);
-    if (imp > 0) parts.push(`${imp} imported`);
-    pillEl.textContent = `🔒 Personal: ${parts.length ? parts.join(' · ') : '0'}`;
-    pillEl.title = `Outbox: ${d.outbox_root || ''}${d.outbox_exists ? '' : ' (offline)'}\nMBP Library: ${d.mbp_library_path || ''} (${mbpOnline ? `online, ${mbpAssets} assets` : 'offline'})`;
-    if (pushBtn) {
-      const pendingPush = exp + q;
-      pushBtn.style.display = outboxOnMbp && pendingPush > 0 ? 'inline-flex' : 'none';
-      pushBtn.textContent = `🚀 Push to MBP (${pendingPush})`;
-      pushBtn.title = `Run import_to_personal_photos.py on ${d.mbp_ssh_target || 'MBP'} over SSH (${pendingPush} pending) and auto-reconcile`;
-    }
-    if (recBtn) {
-      recBtn.style.display = mbpOnline || exp > 0 || recPend > 0 ? 'inline-flex' : 'none';
-      recBtn.classList.toggle('btn-green', recPend > 0 || (mbpOnline && tot === 0));
-      recBtn.classList.toggle('btn-outline', recPend === 0 && !(mbpOnline && tot === 0));
-      recBtn.textContent =
-        recPend > 0
-          ? `✅ Reconcile (${recPend})`
-          : mbpOnline
-            ? `✅ Sync MBP (${mbpAssets})`
-            : '✅ Reconcile MBP';
-      recBtn.title = mbpOnline
-        ? `Scan mounted MBP Private.photoslibrary (${mbpAssets} assets at ${d.mbp_library_path || ''}) read-only and seed/reconcile matching assets in DB`
-        : 'Reconcile imported_receipt.json / personal_inventory.json from Outbox';
-    }
-  } catch {
-    // non-fatal
-  }
+export async function refreshMergedPersonalOutboxSummary(forceProbe = false): Promise<void> {
+  await refreshPersonalOutboxBar(MERGED_PERSONAL_BAR_IDS, mergedExpanded, forceProbe);
 }
 
 function syncMergedPaneVisibility(): void {
